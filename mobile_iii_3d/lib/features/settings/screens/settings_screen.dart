@@ -1,5 +1,9 @@
+import 'dart:typed_data';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import '../../../database/db_helper.dart';
+import '../../../services/company_settings_service.dart';
+import '../../../services/theme_service.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -14,7 +18,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _falhaCtrl = TextEditingController();
   final _margemCtrl = TextEditingController();
   final _impostoCtrl = TextEditingController();
+  final _empresaNomeCtrl = TextEditingController();
 
+  Uint8List? _empresaLogoBytes;
   List<Map<String, dynamic>> _canais = [];
   List<Map<String, dynamic>> _formas = [];
   String _configId = 'config_default';
@@ -33,6 +39,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _falhaCtrl.dispose();
     _margemCtrl.dispose();
     _impostoCtrl.dispose();
+    _empresaNomeCtrl.dispose();
     super.dispose();
   }
 
@@ -41,6 +48,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final configs = await DbHelper.getAll('configuracoes_gerais');
     final canais = await DbHelper.getAll('canais_venda');
     final formas = await DbHelper.getAll('formas_pagamento');
+    final company = await CompanySettingsService.load();
+
+    _empresaNomeCtrl.text = company.empresaNome;
+    _empresaLogoBytes = company.logoBytes;
 
     if (configs.isNotEmpty) {
       final c = configs.first;
@@ -58,6 +69,54 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _formas = formas;
         _isLoading = false;
       });
+    }
+  }
+
+  Future<void> _selecionarLogoEmpresa() async {
+    final files = await FilePicker.pickFiles(
+      type: FileType.image,
+    );
+    if (files.isEmpty) return;
+    final bytes = await files.first.xFile.readAsBytes();
+    if (bytes.isEmpty) return;
+
+    await CompanySettingsService.save(
+      empresaNome: _empresaNomeCtrl.text,
+      logoBytes: bytes,
+    );
+    if (mounted) {
+      setState(() => _empresaLogoBytes = bytes);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Logo da empresa salva para cabeçalho e marca d\'água do PDF!'),
+          backgroundColor: Color(0xFF10B981),
+        ),
+      );
+    }
+  }
+
+  Future<void> _removerLogoEmpresa() async {
+    await CompanySettingsService.save(
+      empresaNome: _empresaNomeCtrl.text,
+      clearLogo: true,
+    );
+    if (mounted) {
+      setState(() => _empresaLogoBytes = null);
+    }
+  }
+
+  Future<void> _salvarIdentidadeEmpresa() async {
+    await CompanySettingsService.save(
+      empresaNome: _empresaNomeCtrl.text,
+      logoBytes: _empresaLogoBytes,
+    );
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Nome da empresa salvo para os orçamentos em PDF!'),
+          backgroundColor: Color(0xFF10B981),
+        ),
+      );
     }
   }
 
@@ -180,6 +239,95 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  const Text('Aparência & Identidade da Empresa (.PDF)', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 12),
+                  ValueListenableBuilder<ThemeMode>(
+                    valueListenable: ThemeService.themeMode,
+                    builder: (context, mode, _) {
+                      final isDark = mode == ThemeMode.dark;
+                      return Card(
+                        margin: const EdgeInsets.only(bottom: 12),
+                        child: SwitchListTile(
+                          secondary: Icon(
+                            isDark ? Icons.dark_mode_rounded : Icons.light_mode_rounded,
+                            color: const Color(0xFF4F46E5),
+                          ),
+                          title: const Text('Modo Escuro Futurista', style: TextStyle(fontWeight: FontWeight.w600)),
+                          subtitle: Text(isDark ? 'Tema escuro ativo' : 'Tema claro ativo'),
+                          value: isDark,
+                          onChanged: (v) => ThemeService.setDark(v),
+                        ),
+                      );
+                    },
+                  ),
+                  Card(
+                    margin: const EdgeInsets.only(bottom: 16),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          TextFormField(
+                            controller: _empresaNomeCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Nome da Empresa no .PDF',
+                              hintText: 'Ex: Studio 3D Inovação',
+                              prefixIcon: Icon(Icons.business_rounded),
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Container(
+                                width: 56,
+                                height: 56,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: const Color(0xFFCBD5E1)),
+                                  color: const Color(0xFFF8FAFC),
+                                ),
+                                clipBehavior: Clip.antiAlias,
+                                child: _empresaLogoBytes != null
+                                    ? Image.memory(_empresaLogoBytes!, fit: BoxFit.cover)
+                                    : const Icon(Icons.image_outlined, color: Color(0xFF94A3B8)),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  children: [
+                                    ElevatedButton.icon(
+                                      onPressed: _selecionarLogoEmpresa,
+                                      icon: const Icon(Icons.upload_file_rounded, size: 18),
+                                      label: const Text('Logo / Marca d\'Água'),
+                                    ),
+                                    if (_empresaLogoBytes != null)
+                                      TextButton.icon(
+                                        onPressed: _removerLogoEmpresa,
+                                        icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
+                                        label: const Text('Remover', style: TextStyle(color: Colors.red)),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          ElevatedButton.icon(
+                            onPressed: _salvarIdentidadeEmpresa,
+                            icon: const Icon(Icons.check_circle_outline),
+                            label: const Text('Salvar Nome da Empresa'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF0F172A),
+                              foregroundColor: Colors.white,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                   const Text('Parâmetros Globais de Precificação', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 12),
                   Row(

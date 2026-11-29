@@ -1,0 +1,117 @@
+CONTEXTO COMPLETO DO PROJETO PARA CONTINUAÇÃO POR OUTRA IA
+Projeto: MOBILE-III 3D (3D Calc & Management ERP)
+Autor: Jefferson Henrique Alves Dos Santos
+Repositório: /home/jeff-h-santos/repo/MOBILE-III
+Projeto Flutter: /home/jeff-h-santos/repo/MOBILE-III/mobile_iii_3d
+Data de atualização: 28/11/2026
+
+============================================================
+1. REGRAS E DOCUMENTOS BASE DO PROJETO
+============================================================
+Antes de qualquer alteração no ERP, leia obrigatoriamente os dois arquivos na raiz:
+- /home/jeff-h-santos/repo/MOBILE-III/Prompt Mestre do Projeto.md
+- /home/jeff-h-santos/repo/MOBILE-III/Regras para Assistentes de IA.md
+
+Decisões definidas pelo usuário durante as conversas:
+1. Banco de Dados: Manter `sqflite` (exigência do professor), NÃO migrar para Drift.
+2. Persistência Web: Como `sqflite` não roda nativamente no navegador, o `DbHelper` utiliza `shared_preferences` (`localStorage` sob a chave `mobile_iii_3d_erp_db_v3`) no Web, inicializado em `main.dart` via `await DbHelper.init()`. No Android/iOS/Desktop usa SQLite nativo (`app_faculdade_v3.db`).
+3. Arquitetura: Feature-First com `flutter_riverpod` disponível e serviços isolados.
+4. Importação 3D: Suporte a leitura automática de arquivos `.3mf` (Bambu Studio / OrcaSlicer / PrusaSlicer) e `.gcode`.
+5. Fluxo de Orçamentos e Produção:
+   - Cadastrar orçamento -> fica em `PENDENTE`.
+   - Ao receber resposta positiva do cliente -> aprovar (`APROVADO`).
+   - Na categoria `APROVADOS` -> botão "Mandar para Produção" (`AGUARDANDO_IMPRESSAO`).
+   - Na Fila de Produção -> iniciar impressão (`IMPRIMINDO`) -> confirmar sucesso (`SUCESSO`, baixa de estoque e lançamento de entrada no caixa) ou registrar falha (`FALHA`, encaminhando para Avarias).
+6. Precificação Multifilamento & Multicor/AMS:
+   - Múltiplos filamentos/cores em uma única precificação, cada um com seu preço/kg e peso individual.
+   - Campos específicos de AMS/Multicor: quantidade de trocas de filamento, segundos por troca (padrão 75s), torre de purga / flush (g).
+   - Seleção livre de qualquer filamento ou insumo/embalagem cadastrado no estoque (com quantidade configurável).
+   - Seleção de Canal de Venda e Forma de Pagamento para cálculo de taxas e imposto.
+7. Categoria de AVARIAS:
+   - Baixa avulsa por perda em Filamentos (gramas), Insumos (unidades) ou Produtos (peças), com motivo e lançamento automático de despesa no caixa.
+8. Backup e Sincronização:
+   - Exportação e importação completa do banco em JSON (`DbHelper.exportarBancoJson` e `DbHelper.importarBancoJson`) para compartilhamento de estoque e backup.
+   - Projeto preparado para evolução com Cloud Firestore (Firebase plano Spark gratuito).
+
+============================================================
+2. AMBIENTE, FERRAMENTAS E CREDENCIAIS
+============================================================
+- Flutter 3.50.1 (via Snap: /snap/bin/flutter) | Dart 3.14.0
+- Navegador disponível: Google Chrome (Android SDK não instalado nesta máquina, testes executados na VM/Chrome)
+- Firebase Project ID: mobile-iii-3d (Project Number: 478700436412)
+- Package Android: com.example.mobile_iii_3d
+- Usuário local de demonstração: admin@teste.com / 123456
+
+Dependências em mobile_iii_3d/pubspec.yaml:
+- firebase_core, firebase_auth, google_sign_in, sign_in_with_apple
+- sqflite, path, shared_preferences
+- archive, xml, file_picker
+- uuid, intl, flutter_riverpod
+- barcode_widget, mobile_scanner
+- dev_dependencies: flutter_test, sqflite_common_ffi, flutter_lints
+
+============================================================
+3. ESTRUTURA ATUAL DO CÓDIGO (mobile_iii_3d/lib/)
+============================================================
+- lib/main.dart
+  Inicializa WidgetsFlutterBinding, Firebase.initializeApp e DbHelper.init() antes de runApp(MyApp).
+- lib/firebase_options.dart
+  Configurações Web e Android do projeto mobile-iii-3d.
+- lib/database/db_helper.dart
+  16 tabelas (usuarios, configuracoes_gerais, impressoras, filamentos, insumos, canais_venda, formas_pagamento, clientes, produtos, produto_filamentos, produto_insumos, vendas, venda_itens, historico_producao, movimentacoes_caixa, avarias).
+  CRUD genérico (getAll, getById, insert, update, delete), darBaixaEstoqueFilamento, darBaixaEstoqueInsumo, registrarAvaria, exportarBancoJson, importarBancoJson.
+- lib/services/auth_service.dart
+  Login local (SQLite/Web) + Google/GitHub/Apple (popup-first no Web com fallback para redirect, recuperação de currentUser/getRedirectResult e signOut).
+- lib/services/pricing_calculator_service.dart
+  Motor de cálculo: custo por grama de cada filamento, rateio da torre de purga, tempo extra por trocas AMS, insumos, energia (kWh), depreciação + manutenção da impressora, mão de obra, taxa de falha, margem de lucro, comissões de marketplace, taxa de pagamento e imposto.
+- lib/services/slicer_parser_service.dart
+  Parser de arquivos .3mf (ZipDecoder + XML slice_info.config + thumbnail) e .gcode (Regex).
+- lib/widgets/barcode_scanner_modal.dart
+  Modal reutilizável com MobileScanner + digitação manual de código.
+
+Telas (lib/features/):
+- auth/screens/login_screen.dart: Login com e-mail/senha e botões sociais.
+- home/screens/home_screen.dart: Layout responsivo (NavigationRail no Desktop/Web e NavigationBar no Mobile) integrando todas as 12 telas + Dashboard com contadores dinâmicos e atalhos.
+- pricing/screens/pricing_calculator_screen.dart: Calculadora completa com importador .3mf/.gcode, seletores de filamentos/slots AMS e insumos, cálculo ao vivo, salvar como Orçamento ou no Catálogo de Produtos.
+- quotes/screens/quotes_screen.dart: Orçamentos filtráveis (Pendentes, Aprovados, Recusados, Todos), aprovação e envio para Produção.
+- production/screens/production_queue_screen.dart: Fila de Produção (Aguardando, Imprimindo, Confirmar Sucesso com baixa de estoque e lançamento no caixa, ou Registrar Falha).
+- printers/screens/printers_screen.dart: CRUD completo de Impressoras 3D (potência W, aquisição, vida útil, manutenção/h, fornecedor, link, observações, custo/h calculado).
+- filaments/screens/filaments_screen.dart: Estoque de Filamentos, Insumos e Impressoras com alerta de estoque mínimo e leitor de código de barras.
+- clients/screens/clients_screen.dart: CRUD completo de Clientes com busca.
+- products/screens/products_screen.dart: Catálogo de Produtos, ajuste de estoque pronto em prateleira, scanner e etiqueta Code128 (barcode_widget).
+- finance/screens/finance_screen.dart: Fluxo de caixa (Entradas, Saídas, Saldo), lançamentos manuais e barra de Payback/ROI das impressoras.
+- damages/screens/damages_screen.dart: Gestão de Avarias/Perdas (filamentos em g, insumos em un, peças) com baixa automática e registro de prejuízo.
+- settings/screens/settings_screen.dart: Edição de kWh, mão de obra/h, taxa de falha, margem padrão, imposto, Canais de Venda e Formas de Pagamento.
+- backup/screens/backup_screen.dart: Exportação/cópia e importação de JSON completo do banco.
+
+============================================================
+4. TESTES E VALIDAÇÃO
+============================================================
+Suíte de testes em mobile_iii_3d/test/:
+- widget_test.dart
+- auth_service_test.dart
+- login_screen_test.dart
+- home_screen_test.dart
+- pricing_calculator_test.dart
+- slicer_parser_test.dart
+- damages_and_erp_test.dart
+- printers_screen_test.dart
+- erp_modules_test.dart
+
+Comandos úteis (executar dentro de /home/jeff-h-santos/repo/MOBILE-III/mobile_iii_3d):
+- flutter analyze
+- flutter test -j 1
+- flutter build web --release
+- flutter run -d chrome --web-port 8080
+
+Nota: Usar `flutter test -j 1` nos testes com sqflite_common_ffi para evitar lock simultâneo no arquivo SQLite entre isolates paralelos.
+Último status verificado: `flutter analyze` sem issues, 19/19 testes aprovados, `flutter build web --release` compilado com sucesso.
+
+============================================================
+5. PRÓXIMOS PASSOS SUGERIDOS PARA EVOLUÇÃO
+============================================================
+1. Sincronização em tempo real com Firebase Cloud Firestore (adicionar `cloud_firestore` e sincronizar coleções por `uid` do usuário logado para backup automático em nuvem e compartilhamento multi-dispositivo em tempo real).
+2. Edição/Exclusão detalhada de Filamentos e Insumos existentes na `FilamentsScreen`, além de entrada de compra de estoque com lançamento automático no caixa.
+3. Tela de PDV / Venda Direta rápida usando `mobile_scanner` para bipar produtos prontos da prateleira e baixar o estoque na hora.
+4. Na `ProductionQueueScreen`, deduzir exatamente os filamentos e insumos da receita do produto/orçamento (atualmente faz baixa média se não houver receita vinculada à venda).
+5. Testar o build e execução nativa no Android assim que o Android SDK estiver configurado.

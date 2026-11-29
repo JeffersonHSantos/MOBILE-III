@@ -85,6 +85,221 @@ class _ProductsScreenState extends State<ProductsScreen> {
     await _carregarProdutos();
   }
 
+  Future<void> _abrirModalDarEntrada(Map<String, dynamic> produto) async {
+    final estoqueAtual = (produto['estoqueProntoUnidades'] as num?)?.toInt() ?? 0;
+    final qtdCtrl = TextEditingController(text: '1');
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Dar Entrada • ${produto['nome'] ?? 'Produto'}'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Saldo atual em prateleira: $estoqueAtual un',
+              style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: qtdCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Quantidade para adicionar ao estoque',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
+          ElevatedButton.icon(
+            onPressed: () async {
+              final qtd = int.tryParse(qtdCtrl.text.trim()) ?? 0;
+              if (qtd <= 0) return;
+              await _ajustarEstoquePronto(produto, qtd);
+              if (!ctx.mounted) return;
+              Navigator.pop(ctx);
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('+$qtd un adicionadas ao estoque de "${produto['nome']}"!'),
+                    backgroundColor: const Color(0xFF16A34A),
+                  ),
+                );
+              }
+            },
+            icon: const Icon(Icons.add_box_rounded, size: 18),
+            label: const Text('Confirmar Entrada'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF16A34A),
+              foregroundColor: Colors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _abrirModalDarBaixa(Map<String, dynamic> produto) async {
+    final estoqueAtual = (produto['estoqueProntoUnidades'] as num?)?.toInt() ?? 0;
+    final precoSugerido = (produto['precoVendaSugerido'] as num?)?.toDouble() ?? 0.0;
+
+    if (estoqueAtual <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Produto sem unidades disponíveis na prateleira para baixa.'),
+          backgroundColor: Color(0xFFD97706),
+        ),
+      );
+      return;
+    }
+
+    String tipoBaixa = 'VENDA'; // 'VENDA' ou 'AVARIA'
+    final qtdCtrl = TextEditingController(text: '1');
+    final valorUnitCtrl = TextEditingController(text: precoSugerido.toStringAsFixed(2));
+    String motivoAvaria = 'Defeito de impressão';
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) => AlertDialog(
+          title: Text('Dar Baixa • ${produto['nome'] ?? 'Produto'}'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Disponível em prateleira: $estoqueAtual un',
+                  style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                ),
+                const SizedBox(height: 12),
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(
+                      value: 'VENDA',
+                      icon: Icon(Icons.point_of_sale_rounded, size: 18),
+                      label: Text('Venda'),
+                    ),
+                    ButtonSegment(
+                      value: 'AVARIA',
+                      icon: Icon(Icons.warning_amber_rounded, size: 18),
+                      label: Text('Avaria'),
+                    ),
+                  ],
+                  selected: {tipoBaixa},
+                  onSelectionChanged: (s) => setDlgState(() => tipoBaixa = s.first),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: qtdCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Quantidade',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                if (tipoBaixa == 'VENDA')
+                  TextFormField(
+                    controller: valorUnitCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Valor Unitário da Venda (R\$)',
+                      border: OutlineInputBorder(),
+                    ),
+                  )
+                else
+                  DropdownButtonFormField<String>(
+                    value: motivoAvaria,
+                    decoration: const InputDecoration(
+                      labelText: 'Motivo da Avaria / Perda',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 'Defeito de impressão', child: Text('Defeito de impressão')),
+                      DropdownMenuItem(value: 'Quebra / Queda', child: Text('Quebra / Queda')),
+                      DropdownMenuItem(value: 'Erro de acabamento', child: Text('Erro de acabamento')),
+                      DropdownMenuItem(value: 'Outro', child: Text('Outro')),
+                    ],
+                    onChanged: (v) => setDlgState(() => motivoAvaria = v ?? 'Defeito de impressão'),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                final qtd = (int.tryParse(qtdCtrl.text.trim()) ?? 0).clamp(1, estoqueAtual);
+                final nomeProd = (produto['nome'] ?? 'Produto').toString();
+
+                if (tipoBaixa == 'VENDA') {
+                  final unit = double.tryParse(valorUnitCtrl.text.replaceAll(',', '.')) ?? precoSugerido;
+                  final total = unit * qtd;
+                  await _ajustarEstoquePronto(produto, -qtd);
+                  await DbHelper.insert('movimentacoes_caixa', {
+                    'tipo': 'ENTRADA',
+                    'categoria': 'VENDA',
+                    'referenciaId': produto['id'],
+                    'descricao': 'Venda Prateleira: ${qtd}x $nomeProd',
+                    'valor': total,
+                    'dataMovimentacao': DateTime.now().toIso8601String(),
+                    'status': 'PAGO',
+                  });
+                } else {
+                  final unit = double.tryParse(valorUnitCtrl.text.replaceAll(',', '.')) ?? precoSugerido;
+                  await DbHelper.registrarAvaria(
+                    tipoItem: 'PRODUTO',
+                    itemId: produto['id'],
+                    itemNome: nomeProd,
+                    quantidadePerdida: qtd.toDouble(),
+                    unidade: 'un',
+                    custoEstimadoPerda: unit * qtd,
+                    motivo: motivoAvaria,
+                  );
+                  await _carregarProdutos();
+                }
+
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        tipoBaixa == 'VENDA'
+                            ? 'Baixa de venda registrada (${qtd}x $nomeProd) e lançada no caixa!'
+                            : 'Baixa por avaria registrada (${qtd}x $nomeProd)!',
+                      ),
+                      backgroundColor: tipoBaixa == 'VENDA'
+                          ? const Color(0xFF16A34A)
+                          : const Color(0xFFDC2626),
+                    ),
+                  );
+                }
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: tipoBaixa == 'VENDA'
+                    ? const Color(0xFF16A34A)
+                    : const Color(0xFFDC2626),
+                foregroundColor: Colors.white,
+              ),
+              child: Text(tipoBaixa == 'VENDA' ? 'Confirmar Venda' : 'Registrar Avaria'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _abrirScanner() async {
     final codigo = await showBarcodeScannerModal(context);
     if (codigo != null && codigo.isNotEmpty) {
@@ -208,31 +423,56 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                       style: const TextStyle(color: Colors.grey, fontSize: 12),
                                     ),
                                     const SizedBox(height: 10),
-                                    Row(
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    Wrap(
+                                      alignment: WrapAlignment.spaceBetween,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      spacing: 8,
+                                      runSpacing: 8,
                                       children: [
-                                        Row(
-                                          children: [
-                                            const Text('Prateleira: ', style: TextStyle(fontWeight: FontWeight.w600)),
-                                            IconButton(
-                                              icon: const Icon(Icons.remove_circle_outline, size: 20),
-                                              onPressed: () => _ajustarEstoquePronto(p, -1),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFEEF2FF),
+                                            borderRadius: BorderRadius.circular(10),
+                                          ),
+                                          child: Text(
+                                            'Prateleira: $estoque un',
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w700,
+                                              color: Color(0xFF1E1B4B),
                                             ),
-                                            Text('$estoque un', style: const TextStyle(fontWeight: FontWeight.bold)),
-                                            IconButton(
-                                              icon: const Icon(Icons.add_circle_outline, size: 20),
-                                              onPressed: () => _ajustarEstoquePronto(p, 1),
-                                            ),
-                                          ],
+                                          ),
                                         ),
-                                        Row(
+                                        Wrap(
+                                          spacing: 8,
+                                          runSpacing: 6,
+                                          crossAxisAlignment: WrapCrossAlignment.center,
                                           children: [
+                                            ElevatedButton.icon(
+                                              onPressed: () => _abrirModalDarEntrada(p),
+                                              icon: const Icon(Icons.add_box_outlined, size: 17),
+                                              label: const Text('Dar Entrada'),
+                                              style: ElevatedButton.styleFrom(
+                                                backgroundColor: const Color(0xFF16A34A),
+                                                foregroundColor: Colors.white,
+                                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                              ),
+                                            ),
+                                            ElevatedButton.icon(
+                                              onPressed: () => _abrirModalDarBaixa(p),
+                                              icon: const Icon(Icons.point_of_sale_rounded, size: 17),
+                                              label: const Text('Dar Baixa'),
+                                              style: ElevatedButton.styleFrom(
+                                                backgroundColor: const Color(0xFF4F46E5),
+                                                foregroundColor: Colors.white,
+                                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                              ),
+                                            ),
                                             OutlinedButton.icon(
                                               onPressed: () => _mostrarEtiquetaCodigoBarras(p),
                                               icon: const Icon(Icons.qr_code_2_rounded, size: 18),
                                               label: const Text('Etiqueta'),
                                             ),
-                                            const SizedBox(width: 8),
                                             IconButton(
                                               icon: const Icon(Icons.delete_outline, color: Colors.red),
                                               onPressed: () async {

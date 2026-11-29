@@ -4,12 +4,14 @@ import 'package:flutter/material.dart';
 import 'database/db_helper.dart';
 import 'features/auth/screens/login_screen.dart';
 import 'firebase_options.dart';
+import 'services/theme_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   await DbHelper.init();
+  await ThemeService.init();
 
   runApp(const MyApp());
 }
@@ -19,14 +21,18 @@ class MyApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      title: 'Mobile III 3D',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF4F46E5)),
-        useMaterial3: true,
-      ),
-      home: const LoginScreen(),
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: ThemeService.themeMode,
+      builder: (context, mode, _) {
+        return MaterialApp(
+          debugShowCheckedModeBanner: false,
+          title: 'Mobile III 3D',
+          themeMode: mode,
+          theme: ThemeService.lightTheme,
+          darkTheme: ThemeService.darkTheme,
+          home: const LoginScreen(),
+        );
+      },
     );
   }
 }

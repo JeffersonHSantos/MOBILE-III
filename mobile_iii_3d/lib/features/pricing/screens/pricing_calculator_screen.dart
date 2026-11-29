@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/pricing_calculator_service.dart';
+import '../../../services/quote_export_service.dart';
 import '../../../services/slicer_parser_service.dart';
 
 class PricingCalculatorScreen extends StatefulWidget {
@@ -43,6 +44,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
 
   // Margens
   double _margemLucro = 100.0;
+  double _margemLucroInsumos = 0.0;
   double _taxaFalha = 10.0;
   bool _isLoading = true;
   String? _arquivoImportadoNome;
@@ -489,6 +491,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       valorHoraMaoDeObra: (_configGeral?['valorHoraMaoDeObra'] as num?)?.toDouble() ?? 25.0,
       taxaFalhaPercentual: _taxaFalha,
       margemLucroPercentual: _margemLucro,
+      margemLucroInsumosPercentual: _margemLucroInsumos,
       comissaoMarketplacePercentual: comissao + antecipacao,
       taxaFixaMarketplace: taxaFixa,
       taxaPagamentoPercentual: taxaPag,
@@ -591,6 +594,113 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
             child: const Text('Salvar Produto'),
           ),
         ],
+      ),
+    );
+  }
+
+  QuoteExportData _buildExportData(PricingCalculationResult calc) {
+    final canal = _canaisVenda.firstWhere(
+      (c) => c['id'] == _canalVendaSelecionadoId,
+      orElse: () => {'nome': 'Venda Direta'},
+    );
+    final fp = _formasPagamento.firstWhere(
+      (f) => f['id'] == _formaPagamentoSelecionadaId,
+      orElse: () => {'nome': 'Pix'},
+    );
+    final materiais = _filamentosSlots
+        .map((f) => '${f.nomeCor} (${f.material}) ${f.pesoGramas.toStringAsFixed(0)}g')
+        .join(', ');
+
+    return QuoteExportData(
+      projeto: _nomeItemController.text.trim().isEmpty
+          ? 'Projeto 3D'
+          : _nomeItemController.text.trim(),
+      materiaisResumo: materiais,
+      tempoMinutos: calc.tempoTotalEfetivoMinutos,
+      valorFinal: calc.precoMarketplaceSugerido,
+      canalNome: (canal['nome'] ?? 'Venda Direta').toString(),
+      formaPagamento: (fp['nome'] ?? 'Pix').toString(),
+    );
+  }
+
+  Future<void> _abrirMenuExportacaoCliente(PricingCalculationResult calc) async {
+    final exportData = _buildExportData(calc);
+    await showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Exportar Orçamento ao Cliente',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Envia apenas o projeto e o valor final (${_currencyFormat.format(calc.precoMarketplaceSugerido)}), sem expor seus custos.',
+                style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        QuoteExportService.shareViaWhatsApp(context, exportData);
+                      },
+                      icon: const Icon(Icons.chat_rounded, size: 18),
+                      label: const Text('WhatsApp'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF16A34A),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        QuoteExportService.exportPdf(context, exportData);
+                      },
+                      icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
+                      label: const Text('.PDF'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFDC2626),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        QuoteExportService.shareViaLink(context, exportData);
+                      },
+                      icon: const Icon(Icons.link_rounded, size: 18),
+                      label: const Text('Link'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF0284C7),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -736,46 +846,123 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     }
 
     final calc = _calcularResultado();
-    final isWide = MediaQuery.of(context).size.width >= 850;
+    final screenWidth = MediaQuery.of(context).size.width;
+    final isWide = screenWidth >= 900;
+    final isCompact = screenWidth < 560;
 
-    final formPane = SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ElevatedButton.icon(
-            onPressed: _selecionarArquivo3D,
-            icon: const Icon(Icons.auto_awesome_rounded),
-            label: const Text('Carregar Arquivo .3MF (Bambu/OrcaSlicer/Prusa)'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFEEF2FF),
-              foregroundColor: const Color(0xFF4F46E5),
-              elevation: 0,
-              minimumSize: const Size.fromHeight(48),
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          TextFormField(
-            controller: _nomeItemController,
-            decoration: const InputDecoration(
-              labelText: 'Nome do Projeto / Peça',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 14),
-
-          // Impressora e Tempo
-          Row(
+    final formContent = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // 1. IMPORTAÇÃO 3D & PROJETO (Estilo ZoomCalc3D)
+        _SectionCard(
+          icon: Icons.auto_awesome_rounded,
+          title: '1. Arquivo 3D & Projeto',
+          subtitle: 'Importe .3MF ou .GCODE para preencher tempo e peso',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                flex: 3,
-                child: DropdownButtonFormField<String>(
+              InkWell(
+                onTap: _selecionarArquivo3D,
+                borderRadius: BorderRadius.circular(14),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEEF2FF),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: const Color(0xFFA5B4FC),
+                      width: 1.5,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF4F46E5),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Icon(
+                          Icons.cloud_upload_outlined,
+                          color: Colors.white,
+                          size: 22,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _arquivoImportadoNome ?? 'Carregar .3MF ou .GCODE',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF1E1B4B),
+                                fontSize: 14,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _arquivoImportadoNome == null
+                                  ? 'Bambu Studio, OrcaSlicer, PrusaSlicer ou Cura'
+                                  : 'Arquivo importado • toque para substituir',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: Color(0xFF4F46E5),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Icon(
+                        Icons.chevron_right_rounded,
+                        color: Color(0xFF4F46E5),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: _nomeItemController,
+                decoration: InputDecoration(
+                  labelText: 'Nome do Projeto / Peça',
+                  prefixIcon: const Icon(Icons.view_in_ar_outlined),
+                  filled: true,
+                  fillColor: const Color(0xFFF8FAFC),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // 2. IMPRESSORA, CANAL & PAGAMENTO
+        _SectionCard(
+          icon: Icons.print_rounded,
+          title: '2. Máquina & Canal de Venda',
+          subtitle: 'Consumo energético, depreciação e taxas do canal',
+          child: Column(
+            children: [
+              _ResponsivePair(
+                isCompact: isCompact,
+                firstFlex: 3,
+                secondFlex: 2,
+                first: DropdownButtonFormField<String>(
                   value: _impressoraSelecionadaId,
                   isExpanded: true,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'Impressora',
-                    border: OutlineInputBorder(),
+                    filled: true,
+                    fillColor: const Color(0xFFF8FAFC),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                   ),
                   items: _impressoras.map((i) {
                     return DropdownMenuItem<String>(
@@ -785,57 +972,64 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                   }).toList(),
                   onChanged: (val) => setState(() => _impressoraSelecionadaId = val),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                flex: 2,
-                child: TextFormField(
+                second: TextFormField(
                   controller: _tempoImpressaoController,
                   keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'Tempo Fatiador (min)',
-                    border: OutlineInputBorder(),
+                    suffixText: 'min',
+                    filled: true,
+                    fillColor: const Color(0xFFF8FAFC),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                   ),
                   onChanged: (_) => setState(() {}),
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 14),
-
-          // Canal de Venda e Forma de Pagamento
-          Row(
-            children: [
-              Expanded(
-                child: DropdownButtonFormField<String>(
+              const SizedBox(height: 12),
+              _ResponsivePair(
+                isCompact: isCompact,
+                first: DropdownButtonFormField<String>(
                   value: _canalVendaSelecionadoId,
                   isExpanded: true,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'Canal de Venda',
-                    border: OutlineInputBorder(),
+                    filled: true,
+                    fillColor: const Color(0xFFF8FAFC),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                   ),
                   items: _canaisVenda.map((c) {
                     return DropdownMenuItem<String>(
                       value: c['id'],
-                      child: Text('${c['nome']} (${c['comissaoPercentual']}%)', overflow: TextOverflow.ellipsis),
+                      child: Text(
+                        '${c['nome']} (${c['comissaoPercentual']}%)',
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     );
                   }).toList(),
                   onChanged: (val) => setState(() => _canalVendaSelecionadoId = val),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: DropdownButtonFormField<String>(
+                second: DropdownButtonFormField<String>(
                   value: _formaPagamentoSelecionadaId,
                   isExpanded: true,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'Forma de Pagamento',
-                    border: OutlineInputBorder(),
+                    filled: true,
+                    fillColor: const Color(0xFFF8FAFC),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                   ),
                   items: _formasPagamento.map((f) {
                     return DropdownMenuItem<String>(
                       value: f['id'],
-                      child: Text('${f['nome']} (${f['taxaPercentual']}%)', overflow: TextOverflow.ellipsis),
+                      child: Text(
+                        '${f['nome']} (${f['taxaPercentual']}%)',
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     );
                   }).toList(),
                   onChanged: (val) => setState(() => _formaPagamentoSelecionadaId = val),
@@ -843,421 +1037,664 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 20),
+        ),
+        const SizedBox(height: 14),
 
-          // ==============================
-          // SEÇÃO: FILAMENTOS & AMS SLOTS
-          // ==============================
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        // 3. FILAMENTOS & AMS MULTICOR
+        _SectionCard(
+          icon: Icons.palette_outlined,
+          title: '3. Filamentos & Slots AMS',
+          subtitle: 'Multicor, trocas de filamento e torre de purga',
+          trailing: TextButton.icon(
+            icon: const Icon(Icons.add_circle_outline, size: 18),
+            label: const Text('Adicionar'),
+            onPressed: () => _abrirModalAdicionarFilamento(),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Expanded(
-                child: Text(
-                  'Filamentos & Slots AMS (Multicor)',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              if (_filamentosSlots.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                    'Nenhum filamento adicionado. Toque em "+ Adicionar".',
+                    style: TextStyle(color: Color(0xFF64748B)),
+                  ),
                 ),
-              ),
-              TextButton.icon(
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('Adicionar Cor/Slot'),
-                onPressed: () => _abrirModalAdicionarFilamento(),
-              ),
+              ..._filamentosSlots.asMap().entries.map((entry) {
+                final index = entry.key;
+                final item = entry.value;
+
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: InkWell(
+                    onTap: () => _abrirModalAdicionarFilamento(editIndex: index),
+                    borderRadius: BorderRadius.circular(12),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 14,
+                            backgroundColor: const Color(0xFF4F46E5),
+                            child: Text(
+                              '${item.slotAms}',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  item.nomeCor,
+                                  style: const TextStyle(fontWeight: FontWeight.w600),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                Text(
+                                  '${item.material} • ${_currencyFormat.format(item.precoPorQuilo)}/kg',
+                                  style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(
+                                _currencyFormat.format(item.custoTotal),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: Color(0xFF0F172A),
+                                ),
+                              ),
+                              Text(
+                                '${item.pesoGramas.toStringAsFixed(1)}g',
+                                style: const TextStyle(fontSize: 11, color: Color(0xFF4F46E5)),
+                              ),
+                            ],
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
+                            onPressed: () {
+                              setState(() => _filamentosSlots.removeAt(index));
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }),
+              const SizedBox(height: 8),
+              if (isCompact) ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextFormField(
+                        controller: _trocasFilamentoController,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: 'Trocas AMS',
+                          hintText: 'Ex: 124',
+                          filled: true,
+                          fillColor: const Color(0xFFF8FAFC),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextFormField(
+                        controller: _segundosPorTrocaController,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: 'Seg/Troca',
+                          hintText: '75s',
+                          filled: true,
+                          fillColor: const Color(0xFFF8FAFC),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextFormField(
+                  controller: _pesoPurgaController,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: InputDecoration(
+                    labelText: 'Torre de Purga / Flush (g)',
+                    hintText: 'Ex: 35.5',
+                    suffixText: 'g',
+                    filled: true,
+                    fillColor: const Color(0xFFF8FAFC),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ] else
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextFormField(
+                        controller: _trocasFilamentoController,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: 'Trocas de Filamento',
+                          hintText: 'Ex: 124',
+                          filled: true,
+                          fillColor: const Color(0xFFF8FAFC),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextFormField(
+                        controller: _segundosPorTrocaController,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: 'Seg/Troca AMS',
+                          hintText: '75s',
+                          filled: true,
+                          fillColor: const Color(0xFFF8FAFC),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextFormField(
+                        controller: _pesoPurgaController,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: InputDecoration(
+                          labelText: 'Purga / Flush (g)',
+                          hintText: 'Ex: 35.5',
+                          filled: true,
+                          fillColor: const Color(0xFFF8FAFC),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                  ],
+                ),
             ],
           ),
-          const SizedBox(height: 6),
+        ),
+        const SizedBox(height: 14),
 
-          if (_filamentosSlots.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 8),
-              child: Text('Nenhum filamento adicionado. Clique em "+ Adicionar Cor/Slot".', style: TextStyle(color: Colors.grey)),
-            ),
-
-          ..._filamentosSlots.asMap().entries.map((entry) {
-            final index = entry.key;
-            final item = entry.value;
-
-            return Card(
-              margin: const EdgeInsets.only(bottom: 8),
-              child: InkWell(
-                onTap: () => _abrirModalAdicionarFilamento(editIndex: index),
-                borderRadius: BorderRadius.circular(12),
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
+        // 4. INSUMOS, MÃO DE OBRA & MARGEM
+        _SectionCard(
+          icon: Icons.tune_rounded,
+          title: '4. Insumos, Mão de Obra & Margem',
+          subtitle: 'Acessórios, acabamento e percentual de lucro',
+          trailing: TextButton.icon(
+            icon: const Icon(Icons.add_circle_outline, size: 18),
+            label: const Text('Adicionar Insumo'),
+            onPressed: _abrirModalAdicionarInsumo,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_insumosAdicionados.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 10),
+                  child: Text(
+                    'Nenhum insumo adicionado (opcional).',
+                    style: TextStyle(color: Color(0xFF64748B), fontSize: 13),
+                  ),
+                ),
+              ..._insumosAdicionados.asMap().entries.map((entry) {
+                final idx = entry.key;
+                final item = entry.value;
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
                   child: Row(
                     children: [
-                      CircleAvatar(
-                        radius: 14,
-                        backgroundColor: const Color(0xFF4F46E5),
-                        child: Text(
-                          '${item.slotAms}',
-                          style: const TextStyle(color: Colors.white, fontSize: 12),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
+                      const Icon(Icons.extension_rounded, size: 18, color: Color(0xFF4F46E5)),
+                      const SizedBox(width: 8),
                       Expanded(
-                        flex: 3,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              item.nomeCor,
-                              style: const TextStyle(fontWeight: FontWeight.w600),
+                              item.nome,
+                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
                             Text(
-                              '${item.material} • ${_currencyFormat.format(item.precoPorQuilo)}/kg',
-                              style: const TextStyle(fontSize: 11, color: Colors.grey),
+                              '${_currencyFormat.format(item.custoUnitario)} / un',
+                              style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
                             ),
                           ],
                         ),
                       ),
-                      Expanded(
-                        flex: 2,
-                        child: Text(
-                          '${item.pesoGramas.toStringAsFixed(1)}g',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.remove_circle_outline, size: 18),
+                        onPressed: () {
+                          setState(() {
+                            if (item.quantidade > 1) {
+                              _insumosAdicionados[idx] = InsumoCostItem(
+                                insumoId: item.insumoId,
+                                nome: item.nome,
+                                custoUnitario: item.custoUnitario,
+                                quantidade: item.quantidade - 1,
+                              );
+                            } else {
+                              _insumosAdicionados.removeAt(idx);
+                            }
+                          });
+                        },
                       ),
-                      Expanded(
-                        flex: 2,
-                        child: Text(
-                          _currencyFormat.format(item.custoTotal),
-                          textAlign: TextAlign.right,
-                          style: const TextStyle(fontWeight: FontWeight.bold),
-                        ),
+                      Text('${item.quantidade}x', style: const TextStyle(fontWeight: FontWeight.bold)),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.add_circle_outline, size: 18),
+                        onPressed: () {
+                          setState(() {
+                            _insumosAdicionados[idx] = InsumoCostItem(
+                              insumoId: item.insumoId,
+                              nome: item.nome,
+                              custoUnitario: item.custoUnitario,
+                              quantidade: item.quantidade + 1,
+                            );
+                          });
+                        },
+                      ),
+                      Text(
+                        _currencyFormat.format(item.custoTotal),
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
-                        onPressed: () {
-                          setState(() => _filamentosSlots.removeAt(index));
-                        },
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
+                        onPressed: () => setState(() => _insumosAdicionados.removeAt(idx)),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+              const SizedBox(height: 6),
+              _ResponsivePair(
+                isCompact: isCompact,
+                first: TextFormField(
+                  controller: _tempoMaoDeObraController,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: 'Mão de Obra / Pós-processo (min)',
+                    suffixText: 'min',
+                    filled: true,
+                    fillColor: const Color(0xFFF8FAFC),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+                second: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'Margem de Lucro',
+                            style: TextStyle(fontSize: 12, color: Color(0xFF475569)),
+                          ),
+                          Text(
+                            '${_margemLucro.toInt()}%',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF4F46E5),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Slider(
+                        value: _margemLucro,
+                        min: 10,
+                        max: 400,
+                        divisions: 39,
+                        onChanged: (val) => setState(() => _margemLucro = val),
                       ),
                     ],
                   ),
                 ),
               ),
-            );
-          }),
-
-          const SizedBox(height: 12),
-
-          // Campos de Trocas e Purga (AMS)
-          Row(
-            children: [
-              Expanded(
-                child: TextFormField(
-                  controller: _trocasFilamentoController,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Trocas de Filamento',
-                    hintText: 'Ex: 124',
-                    border: OutlineInputBorder(),
-                  ),
-                  onChanged: (_) => setState(() {}),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFE2E8F0)),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: TextFormField(
-                  controller: _segundosPorTrocaController,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Seg/Troca AMS',
-                    hintText: '75s',
-                    border: OutlineInputBorder(),
-                  ),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: TextFormField(
-                  controller: _pesoPurgaController,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(
-                    labelText: 'Purga / Flush (g)',
-                    hintText: 'Ex: 35.5',
-                    border: OutlineInputBorder(),
-                  ),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 18),
-
-          // ==============================
-          // SEÇÃO: INSUMOS & ACESSÓRIOS
-          // ==============================
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Expanded(
-                child: Text(
-                  'Insumos e Embalagens',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                ),
-              ),
-              TextButton.icon(
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('Adicionar Insumo'),
-                onPressed: _abrirModalAdicionarInsumo,
-              ),
-            ],
-          ),
-          if (_insumosAdicionados.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 6),
-              child: Text('Nenhum insumo adicionado (opcional).', style: TextStyle(color: Colors.grey, fontSize: 13)),
-            ),
-          ..._insumosAdicionados.asMap().entries.map((entry) {
-            final idx = entry.key;
-            final item = entry.value;
-            return Card(
-              margin: const EdgeInsets.only(bottom: 6),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                child: Row(
-                  children: [
-                    const Icon(Icons.extension_rounded, size: 20, color: Color(0xFF4F46E5)),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(item.nome, style: const TextStyle(fontWeight: FontWeight.w600)),
-                          Text('${_currencyFormat.format(item.custoUnitario)} / un', style: const TextStyle(fontSize: 11, color: Colors.grey)),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.remove_circle_outline, size: 18),
-                      onPressed: () {
-                        setState(() {
-                          if (item.quantidade > 1) {
-                            _insumosAdicionados[idx] = InsumoCostItem(
-                              insumoId: item.insumoId,
-                              nome: item.nome,
-                              custoUnitario: item.custoUnitario,
-                              quantidade: item.quantidade - 1,
-                            );
-                          } else {
-                            _insumosAdicionados.removeAt(idx);
-                          }
-                        });
-                      },
-                    ),
-                    Text('${item.quantidade}x', style: const TextStyle(fontWeight: FontWeight.bold)),
-                    IconButton(
-                      icon: const Icon(Icons.add_circle_outline, size: 18),
-                      onPressed: () {
-                        setState(() {
-                          _insumosAdicionados[idx] = InsumoCostItem(
-                            insumoId: item.insumoId,
-                            nome: item.nome,
-                            custoUnitario: item.custoUnitario,
-                            quantidade: item.quantidade + 1,
-                          );
-                        });
-                      },
-                    ),
-                    const SizedBox(width: 6),
-                    Text(_currencyFormat.format(item.custoTotal), style: const TextStyle(fontWeight: FontWeight.bold)),
-                    IconButton(
-                      icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
-                      onPressed: () => setState(() => _insumosAdicionados.removeAt(idx)),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }),
-          const SizedBox(height: 18),
-
-          // Mão de obra e Margens
-          Row(
-            children: [
-              Expanded(
-                child: TextFormField(
-                  controller: _tempoMaoDeObraController,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Mão de Obra / Pós-processo (min)',
-                    border: OutlineInputBorder(),
-                  ),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Margem de Lucro: ${_margemLucro.toInt()}%'),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Lucro Adicional nos Insumos (ex: velas, ímãs)',
+                            style: TextStyle(fontSize: 12, color: Color(0xFF475569)),
+                          ),
+                        ),
+                        Text(
+                          '+${_margemLucroInsumos.toInt()}%',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF059669),
+                          ),
+                        ),
+                      ],
+                    ),
                     Slider(
-                      value: _margemLucro,
-                      min: 10,
-                      max: 400,
-                      divisions: 39,
-                      onChanged: (val) => setState(() => _margemLucro = val),
+                      value: _margemLucroInsumos,
+                      min: 0,
+                      max: 300,
+                      divisions: 30,
+                      activeColor: const Color(0xFF059669),
+                      onChanged: (val) => setState(() => _margemLucroInsumos = val),
                     ),
                   ],
                 ),
               ),
             ],
           ),
-        ],
-      ),
+        ),
+      ],
     );
 
-    final summaryPane = Container(
-      color: const Color(0xFFF9FAFB),
+    final summaryContent = Container(
+      decoration: BoxDecoration(
+        color: Theme.of(context).cardColor,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Theme.of(context).dividerColor),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0A0F172A),
+            blurRadius: 18,
+            offset: Offset(0, 6),
+          ),
+        ],
+      ),
       padding: const EdgeInsets.all(20),
-      child: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text(
-              'Resumo da Precificação',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 14),
-            _ResumoRow(
-              label: 'Filamentos (Peça)',
-              valor: _currencyFormat.format(calc.custoFilamentosImpressos),
-            ),
-            _ResumoRow(
-              label: 'Torre Purga & Flush (${_pesoPurgaController.text}g)',
-              valor: _currencyFormat.format(calc.custoPurgaSuporte),
-              isAlert: (double.tryParse(_pesoPurgaController.text) ?? 0) > 0,
-            ),
-            _ResumoRow(
-              label: 'Insumos & Embalagens',
-              valor: _currencyFormat.format(calc.custoInsumos),
-            ),
-            _ResumoRow(
-              label: 'Energia Elétrica',
-              valor: _currencyFormat.format(calc.custoEnergia),
-            ),
-            _ResumoRow(
-              label: 'Depreciação + Manutenção',
-              valor: _currencyFormat.format(calc.custoDepreciacaoManutencao),
-            ),
-            _ResumoRow(
-              label: 'Mão de Obra',
-              valor: _currencyFormat.format(calc.custoMaoDeObra),
-            ),
-            const Divider(),
-            _ResumoRow(
-              label: 'Custo Base Total',
-              valor: _currencyFormat.format(calc.custoBaseTotal),
-              isBold: true,
-            ),
-            _ResumoRow(
-              label: 'Custo c/ Falha (${_taxaFalha.toInt()}%)',
-              valor: _currencyFormat.format(calc.custoComMargemFalha),
-            ),
-            if (calc.tempoAdicionalTrocasMinutos > 0)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEEF2FF),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.analytics_outlined, color: Color(0xFF4F46E5), size: 20),
+              ),
+              const SizedBox(width: 10),
+              const Expanded(
                 child: Text(
-                  '+${calc.tempoAdicionalTrocasMinutos} min pelas trocas no AMS (Total: ${calc.tempoTotalEfetivoMinutos} min)',
-                  style: const TextStyle(fontSize: 12, color: Color(0xFFD97706)),
+                  'Resumo da Precificação',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
                 ),
               ),
-            const SizedBox(height: 12),
+            ],
+          ),
+          const SizedBox(height: 14),
+          _CostBreakdownBar(calc: calc),
+          const SizedBox(height: 14),
+          _ResumoRow(
+            label: 'Filamentos (Peça)',
+            valor: _currencyFormat.format(calc.custoFilamentosImpressos),
+          ),
+          _ResumoRow(
+            label: 'Torre Purga & Flush (${_pesoPurgaController.text}g)',
+            valor: _currencyFormat.format(calc.custoPurgaSuporte),
+            isAlert: (double.tryParse(_pesoPurgaController.text) ?? 0) > 0,
+          ),
+          _ResumoRow(
+            label: _margemLucroInsumos > 0
+                ? 'Insumos & Embalagens (+${_margemLucroInsumos.toInt()}% lucro)'
+                : 'Insumos & Embalagens',
+            valor: _currencyFormat.format(calc.custoInsumos),
+          ),
+          _ResumoRow(
+            label: 'Energia Elétrica',
+            valor: _currencyFormat.format(calc.custoEnergia),
+          ),
+          _ResumoRow(
+            label: 'Depreciação + Manutenção',
+            valor: _currencyFormat.format(calc.custoDepreciacaoManutencao),
+          ),
+          _ResumoRow(
+            label: 'Mão de Obra',
+            valor: _currencyFormat.format(calc.custoMaoDeObra),
+          ),
+          const Divider(height: 20),
+          _ResumoRow(
+            label: 'Custo Base Total',
+            valor: _currencyFormat.format(calc.custoBaseTotal),
+            isBold: true,
+          ),
+          _ResumoRow(
+            label: 'Custo c/ Falha (${_taxaFalha.toInt()}%)',
+            valor: _currencyFormat.format(calc.custoComMargemFalha),
+          ),
+          if (calc.tempoAdicionalTrocasMinutos > 0)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Text(
+                '+${calc.tempoAdicionalTrocasMinutos} min pelas trocas no AMS (Total: ${calc.tempoTotalEfetivoMinutos} min)',
+                style: const TextStyle(fontSize: 12, color: Color(0xFFD97706)),
+              ),
+            ),
+          const SizedBox(height: 12),
 
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: const Color(0xFFEEF2FF),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: const Color(0xFFC7D2FE)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Preço Venda Direta / Base',
-                    style: TextStyle(color: Color(0xFF4F46E5), fontSize: 12),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    _currencyFormat.format(calc.precoVendaDiretaSugerido),
-                    style: const TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      color: Color(0xFF1E1B4B),
-                    ),
-                  ),
-                  Text(
-                    'Lucro líquido: ${_currencyFormat.format(calc.lucroLiquidoEstimado)}',
-                    style: const TextStyle(fontSize: 12, color: Color(0xFF059669)),
-                  ),
-                ],
-              ),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFEEF2FF),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFFC7D2FE)),
             ),
-            const SizedBox(height: 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Preço Venda Direta / Base',
+                  style: TextStyle(color: Color(0xFF4F46E5), fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  _currencyFormat.format(calc.precoVendaDiretaSugerido),
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF1E1B4B),
+                  ),
+                ),
+                Text(
+                  'Lucro líquido: ${_currencyFormat.format(calc.lucroLiquidoEstimado)}',
+                  style: const TextStyle(fontSize: 12, color: Color(0xFF059669), fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
 
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: const Color(0xFFE5E7EB)),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [Color(0xFF1E1B4B), Color(0xFF312E81)],
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Preço Final no Canal Selecionado (c/ Taxas & Imposto)',
-                    style: TextStyle(color: Color(0xFF6B7280), fontSize: 12),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    _currencyFormat.format(calc.precoMarketplaceSugerido),
-                    style: const TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      color: Color(0xFF111827),
-                    ),
-                  ),
-                ],
-              ),
+              borderRadius: BorderRadius.circular(14),
             ),
-            const SizedBox(height: 18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Preço Final no Canal Selecionado (c/ Taxas & Imposto)',
+                  style: TextStyle(color: Color(0xFFC7D2FE), fontSize: 12),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  _currencyFormat.format(calc.precoMarketplaceSugerido),
+                  style: const TextStyle(
+                    fontSize: 24,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
 
-            ElevatedButton.icon(
-              onPressed: () => _salvarComoOrcamento(calc),
-              icon: const Icon(Icons.request_quote_rounded),
-              label: const Text('Salvar como Orçamento'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF4F46E5),
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
+          const Text(
+            'Exportar Orçamento ao Cliente',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: Color(0xFF475569),
             ),
-            const SizedBox(height: 10),
-            OutlinedButton.icon(
-              onPressed: () => _salvarNoCatalogoProdutos(calc),
-              icon: const Icon(Icons.inventory_rounded),
-              label: const Text('Salvar no Catálogo de Produtos'),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: const Color(0xFF4F46E5),
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: () => QuoteExportService.shareViaWhatsApp(
+                    context,
+                    _buildExportData(calc),
+                  ),
+                  icon: const Icon(Icons.chat_rounded, size: 16),
+                  label: const Text('WhatsApp', style: TextStyle(fontSize: 12)),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF16A34A),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                ),
               ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: () => QuoteExportService.exportPdf(
+                    context,
+                    _buildExportData(calc),
+                  ),
+                  icon: const Icon(Icons.picture_as_pdf_rounded, size: 16),
+                  label: const Text('.PDF', style: TextStyle(fontSize: 12)),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFDC2626),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: () => QuoteExportService.shareViaLink(
+                    context,
+                    _buildExportData(calc),
+                  ),
+                  icon: const Icon(Icons.link_rounded, size: 16),
+                  label: const Text('Link', style: TextStyle(fontSize: 12)),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF0284C7),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          ElevatedButton.icon(
+            onPressed: () => _salvarComoOrcamento(calc),
+            icon: const Icon(Icons.request_quote_rounded),
+            label: const Text('Salvar como Orçamento'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF4F46E5),
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             ),
-          ],
-        ),
+          ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: () => _salvarNoCatalogoProdutos(calc),
+            icon: const Icon(Icons.inventory_rounded),
+            label: const Text('Salvar no Catálogo de Produtos'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: const Color(0xFF4F46E5),
+              side: const BorderSide(color: Color(0xFF4F46E5)),
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+        ],
       ),
     );
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Precificação & AMS Multicor'),
-        backgroundColor: const Color(0xFF4F46E5),
+        backgroundColor: Theme.of(context).colorScheme.primary,
         foregroundColor: Colors.white,
         actions: [
           IconButton(
@@ -1276,18 +1713,263 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
           ? Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(flex: 6, child: formPane),
-                Expanded(flex: 4, child: summaryPane),
+                Expanded(
+                  flex: 6,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(20),
+                    child: formContent,
+                  ),
+                ),
+                Expanded(
+                  flex: 4,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(0, 20, 20, 20),
+                    child: summaryContent,
+                  ),
+                ),
               ],
             )
           : SingleChildScrollView(
+              padding: const EdgeInsets.all(14),
               child: Column(
                 children: [
-                  formPane,
-                  summaryPane,
+                  formContent,
+                  const SizedBox(height: 14),
+                  summaryContent,
+                  const SizedBox(height: 16),
                 ],
               ),
             ),
+      bottomNavigationBar: isWide
+          ? null
+          : Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surface,
+                border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Preço Canal',
+                            style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                          ),
+                          Text(
+                            _currencyFormat.format(calc.precoMarketplaceSugerido),
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF1E1B4B),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Exportar WhatsApp / PDF / Link',
+                      onPressed: () => _abrirMenuExportacaoCliente(calc),
+                      icon: const Icon(Icons.share_rounded, color: Color(0xFF4F46E5)),
+                    ),
+                    ElevatedButton.icon(
+                      onPressed: () => _salvarComoOrcamento(calc),
+                      icon: const Icon(Icons.request_quote_rounded, size: 18),
+                      label: const Text('Orçamento'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF4F46E5),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+    );
+  }
+}
+
+class _SectionCard extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final Widget? trailing;
+  final Widget child;
+
+  const _SectionCard({
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    this.trailing,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cardColor = Theme.of(context).cardColor;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Theme.of(context).dividerColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEEF2FF),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, color: const Color(0xFF4F46E5), size: 18),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: onSurface,
+                      ),
+                    ),
+                    if (subtitle != null)
+                      Text(
+                        subtitle!,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: onSurface.withValues(alpha: 0.55),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              ?trailing,
+            ],
+          ),
+          const SizedBox(height: 14),
+          child,
+        ],
+      ),
+    );
+  }
+}
+
+class _ResponsivePair extends StatelessWidget {
+  final bool isCompact;
+  final Widget first;
+  final Widget second;
+  final int firstFlex;
+  final int secondFlex;
+
+  const _ResponsivePair({
+    required this.isCompact,
+    required this.first,
+    required this.second,
+    this.firstFlex = 1,
+    this.secondFlex = 1,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (isCompact) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          first,
+          const SizedBox(height: 10),
+          second,
+        ],
+      );
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(flex: firstFlex, child: first),
+        const SizedBox(width: 12),
+        Expanded(flex: secondFlex, child: second),
+      ],
+    );
+  }
+}
+
+class _CostBreakdownBar extends StatelessWidget {
+  final PricingCalculationResult calc;
+
+  const _CostBreakdownBar({required this.calc});
+
+  @override
+  Widget build(BuildContext context) {
+    final total = calc.custoBaseTotal;
+    if (total <= 0) return const SizedBox.shrink();
+
+    final segments = [
+      (calc.custoFilamentosImpressos + calc.custoPurgaSuporte, const Color(0xFF4F46E5), 'Filamento'),
+      (calc.custoEnergia, const Color(0xFFF59E0B), 'Energia'),
+      (calc.custoDepreciacaoManutencao, const Color(0xFF10B981), 'Máquina'),
+      (calc.custoMaoDeObra, const Color(0xFF06B6D4), 'Mão de Obra'),
+      (calc.custoInsumos, const Color(0xFFEC4899), 'Insumos'),
+    ].where((s) => s.$1 > 0).toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: SizedBox(
+            height: 8,
+            child: Row(
+              children: segments.map((seg) {
+                final flex = ((seg.$1 / total) * 1000).round().clamp(1, 1000);
+                return Expanded(
+                  flex: flex,
+                  child: Container(color: seg.$2),
+                );
+              }).toList(),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 10,
+          runSpacing: 4,
+          children: segments.map((seg) {
+            final pct = ((seg.$1 / total) * 100).toStringAsFixed(0);
+            return Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(color: seg.$2, shape: BoxShape.circle),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  '${seg.$3} ($pct%)',
+                  style: const TextStyle(fontSize: 11, color: Color(0xFF475569)),
+                ),
+              ],
+            );
+          }).toList(),
+        ),
+      ],
     );
   }
 }

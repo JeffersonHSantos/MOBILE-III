@@ -172,21 +172,235 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
   }
 
   // ==========================================
-  // MODAL CADASTRO: IMPRESSORA (REQUISITO EXPLÍCITO)
+  // MODAL EDIÇÃO: FILAMENTO
   // ==========================================
-  Future<void> _adicionarNovaImpressora() async {
-    final nomeCtrl = TextEditingController(text: 'Bambu Lab P1S');
-    final potenciaCtrl = TextEditingController(text: '160');
-    final valorAquisicaoCtrl = TextEditingController(text: '3900.00');
-    final vidaUtilCtrl = TextEditingController(text: '4000');
-    final manutencaoCtrl = TextEditingController(text: '0.85');
-    final fornecedorCtrl = TextEditingController(text: 'Loja Oficial');
-    final obsCtrl = TextEditingController(text: 'Equipada com AMS');
+  Future<void> _editarFilamento(Map<String, dynamic> filamento) async {
+    final marcaCtrl = TextEditingController(text: (filamento['marca'] ?? '').toString());
+    final matCtrl = TextEditingController(text: (filamento['material'] ?? '').toString());
+    final corCtrl = TextEditingController(text: (filamento['corNome'] ?? '').toString());
+    final pesoInicialCtrl = TextEditingController(
+      text: ((filamento['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0).toStringAsFixed(0),
+    );
+    final pesoAtualCtrl = TextEditingController(
+      text: ((filamento['pesoAtualGramas'] as num?)?.toDouble() ?? 1000.0).toStringAsFixed(1),
+    );
+    final precoCtrl = TextEditingController(
+      text: ((filamento['precoPago'] as num?)?.toDouble() ?? 100.0).toStringAsFixed(2),
+    );
+    final alertaCtrl = TextEditingController(
+      text: ((filamento['alertaEstoqueMinimoGramas'] as num?)?.toDouble() ?? 150.0).toStringAsFixed(0),
+    );
 
     await showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Cadastrar Nova Impressora 3D'),
+        title: const Text('Editar Filamento'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextFormField(controller: marcaCtrl, decoration: const InputDecoration(labelText: 'Marca')),
+              const SizedBox(height: 8),
+              TextFormField(controller: matCtrl, decoration: const InputDecoration(labelText: 'Material (PLA, PETG, TPU...)')),
+              const SizedBox(height: 8),
+              TextFormField(controller: corCtrl, decoration: const InputDecoration(labelText: 'Nome da Cor')),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      controller: pesoInicialCtrl,
+                      decoration: const InputDecoration(labelText: 'Peso Inicial (g)'),
+                      keyboardType: TextInputType.number,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextFormField(
+                      controller: pesoAtualCtrl,
+                      decoration: const InputDecoration(labelText: 'Saldo Atual (g)'),
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      controller: precoCtrl,
+                      decoration: const InputDecoration(labelText: 'Preço Pago (R\$)'),
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextFormField(
+                      controller: alertaCtrl,
+                      decoration: const InputDecoration(labelText: 'Alerta Mín. (g)'),
+                      keyboardType: TextInputType.number,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          ElevatedButton(
+            onPressed: () async {
+              final updated = Map<String, dynamic>.from(filamento);
+              updated['marca'] = marcaCtrl.text.trim();
+              updated['material'] = matCtrl.text.trim();
+              updated['corNome'] = corCtrl.text.trim();
+              updated['pesoInicialGramas'] =
+                  double.tryParse(pesoInicialCtrl.text.replaceAll(',', '.')) ?? 1000.0;
+              updated['pesoAtualGramas'] =
+                  double.tryParse(pesoAtualCtrl.text.replaceAll(',', '.')) ?? 0.0;
+              updated['precoPago'] =
+                  double.tryParse(precoCtrl.text.replaceAll(',', '.')) ?? 100.0;
+              updated['alertaEstoqueMinimoGramas'] =
+                  double.tryParse(alertaCtrl.text.replaceAll(',', '.')) ?? 150.0;
+
+              await DbHelper.update('filamentos', updated, filamento['id']);
+              if (!ctx.mounted) return;
+              Navigator.pop(ctx);
+              await _carregarDados();
+            },
+            child: const Text('Salvar Alterações'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ==========================================
+  // MODAL EDIÇÃO: INSUMO
+  // ==========================================
+  Future<void> _editarInsumo(Map<String, dynamic> insumo) async {
+    final nomeCtrl = TextEditingController(text: (insumo['nome'] ?? '').toString());
+    String categoria = (insumo['categoria'] ?? 'ACESSORIO').toString();
+    if (categoria != 'ACESSORIO' && categoria != 'EMBALAGEM') {
+      categoria = 'ACESSORIO';
+    }
+    final qtdCompCtrl = TextEditingController(
+      text: ((insumo['quantidadeComprada'] as num?)?.toInt() ?? 1).toString(),
+    );
+    final qtdAtualCtrl = TextEditingController(
+      text: ((insumo['quantidadeAtual'] as num?)?.toInt() ?? 0).toString(),
+    );
+    final precoCtrl = TextEditingController(
+      text: ((insumo['precoPacotePago'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2),
+    );
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) => AlertDialog(
+          title: const Text('Editar Insumo / Embalagem'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextFormField(controller: nomeCtrl, decoration: const InputDecoration(labelText: 'Nome do Insumo')),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: categoria,
+                  decoration: const InputDecoration(labelText: 'Categoria'),
+                  items: const [
+                    DropdownMenuItem(value: 'ACESSORIO', child: Text('Acessório (Ímã, argola, parafuso...)')),
+                    DropdownMenuItem(value: 'EMBALAGEM', child: Text('Embalagem (Caixa, saco bolha, fita...)')),
+                  ],
+                  onChanged: (val) => setDlgState(() => categoria = val ?? 'ACESSORIO'),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextFormField(
+                        controller: qtdCompCtrl,
+                        decoration: const InputDecoration(labelText: 'Qtd. Comprada'),
+                        keyboardType: TextInputType.number,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextFormField(
+                        controller: qtdAtualCtrl,
+                        decoration: const InputDecoration(labelText: 'Saldo Atual'),
+                        keyboardType: TextInputType.number,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextFormField(
+                  controller: precoCtrl,
+                  decoration: const InputDecoration(labelText: 'Preço Total Pago (R\$)'),
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            ElevatedButton(
+              onPressed: () async {
+                final updated = Map<String, dynamic>.from(insumo);
+                updated['nome'] = nomeCtrl.text.trim();
+                updated['categoria'] = categoria;
+                updated['quantidadeComprada'] = int.tryParse(qtdCompCtrl.text.trim()) ?? 1;
+                updated['quantidadeAtual'] = int.tryParse(qtdAtualCtrl.text.trim()) ?? 0;
+                updated['precoPacotePago'] =
+                    double.tryParse(precoCtrl.text.replaceAll(',', '.')) ?? 0.0;
+
+                await DbHelper.update('insumos', updated, insumo['id']);
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+                await _carregarDados();
+              },
+              child: const Text('Salvar Alterações'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ==========================================
+  // MODAL CADASTRO / EDIÇÃO: IMPRESSORA
+  // ==========================================
+  Future<void> _adicionarNovaImpressora([Map<String, dynamic>? impressoraExistente]) async {
+    final isEdicao = impressoraExistente != null;
+    final nomeCtrl = TextEditingController(text: impressoraExistente?['nome'] ?? 'Bambu Lab P1S');
+    final potenciaCtrl = TextEditingController(
+      text: (impressoraExistente?['potenciaWatts'] ?? 160).toString(),
+    );
+    final valorAquisicaoCtrl = TextEditingController(
+      text: ((impressoraExistente?['valorAquisicao'] as num?)?.toDouble() ?? 3900.0).toStringAsFixed(2),
+    );
+    final vidaUtilCtrl = TextEditingController(
+      text: (impressoraExistente?['vidaUtilHoras'] ?? 4000).toString(),
+    );
+    final manutencaoCtrl = TextEditingController(
+      text: ((impressoraExistente?['custoManutencaoHora'] as num?)?.toDouble() ?? 0.85).toStringAsFixed(2),
+    );
+    final fornecedorCtrl = TextEditingController(
+      text: impressoraExistente?['fornecedorOndeComprou'] ?? 'Loja Oficial',
+    );
+    final linkCtrl = TextEditingController(
+      text: impressoraExistente?['linkCompra'] ?? '',
+    );
+    final obsCtrl = TextEditingController(
+      text: impressoraExistente?['observacoes'] ?? 'Equipada com AMS',
+    );
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(isEdicao ? 'Editar Impressora 3D' : 'Cadastrar Nova Impressora 3D'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -197,6 +411,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                   labelText: 'Modelo / Nome da Impressora',
                   hintText: 'Ex: Bambu Lab A1, Ender 3, K1 Max...',
                   border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.precision_manufacturing_rounded),
                 ),
               ),
               const SizedBox(height: 10),
@@ -206,9 +421,10 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                     child: TextFormField(
                       controller: potenciaCtrl,
                       decoration: const InputDecoration(
-                        labelText: 'Potência Média (Watts)',
+                        labelText: 'Potência Média (W)',
                         hintText: 'Ex: 150',
                         border: OutlineInputBorder(),
+                        suffixText: 'W',
                       ),
                       keyboardType: TextInputType.number,
                     ),
@@ -234,9 +450,10 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                     child: TextFormField(
                       controller: vidaUtilCtrl,
                       decoration: const InputDecoration(
-                        labelText: 'Vida Útil Estimada (Horas)',
-                        hintText: 'Ex: 3000',
+                        labelText: 'Vida Útil (Horas)',
+                        hintText: 'Ex: 4000',
                         border: OutlineInputBorder(),
+                        suffixText: 'h',
                       ),
                       keyboardType: TextInputType.number,
                     ),
@@ -246,9 +463,10 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                     child: TextFormField(
                       controller: manutencaoCtrl,
                       decoration: const InputDecoration(
-                        labelText: 'Manutenção por Hora (R\$)',
+                        labelText: 'Manutenção/h (R\$)',
                         hintText: 'Ex: 0.80',
                         border: OutlineInputBorder(),
+                        prefixText: 'R\$ ',
                       ),
                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
                     ),
@@ -261,11 +479,22 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                 decoration: const InputDecoration(
                   labelText: 'Fornecedor / Onde Comprou',
                   border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.storefront_outlined),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                controller: linkCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Link de Compra / Peças (Opcional)',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.link_rounded),
                 ),
               ),
               const SizedBox(height: 10),
               TextFormField(
                 controller: obsCtrl,
+                maxLines: 2,
                 decoration: const InputDecoration(
                   labelText: 'Observações (AMS, Bico 0.4mm, etc.)',
                   border: OutlineInputBorder(),
@@ -276,22 +505,29 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-          ElevatedButton(
+          ElevatedButton.icon(
             onPressed: () async {
               final potencia = int.tryParse(potenciaCtrl.text) ?? 150;
-              final valorAq = double.tryParse(valorAquisicaoCtrl.text) ?? 2500.0;
+              final valorAq = double.tryParse(valorAquisicaoCtrl.text.replaceAll(',', '.')) ?? 2500.0;
               final vidaUtil = int.tryParse(vidaUtilCtrl.text) ?? 3000;
-              final manutencao = double.tryParse(manutencaoCtrl.text) ?? 0.80;
+              final manutencao = double.tryParse(manutencaoCtrl.text.replaceAll(',', '.')) ?? 0.80;
 
-              await DbHelper.insert('impressoras', {
-                'nome': nomeCtrl.text,
+              final data = {
+                'nome': nomeCtrl.text.trim().isEmpty ? 'Impressora 3D' : nomeCtrl.text.trim(),
                 'potenciaWatts': potencia,
                 'valorAquisicao': valorAq,
                 'vidaUtilHoras': vidaUtil,
                 'custoManutencaoHora': manutencao,
-                'fornecedorOndeComprou': fornecedorCtrl.text,
-                'observacoes': obsCtrl.text,
-              });
+                'fornecedorOndeComprou': fornecedorCtrl.text.trim(),
+                'linkCompra': linkCtrl.text.trim(),
+                'observacoes': obsCtrl.text.trim(),
+              };
+
+              if (isEdicao) {
+                await DbHelper.update('impressoras', data, impressoraExistente['id']);
+              } else {
+                await DbHelper.insert('impressoras', data);
+              }
 
               if (!ctx.mounted) return;
               Navigator.pop(ctx);
@@ -300,21 +536,53 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
-                    content: Text('Impressora "${nomeCtrl.text}" cadastrada com sucesso!'),
+                    content: Text(
+                      isEdicao
+                          ? 'Impressora atualizada com sucesso!'
+                          : 'Impressora "${data['nome']}" cadastrada com sucesso!',
+                    ),
                     backgroundColor: const Color(0xFF10B981),
                   ),
                 );
               }
             },
+            icon: const Icon(Icons.check_rounded),
+            label: Text(isEdicao ? 'Salvar Alterações' : 'Salvar Impressora'),
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFF4F46E5),
               foregroundColor: Colors.white,
             ),
-            child: const Text('Salvar Impressora'),
           ),
         ],
       ),
     );
+  }
+
+  Future<void> _excluirImpressora(String id, String nome) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Excluir Impressora?'),
+        content: Text('Deseja realmente remover "$nome" do cadastro?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+            child: const Text('Excluir'),
+          ),
+        ],
+      ),
+    );
+    if (confirm == true) {
+      await DbHelper.delete('impressoras', id);
+      await _carregarDados();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Impressora "$nome" removida.'), backgroundColor: Colors.red),
+        );
+      }
+    }
   }
 
   void _onFabPressed() {
@@ -431,9 +699,11 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      '${f['corNome']} • ${f['material']}',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                    Expanded(
+                      child: Text(
+                        '${f['corNome']} • ${f['material']}',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                      ),
                     ),
                     if (isBaixo)
                       Container(
@@ -441,6 +711,19 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                         decoration: BoxDecoration(color: Colors.red[50], borderRadius: BorderRadius.circular(12)),
                         child: const Text('Estoque Baixo!', style: TextStyle(color: Colors.red, fontSize: 11, fontWeight: FontWeight.bold)),
                       ),
+                    IconButton(
+                      tooltip: 'Editar filamento',
+                      icon: const Icon(Icons.edit_outlined, size: 20, color: Color(0xFF4F46E5)),
+                      onPressed: () => _editarFilamento(f),
+                    ),
+                    IconButton(
+                      tooltip: 'Excluir filamento',
+                      icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
+                      onPressed: () async {
+                        await DbHelper.delete('filamentos', f['id']);
+                        await _carregarDados();
+                      },
+                    ),
                   ],
                 ),
                 Text('${f['marca']} | Custo: ${_currencyFormat.format(custoGrama)} / grama', style: const TextStyle(color: Colors.grey, fontSize: 13)),
@@ -492,7 +775,25 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
             ),
             title: Text(ins['nome'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold)),
             subtitle: Text('Categoria: ${ins['categoria']} | Custo Unitário: ${_currencyFormat.format(custoUnit)}'),
-            trailing: Text('$qtdAtual un', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF4F46E5))),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('$qtdAtual un', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF4F46E5))),
+                IconButton(
+                  tooltip: 'Editar insumo',
+                  icon: const Icon(Icons.edit_outlined, size: 20, color: Color(0xFF4F46E5)),
+                  onPressed: () => _editarInsumo(ins),
+                ),
+                IconButton(
+                  tooltip: 'Excluir insumo',
+                  icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
+                  onPressed: () async {
+                    await DbHelper.delete('insumos', ins['id']);
+                    await _carregarDados();
+                  },
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -532,7 +833,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
         final custoHoraTotal = amortizacaoHora + manutencao;
 
         return Card(
-          margin: const EdgeInsets.only(bottom: 12),
+          margin: const EdgeInsets.only(bottom: 14),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
             side: const BorderSide(color: Color(0xFFE5E7EB)),
@@ -542,12 +843,27 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                // Cabeçalho com nome + botões ações
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      imp['nome'] ?? 'Impressora',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEEF2FF),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(
+                        Icons.precision_manufacturing_rounded,
+                        color: Color(0xFF4F46E5),
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        imp['nome'] ?? 'Impressora',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                      ),
                     ),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -556,12 +872,27 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: Text(
-                        '$potencia Watts',
-                        style: const TextStyle(color: Color(0xFF4F46E5), fontWeight: FontWeight.bold, fontSize: 12),
+                        '$potencia W',
+                        style: const TextStyle(
+                          color: Color(0xFF4F46E5),
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
+                        ),
                       ),
+                    ),
+                    IconButton(
+                      tooltip: 'Editar impressora',
+                      icon: const Icon(Icons.edit_outlined, size: 20, color: Color(0xFF4F46E5)),
+                      onPressed: () => _adicionarNovaImpressora(imp),
+                    ),
+                    IconButton(
+                      tooltip: 'Excluir impressora',
+                      icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
+                      onPressed: () => _excluirImpressora(imp['id'], imp['nome'] ?? 'Impressora'),
                     ),
                   ],
                 ),
+                // Observações
                 if ((imp['observacoes'] ?? '').toString().isNotEmpty) ...[
                   const SizedBox(height: 4),
                   Text(
@@ -569,41 +900,78 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                     style: const TextStyle(color: Color(0xFF6B7280), fontSize: 13),
                   ),
                 ],
+                if ((imp['fornecedorOndeComprou'] ?? '').toString().isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    '🏪 ${imp['fornecedorOndeComprou']}',
+                    style: const TextStyle(color: Color(0xFF9CA3AF), fontSize: 12),
+                  ),
+                ],
                 const SizedBox(height: 12),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('Valor de Aquisição', style: TextStyle(color: Colors.grey, fontSize: 11)),
-                        Text(_currencyFormat.format(valorAq), style: const TextStyle(fontWeight: FontWeight.w600)),
-                      ],
-                    ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('Vida Útil', style: TextStyle(color: Colors.grey, fontSize: 11)),
-                        Text('$vidaUtil horas', style: const TextStyle(fontWeight: FontWeight.w600)),
-                      ],
-                    ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('Custo Total / Hora', style: TextStyle(color: Colors.grey, fontSize: 11)),
-                        Text(
-                          '${_currencyFormat.format(custoHoraTotal)}/h',
-                          style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF4F46E5), fontSize: 15),
-                        ),
-                      ],
-                    ),
-                  ],
+                // Métricas financeiras
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                    children: [
+                      _PrinterStat(label: 'Valor Aquisição', value: _currencyFormat.format(valorAq)),
+                      _PrinterStat(label: 'Vida Útil', value: '$vidaUtil h'),
+                      _PrinterStat(label: 'Manutenção/h', value: _currencyFormat.format(manutencao)),
+                      _PrinterStat(
+                        label: 'Custo/h Total',
+                        value: '${_currencyFormat.format(custoHoraTotal)}/h',
+                        highlight: true,
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
           ),
         );
       },
+    );
+  }
+}
+
+// Widget auxiliar para estatísticas da impressora
+class _PrinterStat extends StatelessWidget {
+  final String label;
+  final String value;
+  final bool highlight;
+
+  const _PrinterStat({
+    required this.label,
+    required this.value,
+    this.highlight = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 10,
+            color: highlight ? const Color(0xFF4F46E5) : Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.5),
+            fontWeight: highlight ? FontWeight.bold : FontWeight.normal,
+          ),
+        ),
+        Text(
+          value,
+          style: TextStyle(
+            fontWeight: FontWeight.w700,
+            fontSize: highlight ? 14 : 13,
+            color: highlight ? const Color(0xFF4F46E5) : Theme.of(context).colorScheme.onSurface,
+          ),
+        ),
+      ],
     );
   }
 }

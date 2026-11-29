@@ -24,15 +24,19 @@ class InsumoCostItem {
   final String nome;
   final double custoUnitario;
   final int quantidade;
+  final double margemLucroPercentual;
 
   InsumoCostItem({
     this.insumoId,
     required this.nome,
     required this.custoUnitario,
     required this.quantidade,
+    this.margemLucroPercentual = 0.0,
   });
 
   double get custoTotal => custoUnitario * quantidade;
+  double get valorComLucro => custoTotal * (1.0 + (margemLucroPercentual / 100.0));
+  double get lucroExtra => valorComLucro - custoTotal;
 }
 
 class PricingCalculationResult {
@@ -96,6 +100,7 @@ class PricingCalculatorService {
     // Margens e Taxas
     required double taxaFalhaPercentual,
     required double margemLucroPercentual,
+    double margemLucroInsumosPercentual = 0.0,
     double comissaoMarketplacePercentual = 0.0,
     double taxaFixaMarketplace = 0.0,
     double taxaPagamentoPercentual = 0.0,
@@ -117,10 +122,17 @@ class PricingCalculatorService {
     final custoPurgaSuporte = pesoPurgaSuporteGramas * custoMedioPorGrama;
     final custoTotalFilamentos = custoFilamentosImpressos + custoPurgaSuporte;
 
-    // 3. Custo de insumos
+    // 3. Custo de insumos + lucro específico em insumos
     double custoInsumos = 0.0;
+    double lucroInsumosExtra = 0.0;
     for (final ins in insumos) {
       custoInsumos += ins.custoTotal;
+      final pctIns = ins.margemLucroPercentual > 0
+          ? ins.margemLucroPercentual
+          : margemLucroInsumosPercentual;
+      if (pctIns > 0) {
+        lucroInsumosExtra += ins.custoTotal * (pctIns / 100.0);
+      }
     }
 
     // 4. Custo de energia elétrica
@@ -145,7 +157,9 @@ class PricingCalculatorService {
     final custoComMargemFalha = custoBaseTotal * (1.0 + (taxaFalhaPercentual / 100.0));
 
     // 9. Preço de Venda Direta (Pix / Balcão)
-    final precoVendaDiretaSugerido = custoComMargemFalha * (1.0 + (margemLucroPercentual / 100.0));
+    final precoVendaDiretaSugerido =
+        (custoComMargemFalha * (1.0 + (margemLucroPercentual / 100.0))) +
+            lucroInsumosExtra;
 
     // 10. Preço com Margem de Marketplace
     final totalDeducoesTaxas = (comissaoMarketplacePercentual + taxaPagamentoPercentual + taxaImpostoPercentual) / 100.0;
