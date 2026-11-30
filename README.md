@@ -221,9 +221,3 @@ Precificação → Orçamento (PENDENTE)
 | 11 | ☁️ Backup JSON | ✅ Rodapé | ✅ Rail |
 
 ---
-
-## Documentação Relacionada
-
-- [mobile_iii_3d/README.md](./mobile_iii_3d/README.md) — Documentação técnica detalhada: banco de dados, schema, telas, serviços e Firebase
-- [Prompt Mestre do Projeto.md](./Prompt%20Mestre%20do%20Projeto.md) — Especificação original do produto e fórmulas de cálculo
-- [Regras para Assistentes de IA.md](./Regras%20para%20Assistentes%20de%20IA.md) — Diretrizes base do projeto
