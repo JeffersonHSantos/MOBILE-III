@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/auth_service.dart';
 import '../../../services/theme_service.dart';
+import '../../about/screens/about_screen.dart';
 import '../../auth/screens/login_screen.dart';
 import '../../backup/screens/backup_screen.dart';
 import '../../clients/screens/clients_screen.dart';
@@ -46,6 +47,7 @@ class _HomeScreenState extends State<HomeScreen> {
       const DamagesScreen(),
       const SettingsScreen(),
       const BackupScreen(),
+      const AboutScreen(),
     ];
   }
 
@@ -171,6 +173,11 @@ class _HomeScreenState extends State<HomeScreen> {
                             selectedIcon: Icon(Icons.cloud_sync_rounded),
                             label: Text('Backup'),
                           ),
+                          NavigationRailDestination(
+                            icon: Icon(Icons.info_outline_rounded),
+                            selectedIcon: Icon(Icons.info_rounded),
+                            label: Text('Sobre o App'),
+                          ),
                         ],
                       ),
                     ),
@@ -198,6 +205,7 @@ class _HomeScreenState extends State<HomeScreen> {
       (Icons.warning_rounded, 'Avarias'),
       (Icons.settings_rounded, 'Config.'),
       (Icons.cloud_sync_rounded, 'Backup'),
+      (Icons.info_rounded, 'Sobre o App'),
     ];
 
     return Scaffold(

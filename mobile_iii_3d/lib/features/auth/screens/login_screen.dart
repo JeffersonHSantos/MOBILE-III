@@ -15,8 +15,8 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
-  final _emailController = TextEditingController(text: 'admin@teste.com');
-  final _passwordController = TextEditingController(text: '123456');
+  final _emailController = TextEditingController();
+  final _passwordController = TextEditingController();
 
   bool _obscurePassword = true;
   bool _rememberMe = true;
@@ -165,15 +165,21 @@ class _LoginScreenState extends State<LoginScreen> {
 
     return Scaffold(
       body: Container(
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
-            colors: [
-              Color(0xFFEEF2FF),
-              Color(0xFFF8FAFC),
-              Color(0xFFE0E7FF),
-            ],
+            colors: theme.brightness == Brightness.dark
+                ? const [
+                    Color(0xFF090D16),
+                    Color(0xFF0F172A),
+                    Color(0xFF1E1B4B),
+                  ]
+                : const [
+                    Color(0xFFEEF2FF),
+                    Color(0xFFF8FAFC),
+                    Color(0xFFE0E7FF),
+                  ],
           ),
         ),
         child: SafeArea(
@@ -187,9 +193,9 @@ class _LoginScreenState extends State<LoginScreen> {
                 constraints: const BoxConstraints(maxWidth: 440),
                 child: Container(
                   decoration: BoxDecoration(
-                    color: Colors.white,
+                    color: theme.cardColor,
                     borderRadius: BorderRadius.circular(28),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                    border: Border.all(color: theme.dividerColor),
                     boxShadow: const [
                       BoxShadow(
                         color: Color(0x140F172A),
@@ -240,7 +246,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             textAlign: TextAlign.center,
                             style: theme.textTheme.headlineSmall?.copyWith(
                               fontWeight: FontWeight.w800,
-                              color: const Color(0xFF0F172A),
+                              color: theme.colorScheme.onSurface,
                               letterSpacing: -0.3,
                             ),
                           ),
@@ -249,7 +255,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             '3D Calc & Management ERP • Entre para continuar',
                             textAlign: TextAlign.center,
                             style: theme.textTheme.bodyMedium?.copyWith(
-                              color: const Color(0xFF64748B),
+                              color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
                             ),
                           ),
                           const SizedBox(height: 24),
@@ -270,7 +276,7 @@ class _LoginScreenState extends State<LoginScreen> {
                               hintText: 'seuemail@exemplo.com',
                               prefixIcon: const Icon(Icons.email_outlined),
                               filled: true,
-                              fillColor: const Color(0xFFF8FAFC),
+                              fillColor: theme.inputDecorationTheme.fillColor ?? const Color(0xFFF8FAFC),
                               border: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(14),
                                 borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
@@ -318,7 +324,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ),
                               ),
                               filled: true,
-                              fillColor: const Color(0xFFF8FAFC),
+                              fillColor: theme.inputDecorationTheme.fillColor ?? const Color(0xFFF8FAFC),
                               border: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(14),
                                 borderSide: const BorderSide(color: Color(0xFFE2E8F0)),

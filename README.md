@@ -2,7 +2,10 @@
 
 Aplicativo multiplataforma em **Flutter** para gestão completa, precificação blindada contra prejuízos, controle de estoque, fila de produção e controle financeiro (fluxo de caixa e Payback/ROI) voltado a estúdios e operações de impressão 3D.
 
-- **Autor:** Jefferson Henrique Alves Dos Santos
+- **Autor:** Jefferson H. Santos (Matrícula: `210017`)
+- **Disciplina:** Desenvolvimento Mobile III — Trabalho Final (`2026/2`)
+- **Curso / Instituição:** Análise e Desenvolvimento de Sistemas (ADS) — **UPF (Universidade de Passo Fundo)**
+- **Documentação Formal (Seção 5):** [`DOCUMENTACAO_TRABALHO_FINAL.md`](./DOCUMENTACAO_TRABALHO_FINAL.md)
 - **Projeto Flutter:** [`mobile_iii_3d/`](./mobile_iii_3d/README.md)
 - **Firebase Project ID:** `mobile-iii-3d` (Project Number: `478700436412`)
 

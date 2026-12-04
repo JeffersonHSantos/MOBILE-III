@@ -74,4 +74,24 @@ void main() {
     expect(find.text('Financeiro, Caixa & ROI'), findsOneWidget);
     expect(find.text('Payback / ROI das Impressoras'), findsOneWidget);
   });
+
+  testWidgets('PricingCalculatorScreen opens manual filament modal when stock is empty', (tester) async {
+    await tester.runAsync(() async {
+      final fils = await DbHelper.getAll('filamentos');
+      for (final f in fils) {
+        await DbHelper.delete('filamentos', f['id']);
+      }
+    });
+
+    await tester.pumpWidget(const MaterialApp(home: PricingCalculatorScreen()));
+    await _pumpUntilLoaded(tester);
+
+    final addBtn = find.widgetWithText(TextButton, 'Adicionar').first;
+    await tester.ensureVisible(addBtn);
+    await tester.tap(addBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Manual (R\$/kg)'), findsOneWidget);
+    expect(find.text('Valor do Filamento (R\$/kg)'), findsOneWidget);
+  });
 }

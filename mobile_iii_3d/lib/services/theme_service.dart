@@ -3,7 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class ThemeService {
   static const _key = 'mobile_iii_3d_theme_mode';
-  static final ValueNotifier<ThemeMode> themeMode = ValueNotifier(ThemeMode.light);
+  static final ValueNotifier<ThemeMode> themeMode = ValueNotifier(ThemeMode.system);
 
   static Future<void> init() async {
     try {
@@ -11,11 +11,13 @@ class ThemeService {
       final saved = prefs.getString(_key);
       if (saved == 'dark') {
         themeMode.value = ThemeMode.dark;
-      } else {
+      } else if (saved == 'light') {
         themeMode.value = ThemeMode.light;
+      } else {
+        themeMode.value = ThemeMode.system;
       }
     } catch (_) {
-      themeMode.value = ThemeMode.light;
+      themeMode.value = ThemeMode.system;
     }
   }
 
@@ -98,6 +100,9 @@ class ThemeService {
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: const Color(0xFF0F172A),
+        labelStyle: const TextStyle(color: Color(0xFFCBD5E1)),
+        floatingLabelStyle: const TextStyle(color: Color(0xFF818CF8)),
+        hintStyle: const TextStyle(color: Color(0xFF64748B)),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
           borderSide: const BorderSide(color: Color(0xFF334155)),

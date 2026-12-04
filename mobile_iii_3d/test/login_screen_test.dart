@@ -22,6 +22,9 @@ void main() {
   testWidgets('successful login navigates to home screen', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: LoginScreen()));
 
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.at(0), 'admin@teste.com');
+    await tester.enterText(fields.at(1), '123456');
     await tester.tap(find.text('Entrar'));
     await tester.pumpAndSettle();
 

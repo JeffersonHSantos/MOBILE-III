@@ -30,7 +30,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
   String? _canalVendaSelecionadoId;
   String? _formaPagamentoSelecionadaId;
 
-  final _tempoImpressaoController = TextEditingController(text: '120');
+  final _tempoImpressaoController = TextEditingController(text: '2:00');
   final _tempoMaoDeObraController = TextEditingController(text: '15');
   final _trocasFilamentoController = TextEditingController(text: '0');
   final _pesoPurgaController = TextEditingController(text: '0.0');
@@ -64,6 +64,18 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     _pesoPurgaController.dispose();
     _segundosPorTrocaController.dispose();
     super.dispose();
+  }
+
+  /// Converte "HH:MM" (ex: "2:30") ou minutos inteiros ("150") para minutos.
+  int _parseTempoMinutos(String text) {
+    final trimmed = text.trim();
+    if (trimmed.contains(':')) {
+      final parts = trimmed.split(':');
+      final horas = int.tryParse(parts[0].trim()) ?? 0;
+      final mins = parts.length > 1 ? (int.tryParse(parts[1].trim()) ?? 0) : 0;
+      return (horas * 60) + mins;
+    }
+    return int.tryParse(trimmed) ?? 0;
   }
 
   Future<void> _carregarDadosIniciais() async {
@@ -122,22 +134,20 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
   // MODAL: SELECIONAR E ADICIONAR FILAMENTO / SLOT AMS
   // ==========================================
   Future<void> _abrirModalAdicionarFilamento({int? editIndex}) async {
-    if (_filamentosEstoque.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Nenhum carretel cadastrado no Estoque. Cadastre um filamento primeiro!'),
-          backgroundColor: Color(0xFFD97706),
-        ),
-      );
-      return;
-    }
-
     final existing = editIndex != null ? _filamentosSlots[editIndex] : null;
-    String selectedId = existing?.filamentoId ?? _filamentosEstoque.first['id'];
-    if (!_filamentosEstoque.any((f) => f['id'] == selectedId)) {
-      selectedId = _filamentosEstoque.first['id'];
+    String? selectedId = existing?.filamentoId ??
+        (_filamentosEstoque.isNotEmpty ? _filamentosEstoque.first['id'] as String? : null);
+    if (_filamentosEstoque.isNotEmpty && !_filamentosEstoque.any((f) => f['id'] == selectedId)) {
+      selectedId = _filamentosEstoque.first['id'] as String?;
     }
 
+    bool isManual = _filamentosEstoque.isEmpty || (existing?.filamentoId?.startsWith('manual_') == true);
+    final nomeManualCtrl = TextEditingController(
+      text: (existing != null && isManual) ? existing.nomeCor : 'Filamento Avulso',
+    );
+    final precoKgManualCtrl = TextEditingController(
+      text: (existing != null && isManual) ? existing.precoPorQuilo.toStringAsFixed(2) : '120.00',
+    );
     final pesoCtrl = TextEditingController(
       text: existing != null ? existing.pesoGramas.toStringAsFixed(1) : '35.0',
     );
@@ -155,27 +165,65 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  DropdownButtonFormField<String>(
-                    value: selectedId,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Escolha o Carretel do Estoque',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: _filamentosEstoque.map((f) {
-                      final pesoAtual = (f['pesoAtualGramas'] as num?)?.toDouble() ?? 0.0;
-                      return DropdownMenuItem<String>(
-                        value: f['id'],
-                        child: Text(
-                          '${f['marca']} • ${f['corNome']} (${f['material']}) - ${pesoAtual.toStringAsFixed(0)}g',
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      );
-                    }).toList(),
-                    onChanged: (val) {
-                      if (val != null) setDlgState(() => selectedId = val);
-                    },
+                  SegmentedButton<bool>(
+                    segments: [
+                      ButtonSegment(
+                        value: false,
+                        enabled: _filamentosEstoque.isNotEmpty,
+                        label: const Text('Do Estoque'),
+                        icon: const Icon(Icons.inventory_2_outlined, size: 16),
+                      ),
+                      const ButtonSegment(
+                        value: true,
+                        label: Text('Manual (R\$/kg)'),
+                        icon: Icon(Icons.edit_note_rounded, size: 16),
+                      ),
+                    ],
+                    selected: {isManual},
+                    onSelectionChanged: (val) => setDlgState(() => isManual = val.first),
                   ),
+                  const SizedBox(height: 12),
+                  if (!isManual)
+                    DropdownButtonFormField<String>(
+                      value: selectedId,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Escolha o Carretel do Estoque',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: _filamentosEstoque.map((f) {
+                        final pesoAtual = (f['pesoAtualGramas'] as num?)?.toDouble() ?? 0.0;
+                        return DropdownMenuItem<String>(
+                          value: f['id'],
+                          child: Text(
+                            '${f['marca']} • ${f['corNome']} (${f['material']}) - ${pesoAtual.toStringAsFixed(0)}g',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        );
+                      }).toList(),
+                      onChanged: (val) {
+                        if (val != null) setDlgState(() => selectedId = val);
+                      },
+                    )
+                  else ...[
+                    TextFormField(
+                      controller: nomeManualCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Descrição / Cor (opcional)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      controller: precoKgManualCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(
+                        labelText: 'Valor do Filamento (R\$/kg)',
+                        border: OutlineInputBorder(),
+                        prefixText: 'R\$ ',
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   Row(
                     children: [
@@ -210,19 +258,37 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
               TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
               ElevatedButton(
                 onPressed: () {
-                  final fil = _filamentosEstoque.firstWhere((f) => f['id'] == selectedId);
-                  final pesoInicial = (fil['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0;
-                  final precoPago = (fil['precoPago'] as num?)?.toDouble() ?? 120.0;
-                  final precoKg = pesoInicial > 0 ? (precoPago / pesoInicial) * 1000.0 : precoPago;
+                  final pesoG = double.tryParse(pesoCtrl.text.replaceAll(',', '.')) ?? 30.0;
+                  final slot = int.tryParse(slotCtrl.text) ?? 1;
+                  late final FilamentCostItem novoItem;
 
-                  final novoItem = FilamentCostItem(
-                    filamentoId: fil['id'],
-                    nomeCor: '${fil['marca']} - ${fil['corNome']}',
-                    material: fil['material'] ?? 'PLA',
-                    precoPorQuilo: precoKg,
-                    pesoGramas: double.tryParse(pesoCtrl.text.replaceAll(',', '.')) ?? 30.0,
-                    slotAms: int.tryParse(slotCtrl.text) ?? 1,
-                  );
+                  if (isManual) {
+                    final precoKg = double.tryParse(precoKgManualCtrl.text.replaceAll(',', '.')) ?? 120.0;
+                    novoItem = FilamentCostItem(
+                      filamentoId: existing?.filamentoId?.startsWith('manual_') == true
+                          ? existing!.filamentoId
+                          : 'manual_${DateTime.now().millisecondsSinceEpoch}',
+                      nomeCor: nomeManualCtrl.text.trim().isEmpty ? 'Filamento Manual' : nomeManualCtrl.text.trim(),
+                      material: 'Manual',
+                      precoPorQuilo: precoKg,
+                      pesoGramas: pesoG,
+                      slotAms: slot,
+                    );
+                  } else {
+                    final fil = _filamentosEstoque.firstWhere((f) => f['id'] == selectedId);
+                    final pesoInicial = (fil['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0;
+                    final precoPago = (fil['precoPago'] as num?)?.toDouble() ?? 120.0;
+                    final precoKg = pesoInicial > 0 ? (precoPago / pesoInicial) * 1000.0 : precoPago;
+
+                    novoItem = FilamentCostItem(
+                      filamentoId: fil['id'],
+                      nomeCor: '${fil['marca']} - ${fil['corNome']}',
+                      material: fil['material'] ?? 'PLA',
+                      precoPorQuilo: precoKg,
+                      pesoGramas: pesoG,
+                      slotAms: slot,
+                    );
+                  }
 
                   setState(() {
                     if (editIndex != null) {
@@ -389,7 +455,9 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       _arquivoImportadoNome = name;
       _nomeItemController.text = name.replaceAll('.3mf', '').replaceAll('.gcode', '');
       if (parseResult.totalTimeMinutes > 0) {
-        _tempoImpressaoController.text = parseResult.totalTimeMinutes.toString();
+        final h = parseResult.totalTimeMinutes ~/ 60;
+        final m = parseResult.totalTimeMinutes % 60;
+        _tempoImpressaoController.text = '$h:${m.toString().padLeft(2, '0')}';
       }
       _trocasFilamentoController.text = parseResult.filamentChanges.toString();
       _pesoPurgaController.text = parseResult.purgeWeightGrams.toStringAsFixed(1);
@@ -481,7 +549,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       quantidadeTrocasFilamento: int.tryParse(_trocasFilamentoController.text) ?? 0,
       segundosPorTroca: int.tryParse(_segundosPorTrocaController.text) ?? 75,
       insumos: _insumosAdicionados,
-      tempoImpressaoFatiadorMinutos: int.tryParse(_tempoImpressaoController.text) ?? 0,
+      tempoImpressaoFatiadorMinutos: _parseTempoMinutos(_tempoImpressaoController.text),
       potenciaWatts: (imp['potenciaWatts'] as num?)?.toInt() ?? 150,
       valorKwh: (_configGeral?['valorKwh'] as num?)?.toDouble() ?? 0.95,
       valorAquisicaoImpressora: (imp['valorAquisicao'] as num?)?.toDouble() ?? 2500.0,
@@ -931,7 +999,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                   labelText: 'Nome do Projeto / Peça',
                   prefixIcon: const Icon(Icons.view_in_ar_outlined),
                   filled: true,
-                  fillColor: const Color(0xFFF8FAFC),
+                  fillColor: Theme.of(context).inputDecorationTheme.fillColor ?? Theme.of(context).colorScheme.surfaceContainerHighest,
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),
@@ -959,7 +1027,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                   decoration: InputDecoration(
                     labelText: 'Impressora',
                     filled: true,
-                    fillColor: const Color(0xFFF8FAFC),
+                    fillColor: Theme.of(context).inputDecorationTheme.fillColor ?? Theme.of(context).colorScheme.surfaceContainerHighest,
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
@@ -974,12 +1042,14 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                 ),
                 second: TextFormField(
                   controller: _tempoImpressaoController,
-                  keyboardType: TextInputType.number,
+                  keyboardType: TextInputType.datetime,
                   decoration: InputDecoration(
-                    labelText: 'Tempo Fatiador (min)',
-                    suffixText: 'min',
+                    labelText: 'Tempo Fatiador (h:min)',
+                    hintText: 'Ex: 2:00 ou 1:30',
+                    suffixText: 'h:min',
                     filled: true,
-                    fillColor: const Color(0xFFF8FAFC),
+                    fillColor: Theme.of(context).inputDecorationTheme.fillColor ??
+                        Theme.of(context).colorScheme.surfaceContainerHighest,
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
@@ -996,7 +1066,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                   decoration: InputDecoration(
                     labelText: 'Canal de Venda',
                     filled: true,
-                    fillColor: const Color(0xFFF8FAFC),
+                    fillColor: Theme.of(context).inputDecorationTheme.fillColor ?? Theme.of(context).colorScheme.surfaceContainerHighest,
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
@@ -1018,7 +1088,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                   decoration: InputDecoration(
                     labelText: 'Forma de Pagamento',
                     filled: true,
-                    fillColor: const Color(0xFFF8FAFC),
+                    fillColor: Theme.of(context).inputDecorationTheme.fillColor ?? Theme.of(context).colorScheme.surfaceContainerHighest,
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
@@ -1150,7 +1220,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                           labelText: 'Trocas AMS',
                           hintText: 'Ex: 124',
                           filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
+                          fillColor: Theme.of(context).inputDecorationTheme.fillColor ?? Theme.of(context).colorScheme.surfaceContainerHighest,
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12),
                           ),
@@ -1167,7 +1237,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                           labelText: 'Seg/Troca',
                           hintText: '75s',
                           filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
+                          fillColor: Theme.of(context).inputDecorationTheme.fillColor ?? Theme.of(context).colorScheme.surfaceContainerHighest,
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12),
                           ),
@@ -1186,7 +1256,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                     hintText: 'Ex: 35.5',
                     suffixText: 'g',
                     filled: true,
-                    fillColor: const Color(0xFFF8FAFC),
+                    fillColor: Theme.of(context).inputDecorationTheme.fillColor ?? Theme.of(context).colorScheme.surfaceContainerHighest,
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
@@ -1204,7 +1274,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                           labelText: 'Trocas de Filamento',
                           hintText: 'Ex: 124',
                           filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
+                          fillColor: Theme.of(context).inputDecorationTheme.fillColor ?? Theme.of(context).colorScheme.surfaceContainerHighest,
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12),
                           ),
@@ -1221,7 +1291,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                           labelText: 'Seg/Troca AMS',
                           hintText: '75s',
                           filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
+                          fillColor: Theme.of(context).inputDecorationTheme.fillColor ?? Theme.of(context).colorScheme.surfaceContainerHighest,
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12),
                           ),
@@ -1238,7 +1308,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                           labelText: 'Purga / Flush (g)',
                           hintText: 'Ex: 35.5',
                           filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
+                          fillColor: Theme.of(context).inputDecorationTheme.fillColor ?? Theme.of(context).colorScheme.surfaceContainerHighest,
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12),
                           ),
@@ -1362,7 +1432,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                     labelText: 'Mão de Obra / Pós-processo (min)',
                     suffixText: 'min',
                     filled: true,
-                    fillColor: const Color(0xFFF8FAFC),
+                    fillColor: Theme.of(context).inputDecorationTheme.fillColor ?? Theme.of(context).colorScheme.surfaceContainerHighest,
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
