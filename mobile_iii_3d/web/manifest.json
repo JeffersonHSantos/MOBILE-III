@@ -1,11 +1,11 @@
 {
-    "name": "mobile_iii_3d",
-    "short_name": "mobile_iii_3d",
+    "name": "Bru e Jeff Impressões 3D — ERP",
+    "short_name": "Bru e Jeff 3D",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#090D16",
+    "theme_color": "#0F172A",
+    "description": "Calculadora de Precificação 3D e ERP de gestão para impressão 3D.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

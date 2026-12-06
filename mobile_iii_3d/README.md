@@ -1,6 +1,6 @@
 # mobile_iii_3d — Documentação Técnica
 
-Aplicativo Flutter (ERP para impressão 3D) com persistência SQLite/SharedPreferences, autenticação híbrida Firebase + local, tema futurista claro/escuro e 11 módulos de gestão.
+Aplicativo Flutter (ERP para impressão 3D) com persistência SQLite/SharedPreferences, autenticação híbrida Firebase + local, tema futurista claro/escuro (estilo ZoomCalc3D) e 13 módulos de gestão, incluindo Manual interativo.
 
 ---
 
@@ -24,7 +24,7 @@ Aplicativo Flutter (ERP para impressão 3D) com persistência SQLite/SharedPrefe
 
 | Pacote | Versão | Finalidade |
 |---|---|---|
-| `flutter` | SDK 3.50.1 | Framework UI |
+| `flutter` | SDK 3.50.2 | Framework UI |
 | `firebase_core` | ^5.2.0 | Firebase base |
 | `firebase_auth` | ^7.1.0 | Autenticação Firebase |
 | `google_sign_in` | ^7.2.0 | Login Google |
@@ -65,8 +65,8 @@ Aplicativo Flutter (ERP para impressão 3D) com persistência SQLite/SharedPrefe
 
 | Plataforma | Mecanismo | Arquivo / Chave |
 |---|---|---|
-| Android / iOS / Desktop | `sqflite` | `app_faculdade_v3.db` |
-| Web (Flutter Web) | `shared_preferences` | `mobile_iii_3d_erp_db_v3` (JSON) |
+| Android / iOS / Desktop | `sqflite` | `app_faculdade_v3.db` (schema v4) |
+| Web (Flutter Web) | `shared_preferences` | `mobile_iii_3d_erp_db_v4` (JSON, inicia limpo) |
 
 ### Tabelas (16)
 
@@ -98,7 +98,8 @@ DbHelper.getById(tabela, id)         // → Map<String, dynamic>?
 DbHelper.update(tabela, dados, id)   // → void
 DbHelper.delete(tabela, id)          // → void
 DbHelper.exportarBancoJson()         // → String (JSON completo)
-DbHelper.importarBancoJson(json)     // → void (substitui tudo)
+DbHelper.importarBancoJson(json)     // → void (restaura dados do JSON)
+DbHelper.limparTodosDados()          // → void (Restaurar de Fábrica atômico)
 ```
 
 ---
@@ -128,15 +129,19 @@ Motor de cálculo de precificação. Recebe:
 Retorna `PricingResult` com todos os campos de custo e preços sugeridos (venda direta, marketplace).
 
 ### `QuoteExportService`
-- `exportarWhatsApp(calc, clienteWhatsApp)` — abre `wa.me` com texto pré-formatado
-- `exportarPdf(calc, empresaNome, empresaLogoBytes)` — gera PDF com marca d'água do logo
-- `exportarLink(calc)` — copia dados formatados para o clipboard
+- `shareViaWhatsApp(context, data)` — abre `wa.me` com texto pré-formatado e copia para clipboard
+- `exportPdf(context, data)` — gera PDF com logo centralizado, marca d'água reta, ícones SVG das redes sociais no rodapé e compartilha via `Printing.sharePdf`
+- `shareViaLink(context, data)` — copia link e exibe modal adaptável ao tema claro/escuro
+- `showExportBottomSheet(context, data)` — menu inferior reutilizado na Precificação e nos Orçamentos Pendentes
 
 ### `SlicerParserService`
-Parse de `.3mf` (ZIP com XML `slice_info.config` e miniatura) e `.gcode` via regex para extrair tempo, filamento e pesos usados.
+Parse de `.3mf` (ZIP com XML `slice_info.config` e miniatura) e `.gcode` (Bambu Studio, OrcaSlicer, PrusaSlicer e Cura) extraindo `total estimated time` (com arredondamento de segundos), `total filament weight [g]`, `filament_type`, `filament_colour` e trocas reais (`T0..T15`).
 
 ### `CompanySettingsService`
-Salva/carrega nome e logo da empresa via SharedPreferences (logo em base64).
+Salva/carrega nome da empresa, logo (base64) e redes sociais selecionadas (Instagram, WhatsApp, Facebook, Discord, TikTok, Site/Loja) via `SharedPreferences`.
+
+### `NumberParser` (`lib/utils/number_parser.dart`)
+Conversão resiliente de valores numéricos em formato brasileiro e padrão (`89,90`, `3.850,00`, `R$ 120,00`, `4.000`).
 
 ---
 
@@ -154,30 +159,26 @@ Salva/carrega nome e logo da empresa via SharedPreferences (logo em base64).
 - Dashboard com métricas (Orçamentos Pendentes, Em Produção, Impressoras, Clientes) e tiles de acesso rápido
 
 ### 🧮 Pricing — `PricingCalculatorScreen`
-- Formulário responsivo (2 colunas no desktop, coluna única no mobile)
-- Seções colapsáveis em `_SectionCard`: Impressora, Filamentos, Insumos, Margens, Canal/Pagamento
-- Suporte a múltiplos slots de filamento (AMS/Multicor)
-- Margem de lucro global e **margem de lucro específica para insumos** (slider 0–300%)
-- Importação `.3mf`/`.gcode` via `FilePicker`
-- Painel de resumo: `_CostBreakdownBar` + `_ResumoRow` + preços de venda direta e marketplace
-- Exportação: WhatsApp / PDF / Link (disponível no painel de resumo e na bottom bar mobile)
-- Botão **Salvar como Orçamento**
+- Formulário responsivo (2 colunas no desktop, coluna única no mobile) com **persistência automática de rascunho** (`PricingDraftState`) ao trocar de aba
+- Suporte a múltiplos slots de filamento (AMS/Multicor), modo Estoque e Manual (`R$/kg`), margem de lucro global, **Lucro Mínimo por Projeto** e margem específica para insumos
+- Importação `.3mf`/`.gcode` via `FilePicker` com paridade validada contra ZoomCalc3D
+- Painel de resumo estilo ZoomCalc3D: `PROJETO TOTAL`, aviso de lucro mínimo aplicado, botão `Arredondar Preço`, composição com pontos coloridos, `ROI (PAYBACK)`, card `ANUNCIE POR / Você recebe` e `DETALHAMENTO VISUAL` com barras percentuais
+- Exportação: WhatsApp / `.PDF` / Link, **Salvar como Orçamento** e **Salvar no Catálogo de Produtos**
 
 ### 📋 Quotes — `QuotesScreen`
-- Listagem de orçamentos por status (`PENDENTE`, `APROVADO`)
-- Ações: aprovar orçamento, enviar para produção
+- Listagem de orçamentos por abas (`Pendentes`, `Aprovados`, `Recusados` — incluindo `CANCELADO` — e `Todos`)
+- Ações: **Compartilhar** nos pendentes, aprovar, recusar, mandar para produção (exibindo badge limpo `Em Produção`) e **Cancelar** nos aprovados
 
 ### 🏭 Production — `ProductionQueueScreen`
-- Fila com status `AGUARDANDO_IMPRESSAO → IMPRIMINDO → SUCESSO / FALHA`
-- Finalização com sucesso: baixa automática de filamentos/insumos + entrada no caixa
-- Finalização com falha: lançamento automático em avarias
+- Fila com status `Aguardando → Imprimindo → Concluído / Falha / Cancelado`
+- Ações: iniciar impressão, concluir com sucesso (baixa de estoque + lançamento no caixa), registrar falha (avaria) e **Cancelar** (cancela também o orçamento vinculado)
 
 ### 📦 Filaments — `FilamentsScreen` *(3 abas)*
 | Aba | Conteúdo |
 |---|---|
-| **Filamentos** | Carretéis com barra de progresso de consumo, alerta de estoque baixo, edição completa, exclusão |
-| **Insumos** | Lista com custo unitário, edição (incluindo margem de lucro), exclusão |
-| **Impressoras 3D** | Cards com potência, amortização/h, custo total/h, **botões Editar e Excluir**, modal de edição completo com todos os campos |
+| **Filamentos** | Carretéis com barra de progresso, alerta de estoque baixo (`<= 150g`), cadastro/edição com **código de barras EAN** + scanner embutido |
+| **Insumos** | Lista com custo unitário, cadastro/edição com **código de barras EAN** + scanner embutido |
+| **Impressoras 3D** | Cards com potência, amortização/h, custo total/h, edição e exclusão |
 
 Modal de edição de impressora possui campos: Nome, Potência (W), Preço Pago (R$), Vida Útil (h), Manutenção/h (R$), Fornecedor, Link de Compra, Observações.
 
@@ -203,13 +204,17 @@ Lançamento manual de movimentações (entrada ou saída) com tipo e categoria.
 - Lançamento automático de saída no caixa
 
 ### ⚙️ Settings — `SettingsScreen`
-- Configurações globais: kWh, mão de obra/h, margens padrão
-- **Identidade da Empresa:** nome (usado no PDF) + upload de logo (marca d'água no PDF)
+- Configurações globais: kWh, mão de obra/h, taxa de falha, margem padrão, imposto e **Lucro Mínimo por Projeto (R$)**
+- **Identidade da Empresa & Redes Sociais:** nome, logo/marca d'água e seleção de redes sociais (Instagram, WhatsApp, Facebook, Discord, TikTok, Site) exibidas com ícones no rodapé do `.PDF`
 - Toggle de Modo Claro/Escuro
+- **Restaurar de Fábrica:** botão com confirmação para limpar todas as tabelas operacionais do app
 
 ### ☁️ Backup — `BackupScreen`
-- Exportar banco completo como JSON
-- Importar banco a partir de JSON (substitui dados existentes)
+- Exportar banco completo salvando arquivo `.json` (`FilePicker.saveFile`)
+- Importar / restaurar selecionando arquivo `.json` (`FilePicker.pickFiles`)
+
+### 📖 Manual — `ManualScreen`
+- Guia interativo completo de precificação 3D, configuração de máquina, recursos avançados (AMS, pós-processamento, marketplace, proposta), métricas/ROI, estoque, segurança de dados e FAQ expansível (`ExpansionTile`)
 
 ---
 
@@ -268,18 +273,25 @@ flutter run -d chrome --web-port 8080
 ## Testes
 
 ```bash
-# Dentro de mobile_iii_3d/
-flutter test -j 1
+# Dentro de mobile_iii_3d/ (dart_test.yaml já configura concurrency: 1 para Windows)
+flutter test
 ```
 
 | Arquivo de teste | O que cobre |
 |---|---|
-| `erp_modules_test.dart` | Widgets de Filamentos, Insumos, Produtos, Clientes, Avarias |
+| `auth_service_test.dart` | Login local, credenciais inválidas, usuário social e logout |
+| `bugs_fixes_test.dart` | `NumberParser` BR, cadastro com vírgula, persistência de aba na Precificação, compartilhar/cancelar orçamentos e produção, EAN, Restaurar de Fábrica, Lucro Mínimo, Redes Sociais e `ManualScreen` |
+| `damages_and_erp_test.dart` | Fluxo de orçamentos/produção, avarias e backup/importação JSON |
+| `erp_modules_test.dart` | Widgets de Clientes, Precificação, Configurações e Financeiro |
+| `gcode_benchmark_test.dart` | Benchmark com 11 arquivos `.gcode` reais validados centavo a centavo contra ZoomCalc3D |
 | `home_screen_test.dart` | Dashboard, navegação e logout |
 | `login_screen_test.dart` | Formulário de login local |
-| `pricing_calculator_test.dart` | Cálculos de precificação (monocolor e AMS multicor) |
+| `pricing_calculator_test.dart` | Cálculos de precificação (monocolor, AMS multicor e paridade ZoomDigital) |
+| `printers_screen_test.dart` | Cadastro e listagem de impressoras |
+| `slicer_parser_test.dart` | Parse de comentários `.gcode` |
+| `widget_test.dart` | Smoke test da aplicação |
 
-**Resultado esperado:** `19/19 All tests passed!`
+**Resultado esperado:** `32/32 All tests passed!`
 
 ---
 

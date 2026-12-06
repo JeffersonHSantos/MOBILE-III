@@ -15,13 +15,14 @@
 - **Público-alvo:** Makers, prestadores de serviço de impressão 3D, estúdios de prototipagem e microempreendedores do setor de manufatura aditiva.
 - **Principais funcionalidades:**
   - Autenticação híbrida (login local e login social via Firebase Auth: Google, GitHub e Apple).
-  - Calculadora de precificação multifilamento e AMS/multicor (com modo **Do Estoque** e **Manual R$/kg**, importação automática de `.3mf` e `.gcode`, insumos com margem de lucro própria, taxas de canal e pagamento).
-  - Exportação de orçamento para o cliente via **WhatsApp**, **PDF** (com nome e marca d'água da empresa) e **Link**.
-  - Gestão de orçamentos (`PENDENTE → APROVADO`) e fila de produção (`AGUARDANDO_IMPRESSAO → IMPRIMINDO → SUCESSO / FALHA`).
-  - Controle de estoque de filamentos, insumos e impressoras 3D (com alertas de estoque mínimo, leitor de código de barras/QR e etiquetas Code128).
+  - Calculadora de precificação multifilamento e AMS/multicor no estilo visual **ZoomCalc3D** (com modo **Do Estoque** e **Manual R$/kg**, importação automática de `.3mf` e `.gcode` compatível com Bambu Studio / OrcaSlicer / PrusaSlicer / Cura, persistência automática de rascunho ao trocar de aba, **Lucro Mínimo por Projeto**, botão **Arredondar Preço**, **ROI/Payback** por peça, **Detalhamento Visual** em barras percentuais, insumos com margem de lucro própria e taxas de canal/pagamento).
+  - Exportação de orçamento para o cliente via **WhatsApp**, **PDF** (compartilhamento nativo com logo centralizado, marca d'água reta e ícones vetoriais das **redes sociais** configuradas no rodapé) e **Link** (com suporte completo ao modo claro/escuro).
+  - Gestão de orçamentos (`PENDENTE → APROVADO / RECUSADO / CANCELADO`), com compartilhamento direto nos orçamentos pendentes, badge limpo `Em Produção` e opção de **Cancelar** tanto nos aprovados quanto na fila de produção (`AGUARDANDO_IMPRESSAO → IMPRIMINDO → SUCESSO / FALHA / CANCELADO`).
+  - Controle de estoque de filamentos, insumos e impressoras 3D (com parser brasileiro de valores, cadastro de código de barras **EAN** com scanner embutido, alertas de estoque mínimo e etiquetas Code128).
   - Catálogo de produtos prontos com **Dar Entrada** e **Dar Baixa** (venda ou avaria) integrados ao caixa.
   - Módulo Financeiro com fluxo de caixa e **Payback/ROI** por impressora, filamento e insumo.
-  - Gestão de avarias/perdas, configurações gerais/empresa, tema claro/escuro e backup completo em JSON.
+  - Aba **Manual do Usuário** interativa (guia completo de precificação, métricas, gestão de estoque, backup e FAQ em sanfona).
+  - Gestão de avarias/perdas, configurações gerais/empresa/redes sociais, tema claro/escuro, **Restaurar de Fábrica** e backup/restauração por arquivo `.json`.
 
 ---
 
@@ -30,19 +31,19 @@
 - **RF01:** O usuário poderá criar conta e autenticar-se localmente (e-mail/senha) ou via provedores sociais (Google, GitHub e Apple).
 - **RF02:** O usuário poderá cadastrar, editar e excluir impressoras 3D informando potência (W), valor de aquisição, vida útil (h) e custo de manutenção/hora.
 - **RF03:** O usuário poderá cadastrar, editar e excluir carretéis de filamento e insumos, além de acompanhar o saldo restante e alertas de estoque mínimo.
-- **RF04:** O usuário poderá calcular o preço de venda de peças 3D selecionando filamentos do estoque ou informando valores manualmente (R$/kg e gramas), tempo (`h:min`), insumos, energia, depreciação, mão de obra, taxa de falha e taxas de marketplace.
-- **RF05:** O usuário poderá importar arquivos `.3mf` e `.gcode` para preencher automaticamente tempo e consumo de filamento.
-- **RF06:** O usuário poderá exportar orçamentos via WhatsApp, PDF personalizado com logo da empresa ou texto/link.
-- **RF07:** O usuário poderá gerenciar clientes, aprovar orçamentos e enviar pedidos para a fila de produção.
+- **RF04:** O usuário poderá calcular o preço de venda de peças 3D selecionando filamentos do estoque ou informando valores manualmente (R$/kg e gramas), tempo (`h:min`), insumos, energia, depreciação, manutenção, mão de obra, taxa de falha, lucro mínimo por projeto, arredondamento de preço e taxas de marketplace, com persistência de rascunho ao trocar de aba.
+- **RF05:** O usuário poderá importar arquivos `.3mf` e `.gcode` (Bambu Studio, OrcaSlicer, PrusaSlicer e Cura) para preencher automaticamente tempo, peso e slots de filamento.
+- **RF06:** O usuário poderá exportar e compartilhar orçamentos (tanto na Precificação quanto nos Orçamentos Pendentes) via WhatsApp, PDF personalizado com logo, marca d'água e redes sociais no rodapé, ou Link.
+- **RF07:** O usuário poderá gerenciar clientes, aprovar ou cancelar orçamentos, enviar pedidos para a fila de produção e cancelar ordens em produção caso o cliente desista.
 - **RF08:** O usuário poderá registrar entradas, baixas (venda/avaria) e lançamentos financeiros, acompanhando o Payback/ROI de impressoras, filamentos e insumos.
-- **RF09:** O usuário poderá ler códigos de barras/QR pela câmera e gerar etiquetas Code128 para produtos.
-- **RF10:** O usuário poderá exportar e importar backup completo do banco de dados em formato JSON e alternar entre modo claro e escuro.
+- **RF09:** O usuário poderá cadastrar e ler códigos de barras/QR (EAN) em filamentos, insumos e produtos, além de gerar etiquetas Code128.
+- **RF10:** O usuário poderá exportar e importar backup completo em arquivo `.json`, restaurar o aplicativo de fábrica nas configurações, consultar o Manual interativo e alternar entre modo claro e escuro.
 
 ---
 
 ## 5.3 Tecnologias Utilizadas
 
-- **Versão do Flutter:** `3.50.1` (Dart `3.14.0`)
+- **Versão do Flutter:** `3.50.2` (Dart `3.14+`)
 - **Banco de Dados:** SQLite nativo via `sqflite` (`^2.4.6`) no Android/Desktop (16 tabelas relacionais) e `shared_preferences` (`^2.5.6`) como fallback no Web e persistência de preferências.
 - **Bibliotecas Utilizadas:**
   - `firebase_core` (`^5.2.0`), `firebase_auth` (`^7.1.0`), `google_sign_in` (`^7.2.0`), `sign_in_with_apple` (`^8.2.0`)
@@ -61,7 +62,8 @@
   - `lib/main.dart`: inicialização do Firebase, `DbHelper.init()` e `ThemeService.init()`.
   - `lib/database/db_helper.dart`: camada de persistência SQLite/Web (16 tabelas, CRUD e backup JSON).
   - `lib/services/`: regras de negócio e integrações (`auth_service.dart`, `theme_service.dart`, `pricing_calculator_service.dart`, `slicer_parser_service.dart`, `quote_export_service.dart`, `company_settings_service.dart`).
+  - `lib/utils/`: utilitários compartilhados (`number_parser.dart` para parsing brasileiro de valores decimais/inteiros).
   - `lib/widgets/`: componentes reutilizáveis (`barcode_scanner_modal.dart`, `social_brand_icons.dart`).
-  - `lib/features/`: módulos isolados por domínio (`auth`, `home`, `pricing`, `quotes`, `production`, `filaments`, `clients`, `products`, `finance`, `damages`, `printers`, `settings`, `backup`, `about`).
+  - `lib/features/`: módulos isolados por domínio (`auth`, `home`, `pricing`, `quotes`, `production`, `filaments`, `clients`, `products`, `finance`, `damages`, `printers`, `settings`, `backup`, `manual`, `about`).
 - **Padrão Arquitetural Utilizado:** **Feature-First** modularizada com separação entre camada de apresentação (`features/*/screens`), camada de serviços/regras de negócio (`services/`) e camada de dados (`database/`).
 - **Estratégia de Gerenciamento de Estado:** `StatefulWidget` (`setState`) para estado local de telas e `ValueNotifier<ThemeMode>` com `ValueListenableBuilder` no `ThemeService` para reatividade global do tema claro/escuro.
