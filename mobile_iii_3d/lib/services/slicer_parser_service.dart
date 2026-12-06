@@ -58,6 +58,7 @@ class SlicerParserService {
       double totalWeightGrams = 0.0;
       double purgeWeightGrams = 0.0;
       int filamentChanges = 0;
+      bool timeIncludesChanges = false;
       final List<ParsedFilamentSlot> filaments = [];
       Uint8List? thumbnailBytes;
 
@@ -88,6 +89,7 @@ class SlicerParserService {
         totalWeightGrams = parsedXml['totalWeightGrams'] ?? 0.0;
         purgeWeightGrams = parsedXml['purgeWeightGrams'] ?? 0.0;
         filamentChanges = parsedXml['filamentChanges'] ?? 0;
+        timeIncludesChanges = parsedXml['timeIncludesChanges'] ?? false;
 
         final rawFilaments = parsedXml['filaments'] as List<ParsedFilamentSlot>? ?? [];
         filaments.addAll(rawFilaments);
@@ -106,6 +108,7 @@ class SlicerParserService {
                 totalWeightGrams: gcodeResult.totalWeightGrams,
                 purgeWeightGrams: gcodeResult.purgeWeightGrams,
                 filamentChanges: gcodeResult.filamentChanges,
+                timeIncludesChanges: gcodeResult.timeIncludesChanges,
                 filaments: gcodeResult.filaments,
                 thumbnailBytes: thumbnailBytes ?? gcodeResult.thumbnailBytes,
               );
@@ -130,6 +133,7 @@ class SlicerParserService {
         totalWeightGrams: totalWeightGrams,
         purgeWeightGrams: purgeWeightGrams,
         filamentChanges: filamentChanges,
+        timeIncludesChanges: timeIncludesChanges,
         filaments: filaments,
         thumbnailBytes: thumbnailBytes,
       );
@@ -233,19 +237,38 @@ class SlicerParserService {
 
     if (weightsFound.isNotEmpty) {
       totalWeightGrams = weightsFound.reduce((a, b) => a + b);
+      final Map<String, ParsedFilamentSlot> consolidated = {};
       for (int i = 0; i < weightsFound.length; i++) {
         final slot = i + 1;
         final mat = i < filamentTypes.length ? filamentTypes[i] : 'PLA';
-        final col = i < filamentColors.length
+        final rawCol = i < filamentColors.length
             ? filamentColors[i]
             : (slot == 1 ? '#111827' : '#EF4444');
-        filaments.add(ParsedFilamentSlot(
-          slotIndex: slot,
-          material: mat,
-          colorHex: col.startsWith('#') ? col : '#$col',
-          weightGrams: weightsFound[i],
-        ));
+        final col = rawCol.startsWith('#') ? rawCol.toUpperCase() : '#${rawCol.toUpperCase()}';
+
+        // Consolida slots que usam exatamente o mesmo material e cor informados no GCODE
+        final key = filamentColors.isNotEmpty
+            ? '${mat.toUpperCase()}|$col'
+            : 'slot_$slot|${mat.toUpperCase()}|$col';
+
+        final existing = consolidated[key];
+        if (existing != null) {
+          consolidated[key] = ParsedFilamentSlot(
+            slotIndex: existing.slotIndex,
+            material: existing.material,
+            colorHex: existing.colorHex,
+            weightGrams: double.parse((existing.weightGrams + weightsFound[i]).toStringAsFixed(4)),
+          );
+        } else {
+          consolidated[key] = ParsedFilamentSlot(
+            slotIndex: slot,
+            material: mat,
+            colorHex: col,
+            weightGrams: weightsFound[i],
+          );
+        }
       }
+      filaments.addAll(consolidated.values);
     }
 
     // 4. Contagem real de trocas de filamento (T0..T15, ignorando macros como T1000/T255)
@@ -278,81 +301,146 @@ class SlicerParserService {
   // AUXILIARES DE PARSE
   // ==========================================
   static Map<String, dynamic> _parseXmlOrConfig(String xmlText) {
-    int timeMinutes = 0;
+    int totalSeconds = 0;
     double totalWeightGrams = 0.0;
+    double fallbackPlateWeight = 0.0;
     double purgeWeightGrams = 0.0;
     int filamentChanges = 0;
-    final List<ParsedFilamentSlot> filaments = [];
+    final Map<String, ParsedFilamentSlot> consolidatedFilaments = {};
+    int autoSlot = 1;
+
+    String? readPlateMetadata(XmlElement plate, String key) {
+      for (final meta in plate.findElements('metadata')) {
+        if (meta.getAttribute('key') == key) {
+          return meta.getAttribute('value');
+        }
+      }
+      return plate.findElements(key).firstOrNull?.innerText;
+    }
 
     try {
       final document = XmlDocument.parse(xmlText);
       final plateElements = document.findAllElements('plate');
 
       for (final plate in plateElements) {
-        // Tempo previsto
-        final prediction = plate.findElements('prediction').firstOrNull?.innerText;
+        // Tempo previsto (Bambu Studio / OrcaSlicer usam <metadata key="prediction" value="..."/>)
+        final prediction = readPlateMetadata(plate, 'prediction');
         if (prediction != null) {
-          final seconds = int.tryParse(prediction) ?? 0;
-          timeMinutes += (seconds / 60).round();
+          totalSeconds += int.tryParse(prediction.trim()) ?? 0;
         }
 
-        // Filamentos usados
+        // Peso total da mesa como fallback
+        final plateWeightStr = readPlateMetadata(plate, 'weight');
+        if (plateWeightStr != null) {
+          fallbackPlateWeight += double.tryParse(plateWeightStr.trim().replaceAll(',', '.')) ?? 0.0;
+        }
+
+        // Filamentos usados (agrupando o peso total de cada filamento entre todas as mesas/AMS)
         final filamentElements = plate.findAllElements('filament');
-        int slot = 1;
         for (final fil in filamentElements) {
-          final usedGrams = double.tryParse(fil.getAttribute('used_g') ?? '0') ?? 0.0;
-          final type = fil.getAttribute('type') ?? 'PLA';
-          final color = fil.getAttribute('color') ?? '#111827';
+          final usedGrams =
+              double.tryParse((fil.getAttribute('used_g') ?? '0').replaceAll(',', '.')) ?? 0.0;
+          final type = (fil.getAttribute('type') ?? 'PLA').trim();
+          final rawColor = (fil.getAttribute('color') ?? '#111827').trim();
+          final normalizedColor =
+              rawColor.startsWith('#') ? rawColor.toUpperCase() : '#${rawColor.toUpperCase()}';
+          final parsedId = int.tryParse(fil.getAttribute('id') ?? '');
 
           if (usedGrams > 0) {
             totalWeightGrams += usedGrams;
-            filaments.add(ParsedFilamentSlot(
-              slotIndex: slot,
-              material: type,
-              colorHex: color.startsWith('#') ? color : '#$color',
-              weightGrams: usedGrams,
-            ));
+            final key = '${type.toUpperCase()}|$normalizedColor';
+            final existing = consolidatedFilaments[key];
+            if (existing != null) {
+              consolidatedFilaments[key] = ParsedFilamentSlot(
+                slotIndex: existing.slotIndex,
+                material: existing.material,
+                colorHex: existing.colorHex,
+                weightGrams: double.parse((existing.weightGrams + usedGrams).toStringAsFixed(4)),
+              );
+            } else {
+              consolidatedFilaments[key] = ParsedFilamentSlot(
+                slotIndex: parsedId ?? autoSlot++,
+                material: type,
+                colorHex: normalizedColor,
+                weightGrams: usedGrams,
+              );
+            }
           }
-          slot++;
         }
 
         // Purga / Flush
-        final purgeG = double.tryParse(plate.findElements('flush_weight').firstOrNull?.innerText ?? '0') ?? 0.0;
-        purgeWeightGrams += purgeG;
+        final purgeStr = readPlateMetadata(plate, 'flush_weight');
+        if (purgeStr != null) {
+          purgeWeightGrams += double.tryParse(purgeStr.trim().replaceAll(',', '.')) ?? 0.0;
+        }
 
         // Trocas
-        final changes = int.tryParse(plate.findElements('filament_change').firstOrNull?.innerText ?? '0') ?? 0;
-        filamentChanges += changes;
+        final changesStr = readPlateMetadata(plate, 'filament_change');
+        if (changesStr != null) {
+          filamentChanges += int.tryParse(changesStr.trim()) ?? 0;
+        }
       }
     } catch (_) {
       // Fallback para busca por regex em caso de XML truncado
-      final timeMatch = RegExp(r'<prediction>(\d+)</prediction>').firstMatch(xmlText);
-      if (timeMatch != null) {
-        final sec = int.tryParse(timeMatch.group(1) ?? '0') ?? 0;
-        timeMinutes = (sec / 60).round();
+      final metaTimeMatches =
+          RegExp(r'key="prediction"\s+value="(\d+)"').allMatches(xmlText);
+      for (final m in metaTimeMatches) {
+        totalSeconds += int.tryParse(m.group(1) ?? '0') ?? 0;
+      }
+      if (totalSeconds == 0) {
+        final timeMatch = RegExp(r'<prediction>(\d+)</prediction>').firstMatch(xmlText);
+        if (timeMatch != null) {
+          totalSeconds = int.tryParse(timeMatch.group(1) ?? '0') ?? 0;
+        }
       }
 
-      final usedMatch = RegExp(r'used_g="([\d\.]+)"').allMatches(xmlText);
-      int slot = 1;
-      for (final m in usedMatch) {
-        final g = double.tryParse(m.group(1) ?? '0') ?? 0.0;
-        if (g > 0) {
-          totalWeightGrams += g;
-          filaments.add(ParsedFilamentSlot(
-            slotIndex: slot++,
-            material: 'PLA',
-            colorHex: '#111827',
+      final filTagMatches = RegExp(r'<filament\b([^>]+)>').allMatches(xmlText);
+      for (final m in filTagMatches) {
+        final attrs = m.group(1) ?? '';
+        final usedStr = RegExp(r'used_g="([\d\.,]+)"').firstMatch(attrs)?.group(1);
+        final g = double.tryParse((usedStr ?? '0').replaceAll(',', '.')) ?? 0.0;
+        if (g <= 0) continue;
+        final type = RegExp(r'type="([^"]+)"').firstMatch(attrs)?.group(1) ?? 'PLA';
+        final rawColor = RegExp(r'color="([^"]+)"').firstMatch(attrs)?.group(1) ?? '#111827';
+        final col = rawColor.startsWith('#') ? rawColor.toUpperCase() : '#${rawColor.toUpperCase()}';
+        final parsedId = int.tryParse(RegExp(r'id="(\d+)"').firstMatch(attrs)?.group(1) ?? '');
+        totalWeightGrams += g;
+        final key = '${type.toUpperCase()}|$col';
+        final existing = consolidatedFilaments[key];
+        if (existing != null) {
+          consolidatedFilaments[key] = ParsedFilamentSlot(
+            slotIndex: existing.slotIndex,
+            material: existing.material,
+            colorHex: existing.colorHex,
+            weightGrams: double.parse((existing.weightGrams + g).toStringAsFixed(4)),
+          );
+        } else {
+          consolidatedFilaments[key] = ParsedFilamentSlot(
+            slotIndex: parsedId ?? autoSlot++,
+            material: type,
+            colorHex: col,
             weightGrams: g,
-          ));
+          );
         }
       }
     }
 
+    if (totalWeightGrams == 0.0 && fallbackPlateWeight > 0.0) {
+      totalWeightGrams = fallbackPlateWeight;
+    }
+
+    // Ordena pela ordem dos slots AMS (1, 2, 3, 4, 5...)
+    final filaments = consolidatedFilaments.values.toList()
+      ..sort((a, b) => a.slotIndex.compareTo(b.slotIndex));
+
+    final timeMinutes = (totalSeconds / 60.0).round();
+
     return {
       'timeMinutes': timeMinutes,
-      'totalWeightGrams': totalWeightGrams,
-      'purgeWeightGrams': purgeWeightGrams,
+      'totalWeightGrams': double.parse(totalWeightGrams.toStringAsFixed(4)),
+      'purgeWeightGrams': double.parse(purgeWeightGrams.toStringAsFixed(4)),
       'filamentChanges': filamentChanges,
+      'timeIncludesChanges': timeMinutes > 0,
       'filaments': filaments,
     };
   }

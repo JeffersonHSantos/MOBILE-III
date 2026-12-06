@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -210,11 +211,14 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
           final precoKg = pesoInicial > 0 ? (precoPago / pesoInicial) * 1000.0 : precoPago;
           _filamentosSlots.add(FilamentCostItem(
             filamentoId: slot.filamentoId,
-            nomeCor: '${f['marca']} - ${f['corNome'] ?? 'Padrão'}',
+            nomeCor: slot.nomeCor.contains('#')
+                ? slot.nomeCor
+                : '${f['marca']} - ${f['corNome'] ?? 'Padrão'}',
             material: f['material'] ?? slot.material,
             precoPorQuilo: precoKg,
             pesoGramas: slot.pesoGramas,
             slotAms: slot.slotAms,
+            colorHex: slot.colorHex ?? f['corHex']?.toString(),
           ));
         } else {
           _filamentosSlots.add(slot);
@@ -270,6 +274,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
           precoPorQuilo: precoKg,
           pesoGramas: 50.0,
           slotAms: 1,
+          colorHex: f['corHex']?.toString(),
         ));
       }
     }
@@ -423,6 +428,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                       precoPorQuilo: precoKg,
                       pesoGramas: pesoG,
                       slotAms: slot,
+                      colorHex: existing?.colorHex,
                     );
                   } else {
                     final fil = _filamentosEstoque.firstWhere((f) => f['id'] == selectedId);
@@ -437,6 +443,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                       precoPorQuilo: precoKg,
                       pesoGramas: pesoG,
                       slotAms: slot,
+                      colorHex: fil['corHex']?.toString() ?? existing?.colorHex,
                     );
                   }
 
@@ -447,6 +454,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                       _filamentosSlots.add(novoItem);
                     }
                   });
+                  _salvarRascunho();
                   Navigator.pop(ctx);
                 },
                 style: ElevatedButton.styleFrom(
@@ -562,6 +570,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                       ));
                     }
                   });
+                  _salvarRascunho();
                   Navigator.pop(ctx);
                 },
                 style: ElevatedButton.styleFrom(
@@ -578,6 +587,83 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
   }
 
   // ==========================================
+  // LIMPAR TUDO NA ABA PRECIFICAÇÃO
+  // ==========================================
+  Future<void> _limparTudoPrecificacao() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.delete_outline_rounded, color: Colors.red),
+            SizedBox(width: 8),
+            Expanded(child: Text('Limpar Precificação?')),
+          ],
+        ),
+        content: const Text(
+          'Isso vai limpar o arquivo importado, nome do projeto, tempo, filamentos, insumos e restaurar as margens padrão.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          ElevatedButton.icon(
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.delete_outline_rounded, size: 18),
+            label: const Text('Limpar Tudo'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    PricingDraftState.reset();
+    _restoringDraft = true;
+    setState(() {
+      _arquivoImportadoNome = null;
+      _nomeItemController.text = 'Novo Projeto 3D';
+      _tempoImpressaoController.text = '0:00';
+      _tempoMaoDeObraController.text = '0';
+      _trocasFilamentoController.text = '0';
+      _pesoPurgaController.text = '0.0';
+      _segundosPorTrocaController.text = '75';
+      _filamentosSlots.clear();
+      _insumosAdicionados.clear();
+      _margemLucro =
+          (_configGeral?['margemLucroPadraoPercentual'] as num?)?.toDouble() ?? 100.0;
+      _margemLucroInsumos = 0.0;
+      _taxaFalha =
+          (_configGeral?['taxaFalhaPadraoPercentual'] as num?)?.toDouble() ?? 10.0;
+      _arredondarPreco = false;
+      if (_impressoras.isNotEmpty) {
+        _impressoraSelecionadaId = _impressoras.first['id']?.toString();
+      }
+      if (_canaisVenda.isNotEmpty) {
+        _canalVendaSelecionadoId = _canaisVenda.first['id']?.toString();
+      }
+      if (_formasPagamento.isNotEmpty) {
+        _formaPagamentoSelecionadaId = _formasPagamento.first['id']?.toString();
+      }
+    });
+    _restoringDraft = false;
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Precificação limpa com sucesso!'),
+          backgroundColor: Color(0xFF475569),
+        ),
+      );
+    }
+  }
+
+  // ==========================================
   // CARREGAR ARQUIVO .3MF / GCODE
   // ==========================================
   Future<void> _selecionarArquivo3D() async {
@@ -591,19 +677,67 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     final file = files.first;
     final bytes = await file.xFile.readAsBytes();
 
+    // Recarrega impressoras e filamentos do estoque para garantir dados sempre atualizados
+    final impsAtualizadas = await DbHelper.getAll('impressoras');
+    final filsAtualizados = await DbHelper.getAll('filamentos');
+
     final name = file.name;
     SlicerParseResult parseResult;
 
     if (name.toLowerCase().endsWith('.3mf')) {
       parseResult = SlicerParserService.parse3mfBytes(bytes, name);
     } else {
-      final content = String.fromCharCodes(bytes);
+      final content = utf8.decode(bytes, allowMalformed: true);
       parseResult = SlicerParserService.parseGcodeString(content, name);
     }
 
+    if (!mounted) return;
+    _aplicarParseResult(
+      parseResult,
+      impressorasAtualizadas: impsAtualizadas,
+      filamentosAtualizados: filsAtualizados,
+    );
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Arquivo "$name" importado! '
+          '${parseResult.filaments.length} filamento(s) • '
+          '${parseResult.totalWeightGrams.toStringAsFixed(2)}g totais.',
+        ),
+        backgroundColor: const Color(0xFF10B981),
+      ),
+    );
+  }
+
+  void _aplicarParseResult(
+    SlicerParseResult parseResult, {
+    List<Map<String, dynamic>>? impressorasAtualizadas,
+    List<Map<String, dynamic>>? filamentosAtualizados,
+  }) {
+    final name = parseResult.fileName;
+    final cleanName = name
+        .replaceAll(RegExp(r'\.gcode\.3mf$', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\.3mf$', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\.gcode$', caseSensitive: false), '');
+
     setState(() {
+      if (impressorasAtualizadas != null) {
+        _impressoras = impressorasAtualizadas;
+        final impStillExists = _impressoras.any(
+          (i) => i['id']?.toString() == _impressoraSelecionadaId,
+        );
+        if (!impStillExists) {
+          _impressoraSelecionadaId =
+              _impressoras.isNotEmpty ? _impressoras.first['id']?.toString() : null;
+        }
+      }
+      if (filamentosAtualizados != null) {
+        _filamentosEstoque = filamentosAtualizados;
+      }
+
       _arquivoImportadoNome = name;
-      _nomeItemController.text = name.replaceAll('.3mf', '').replaceAll('.gcode', '');
+      _nomeItemController.text = cleanName;
       if (parseResult.totalTimeMinutes > 0) {
         final h = parseResult.totalTimeMinutes ~/ 60;
         final m = parseResult.totalTimeMinutes % 60;
@@ -616,49 +750,87 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       if (parseResult.filaments.isNotEmpty) {
         _filamentosSlots.clear();
         for (final pf in parseResult.filaments) {
-          final matchedFil = _filamentosEstoque.firstWhere(
-            (f) =>
-                f['material'].toString().toLowerCase() == pf.material.toLowerCase() ||
-                f['corNome'].toString().toLowerCase().contains(pf.material.toLowerCase()),
-            orElse: () => _filamentosEstoque.isNotEmpty
-                ? _filamentosEstoque.first
-                : {
-                    'id': null,
-                    'precoPago': 120.0,
-                    'pesoInicialGramas': 1000.0,
-                    'corNome': 'Slot ${pf.slotIndex}',
-                    'marca': 'Genérico',
-                    'material': pf.material,
-                  },
-          );
+          final pfHex = pf.colorHex.trim().toUpperCase();
+          final pfMat = pf.material.trim().toLowerCase();
+
+          // 1. Tenta casar por material + cor exata no estoque
+          Map<String, dynamic>? exactMatch;
+          for (final f in _filamentosEstoque) {
+            final fMat = (f['material'] ?? '').toString().trim().toLowerCase();
+            final fHex = (f['corHex'] ?? '').toString().trim().toUpperCase();
+            if (fMat == pfMat && fHex.isNotEmpty && fHex == pfHex) {
+              exactMatch = f;
+              break;
+            }
+          }
+
+          // 2. Fallback: casa por material ou primeiro filamento do estoque
+          final matchedFil = exactMatch ??
+              _filamentosEstoque.firstWhere(
+                (f) =>
+                    f['material'].toString().toLowerCase() == pfMat ||
+                    f['corNome'].toString().toLowerCase().contains(pfMat),
+                orElse: () => _filamentosEstoque.isNotEmpty
+                    ? _filamentosEstoque.first
+                    : {
+                        'id': null,
+                        'precoPago': 120.0,
+                        'pesoInicialGramas': 1000.0,
+                        'corNome': pfHex,
+                        'marca': pf.material,
+                        'material': pf.material,
+                      },
+              );
 
           final pesoInicial = (matchedFil['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0;
           final precoPago = (matchedFil['precoPago'] as num?)?.toDouble() ?? 120.0;
           final precoKg = pesoInicial > 0 ? (precoPago / pesoInicial) * 1000.0 : precoPago;
 
+          final String displayName;
+          if (matchedFil['id'] == null) {
+            displayName = '${pf.material} $pfHex';
+          } else if (exactMatch != null) {
+            displayName = '${matchedFil['marca']} - ${matchedFil['corNome']}';
+          } else {
+            displayName = '${matchedFil['marca']} - ${matchedFil['corNome']} (${pf.material} $pfHex)';
+          }
+
           _filamentosSlots.add(FilamentCostItem(
-            filamentoId: matchedFil['id'],
-            nomeCor: '${matchedFil['marca'] ?? ''} - ${matchedFil['corNome']} (${pf.material})',
+            filamentoId: matchedFil['id']?.toString(),
+            nomeCor: displayName,
             material: pf.material,
             precoPorQuilo: precoKg,
             pesoGramas: pf.weightGrams,
             slotAms: pf.slotIndex,
+            colorHex: pfHex,
           ));
         }
       }
     });
+    _salvarRascunho();
+  }
 
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Arquivo "$name" importado! '
-            '${parseResult.filaments.length} cor(es), ${parseResult.filamentChanges} trocas.',
-          ),
-          backgroundColor: const Color(0xFF10B981),
-        ),
-      );
+  /// Consolida os filamentos somando a gramatura total de cada um para exibição em cotações.
+  String _buildResumoMateriaisConsolidado() {
+    if (_filamentosSlots.isEmpty) return '';
+    final Map<String, double> totaisPorFilamento = {};
+    for (final f in _filamentosSlots) {
+      final label = '${f.nomeCor} (${f.material})';
+      totaisPorFilamento[label] = (totaisPorFilamento[label] ?? 0.0) + f.pesoGramas;
     }
+    return totaisPorFilamento.entries
+        .map((e) => '${e.key} ${e.value.toStringAsFixed(2)}g')
+        .join(', ');
+  }
+
+  Color _parseColorHex(String? hex) {
+    if (hex == null || hex.trim().isEmpty) return const Color(0xFF4F46E5);
+    final cleaned = hex.trim().replaceAll('#', '');
+    if (cleaned.length == 6) {
+      final parsed = int.tryParse('FF$cleaned', radix: 16);
+      if (parsed != null) return Color(parsed);
+    }
+    return const Color(0xFF4F46E5);
   }
 
   // ==========================================
@@ -827,9 +999,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       (f) => f['id'] == _formaPagamentoSelecionadaId,
       orElse: () => {'nome': 'Pix'},
     );
-    final materiais = _filamentosSlots
-        .map((f) => '${f.nomeCor} (${f.material}) ${f.pesoGramas.toStringAsFixed(0)}g')
-        .join(', ');
+    final materiais = _buildResumoMateriaisConsolidado();
 
     return QuoteExportData(
       projeto: _nomeItemController.text.trim().isEmpty
@@ -953,7 +1123,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                       'statusPagamento': statusPag,
                       'observacoes': 'Item: ${_nomeItemController.text} | '
                           'Tempo: ${calc.tempoTotalEfetivoMinutos} min | '
-                          'Filamentos: ${_filamentosSlots.map((f) => "${f.nomeCor} ${f.pesoGramas}g").join(", ")}'
+                          'Filamentos: ${_buildResumoMateriaisConsolidado()}'
                           '${_insumosAdicionados.isNotEmpty ? " | Insumos: ${_insumosAdicionados.map((i) => "${i.quantidade}x ${i.nome}").join(", ")}" : ""}',
                     });
 
@@ -993,6 +1163,19 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     final isWide = screenWidth >= 900;
     final isCompact = screenWidth < 560;
 
+    final selectedImpId = _impressoras.any((i) => i['id']?.toString() == _impressoraSelecionadaId)
+        ? _impressoraSelecionadaId
+        : (_impressoras.isNotEmpty ? _impressoras.first['id']?.toString() : null);
+    final selectedCanalId = _canaisVenda.any((c) => c['id']?.toString() == _canalVendaSelecionadoId)
+        ? _canalVendaSelecionadoId
+        : (_canaisVenda.isNotEmpty ? _canaisVenda.first['id']?.toString() : null);
+    final selectedFormaId =
+        _formasPagamento.any((f) => f['id']?.toString() == _formaPagamentoSelecionadaId)
+            ? _formaPagamentoSelecionadaId
+            : (_formasPagamento.isNotEmpty ? _formasPagamento.first['id']?.toString() : null);
+    final totalGramasFilamentos =
+        _filamentosSlots.fold<double>(0.0, (acc, f) => acc + f.pesoGramas);
+
     final formContent = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1001,6 +1184,12 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
           icon: Icons.auto_awesome_rounded,
           title: '1. Arquivo 3D & Projeto',
           subtitle: 'Importe .3MF ou .GCODE para preencher tempo e peso',
+          trailing: IconButton(
+            key: const Key('btn_limpar_precificacao'),
+            tooltip: 'Limpar tudo da Precificação',
+            icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
+            onPressed: _limparTudoPrecificacao,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -1097,8 +1286,13 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                 firstFlex: 3,
                 secondFlex: 2,
                 first: DropdownButtonFormField<String>(
-                  value: _impressoraSelecionadaId,
+                  key: ValueKey('dropdown_impressora_${selectedImpId}_${_impressoras.length}'),
+                  value: selectedImpId,
                   isExpanded: true,
+                  hint: const Text(
+                    'Nenhuma impressora no estoque (padrão)',
+                    overflow: TextOverflow.ellipsis,
+                  ),
                   decoration: InputDecoration(
                     labelText: 'Impressora',
                     filled: true,
@@ -1109,11 +1303,17 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                   ),
                   items: _impressoras.map((i) {
                     return DropdownMenuItem<String>(
-                      value: i['id'],
+                      value: i['id']?.toString(),
                       child: Text(i['nome'] ?? '', overflow: TextOverflow.ellipsis),
                     );
                   }).toList(),
-                  onChanged: (val) => setState(() => _impressoraSelecionadaId = val),
+                  onChanged: _impressoras.isEmpty
+                      ? null
+                      : (val) {
+                          if (val == null) return;
+                          setState(() => _impressoraSelecionadaId = val);
+                          _salvarRascunho();
+                        },
                 ),
                 second: TextFormField(
                   controller: _tempoImpressaoController,
@@ -1136,7 +1336,8 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
               _ResponsivePair(
                 isCompact: isCompact,
                 first: DropdownButtonFormField<String>(
-                  value: _canalVendaSelecionadoId,
+                  key: ValueKey('dropdown_canal_${selectedCanalId}_${_canaisVenda.length}'),
+                  value: selectedCanalId,
                   isExpanded: true,
                   decoration: InputDecoration(
                     labelText: 'Canal de Venda',
@@ -1148,17 +1349,21 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                   ),
                   items: _canaisVenda.map((c) {
                     return DropdownMenuItem<String>(
-                      value: c['id'],
+                      value: c['id']?.toString(),
                       child: Text(
                         '${c['nome']} (${c['comissaoPercentual']}%)',
                         overflow: TextOverflow.ellipsis,
                       ),
                     );
                   }).toList(),
-                  onChanged: (val) => setState(() => _canalVendaSelecionadoId = val),
+                  onChanged: (val) {
+                    setState(() => _canalVendaSelecionadoId = val);
+                    _salvarRascunho();
+                  },
                 ),
                 second: DropdownButtonFormField<String>(
-                  value: _formaPagamentoSelecionadaId,
+                  key: ValueKey('dropdown_forma_${selectedFormaId}_${_formasPagamento.length}'),
+                  value: selectedFormaId,
                   isExpanded: true,
                   decoration: InputDecoration(
                     labelText: 'Forma de Pagamento',
@@ -1170,14 +1375,17 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                   ),
                   items: _formasPagamento.map((f) {
                     return DropdownMenuItem<String>(
-                      value: f['id'],
+                      value: f['id']?.toString(),
                       child: Text(
                         '${f['nome']} (${f['taxaPercentual']}%)',
                         overflow: TextOverflow.ellipsis,
                       ),
                     );
                   }).toList(),
-                  onChanged: (val) => setState(() => _formaPagamentoSelecionadaId = val),
+                  onChanged: (val) {
+                    setState(() => _formaPagamentoSelecionadaId = val);
+                    _salvarRascunho();
+                  },
                 ),
               ),
             ],
@@ -1189,7 +1397,9 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
         _SectionCard(
           icon: Icons.palette_outlined,
           title: '3. Filamentos & Slots AMS',
-          subtitle: 'Multicor, trocas de filamento e torre de purga',
+          subtitle: _filamentosSlots.isEmpty
+              ? 'Multicor, trocas de filamento e torre de purga'
+              : '${_filamentosSlots.length} filamento(s) • Total: ${totalGramasFilamentos.toStringAsFixed(2)}g',
           trailing: TextButton.icon(
             icon: const Icon(Icons.add_circle_outline, size: 18),
             label: const Text('Adicionar'),
@@ -1209,13 +1419,26 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
               ..._filamentosSlots.asMap().entries.map((entry) {
                 final index = entry.key;
                 final item = entry.value;
+                final slotColor = _parseColorHex(item.colorHex);
+                final slotTextColor =
+                    slotColor.computeLuminance() > 0.55 ? const Color(0xFF0F172A) : Colors.white;
+
+                final isDark = Theme.of(context).brightness == Brightness.dark;
+                final slotCardBg = isDark
+                    ? Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45)
+                    : const Color(0xFFF8FAFC);
+                final slotCardBorder =
+                    isDark ? Theme.of(context).dividerColor : const Color(0xFFE2E8F0);
+                final slotTitleColor = Theme.of(context).colorScheme.onSurface;
+                final slotSubtitleColor =
+                    Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.65);
 
                 return Container(
                   margin: const EdgeInsets.only(bottom: 8),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF8FAFC),
+                    color: slotCardBg,
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                    border: Border.all(color: slotCardBorder),
                   ),
                   child: InkWell(
                     onTap: () => _abrirModalAdicionarFilamento(editIndex: index),
@@ -1224,13 +1447,19 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                       child: Row(
                         children: [
-                          CircleAvatar(
-                            radius: 14,
-                            backgroundColor: const Color(0xFF4F46E5),
+                          Container(
+                            width: 28,
+                            height: 28,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: slotColor,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: const Color(0xFFCBD5E1)),
+                            ),
                             child: Text(
                               '${item.slotAms}',
-                              style: const TextStyle(
-                                color: Colors.white,
+                              style: TextStyle(
+                                color: slotTextColor,
                                 fontSize: 12,
                                 fontWeight: FontWeight.bold,
                               ),
@@ -1243,13 +1472,16 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                               children: [
                                 Text(
                                   item.nomeCor,
-                                  style: const TextStyle(fontWeight: FontWeight.w600),
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    color: slotTitleColor,
+                                  ),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),
                                 Text(
                                   '${item.material} • ${_currencyFormat.format(item.precoPorQuilo)}/kg',
-                                  style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                                  style: TextStyle(fontSize: 11, color: slotSubtitleColor),
                                 ),
                               ],
                             ),
@@ -1260,14 +1492,17 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                             children: [
                               Text(
                                 _currencyFormat.format(item.custoTotal),
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontWeight: FontWeight.bold,
-                                  color: Color(0xFF0F172A),
+                                  color: slotTitleColor,
                                 ),
                               ),
                               Text(
-                                '${item.pesoGramas.toStringAsFixed(1)}g',
-                                style: const TextStyle(fontSize: 11, color: Color(0xFF4F46E5)),
+                                '${item.pesoGramas.toStringAsFixed(2)}g',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: isDark ? const Color(0xFF818CF8) : const Color(0xFF4F46E5),
+                                ),
                               ),
                             ],
                           ),
@@ -1275,6 +1510,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                             icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
                             onPressed: () {
                               setState(() => _filamentosSlots.removeAt(index));
+                              _salvarRascunho();
                             },
                           ),
                         ],
@@ -1467,6 +1703,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                               _insumosAdicionados.removeAt(idx);
                             }
                           });
+                          _salvarRascunho();
                         },
                       ),
                       Text('${item.quantidade}x', style: const TextStyle(fontWeight: FontWeight.bold)),
@@ -1482,6 +1719,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                               quantidade: item.quantidade + 1,
                             );
                           });
+                          _salvarRascunho();
                         },
                       ),
                       Text(
@@ -1491,7 +1729,10 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                       IconButton(
                         visualDensity: VisualDensity.compact,
                         icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
-                        onPressed: () => setState(() => _insumosAdicionados.removeAt(idx)),
+                        onPressed: () {
+                          setState(() => _insumosAdicionados.removeAt(idx));
+                          _salvarRascunho();
+                        },
                       ),
                     ],
                   ),
@@ -1549,7 +1790,10 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                         max: 400,
                         divisions: 39,
                         activeColor: const Color(0xFF10B981),
-                        onChanged: (val) => setState(() => _margemLucro = val),
+                        onChanged: (val) {
+                          setState(() => _margemLucro = val);
+                          _salvarRascunho();
+                        },
                       ),
                     ],
                   ),
@@ -1593,7 +1837,10 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                       max: 300,
                       divisions: 30,
                       activeColor: const Color(0xFF059669),
-                      onChanged: (val) => setState(() => _margemLucroInsumos = val),
+                      onChanged: (val) {
+                        setState(() => _margemLucroInsumos = val);
+                        _salvarRascunho();
+                      },
                     ),
                   ],
                 ),

@@ -379,4 +379,70 @@ void main() {
     expect(find.text('Recursos Avançados'), findsOneWidget);
     expect(find.text('Perguntas Frequentes'), findsOneWidget);
   });
+
+  testWidgets('PricingCalculatorScreen: lixeirinha limpa tudo e troca de impressora persiste', (tester) async {
+    await tester.runAsync(() async {
+      await DbHelper.database;
+      for (final imp in await DbHelper.getAll('impressoras')) {
+        await DbHelper.delete('impressoras', imp['id']);
+      }
+      await DbHelper.insert('impressoras', {
+        'id': 'imp_padrao_test',
+        'nome': 'Impressora Padrão Teste',
+        'potenciaWatts': 150,
+        'valorAquisicao': 2500.0,
+        'vidaUtilHoras': 3000,
+        'custoManutencaoHora': 0.80,
+      });
+      await DbHelper.insert('impressoras', {
+        'id': 'imp_estoque_test',
+        'nome': 'Bambu Lab A1 Estoque',
+        'potenciaWatts': 160,
+        'valorAquisicao': 3570.0,
+        'vidaUtilHoras': 4000,
+        'custoManutencaoHora': 1.70,
+      });
+    });
+
+    PricingDraftState.reset();
+    await tester.pumpWidget(const MaterialApp(home: PricingCalculatorScreen()));
+    await _pumpUntilLoaded(tester);
+
+    // 1. Preenche nome e troca para a impressora do estoque
+    final nomeField = find.widgetWithText(TextFormField, 'Novo Projeto 3D');
+    await tester.enterText(nomeField, 'Projeto GTA VI');
+    await tester.pump();
+
+    await tester.tap(find.text('Impressora Padrão Teste'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Bambu Lab A1 Estoque').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Bambu Lab A1 Estoque'), findsOneWidget);
+    expect(PricingDraftState.impressoraSelecionadaId, 'imp_estoque_test');
+
+    // 2. Troca de aba e volta: impressora selecionada deve permanecer
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Text('Outra Aba'))));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const MaterialApp(home: PricingCalculatorScreen()));
+    await _pumpUntilLoaded(tester);
+
+    expect(find.text('Bambu Lab A1 Estoque'), findsOneWidget);
+    expect(find.text('Projeto GTA VI'), findsOneWidget);
+
+    // 3. Clica na lixeirinha ao lado de "1. Arquivo 3D & Projeto" e confirma
+    final btnLimpar = find.byKey(const Key('btn_limpar_precificacao'));
+    expect(btnLimpar, findsOneWidget);
+    await tester.tap(btnLimpar);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Limpar Precificação?'), findsOneWidget);
+    await tester.tap(find.text('Limpar Tudo'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Novo Projeto 3D'), findsOneWidget);
+    expect(find.text('Projeto GTA VI'), findsNothing);
+    expect(PricingDraftState.hasDraft, isFalse);
+    PricingDraftState.reset();
+  });
 }

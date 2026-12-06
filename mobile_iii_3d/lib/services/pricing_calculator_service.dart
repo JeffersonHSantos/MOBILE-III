@@ -5,6 +5,7 @@ class FilamentCostItem {
   final double precoPorQuilo;
   final double pesoGramas;
   final int slotAms;
+  final String? colorHex;
 
   FilamentCostItem({
     this.filamentoId,
@@ -13,6 +14,7 @@ class FilamentCostItem {
     required this.precoPorQuilo,
     required this.pesoGramas,
     this.slotAms = 1,
+    this.colorHex,
   });
 
   double get custoPorGrama => precoPorQuilo / 1000.0;

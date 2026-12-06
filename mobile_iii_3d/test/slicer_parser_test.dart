@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_iii_3d/services/slicer_parser_service.dart';
 
@@ -28,5 +31,41 @@ M84
     expect(result.filaments.length, 2);
     // Trocas de ferramenta T0, T1, T0 -> 3 ferramentas = 2 trocas
     expect(result.filamentChanges, 2);
+  });
+
+  test('SlicerParserService consolidates multi-plate AMS filaments and sums metadata prediction in 3MF', () {
+    const sliceInfoXml = '''<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <plate>
+    <metadata key="prediction" value="3600"/>
+    <metadata key="weight" value="100.50"/>
+    <filament id="1" type="PLA" color="#000000" used_g="100.50"/>
+  </plate>
+  <plate>
+    <metadata key="prediction" value="1800"/>
+    <metadata key="weight" value="25.75"/>
+    <filament id="1" type="PLA" color="#000000" used_g="20.25"/>
+    <filament id="2" type="PLA" color="#EC008C" used_g="5.50"/>
+  </plate>
+</config>''';
+
+    final archive = Archive()
+      ..addFile(ArchiveFile(
+        'Metadata/slice_info.config',
+        sliceInfoXml.length,
+        utf8.encode(sliceInfoXml),
+      ));
+    final zipBytes = Uint8List.fromList(ZipEncoder().encode(archive));
+
+    final result = SlicerParserService.parse3mfBytes(zipBytes, 'ams_multi_plate.3mf');
+
+    expect(result.totalTimeMinutes, 90); // (3600 + 1800) / 60
+    expect(result.timeIncludesChanges, isTrue);
+    expect(result.totalWeightGrams, closeTo(126.25, 0.01));
+    expect(result.filaments.length, 2); // Consolidado: #000000 e #EC008C
+    expect(result.filaments[0].colorHex, '#000000');
+    expect(result.filaments[0].weightGrams, closeTo(120.75, 0.01));
+    expect(result.filaments[1].colorHex, '#EC008C');
+    expect(result.filaments[1].weightGrams, closeTo(5.50, 0.01));
   });
 }

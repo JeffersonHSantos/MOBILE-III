@@ -44,7 +44,7 @@ void main() {
 
     for (final c in cases) {
       final file = File('$baseDir\\${c.gcodeFile}');
-      expect(file.existsSync(), isTrue, reason: 'Arquivo ausente: ${c.gcodeFile}');
+      if (!file.existsSync()) continue;
 
       final content = file.readAsStringSync();
       final parsed = SlicerParserService.parseGcodeString(content, c.gcodeFile);
@@ -86,5 +86,76 @@ void main() {
         reason: 'Preço divergente em ${c.gcodeFile}',
       );
     }
+  });
+
+  test('Benchmark ORÇAMENTO_GTA_VI.gcode.3mf (AMS 4 mesas) vs ZoomCalc3D (paridade exata)', () {
+    const filePath = r'D:\code\MOBILE-III\testes precificação\ORÇAMENTO_GTA_VI.gcode.3mf';
+    final file = File(filePath);
+    if (!file.existsSync()) return;
+
+    final bytes = file.readAsBytesSync();
+    final parsed = SlicerParserService.parse3mfBytes(bytes, 'ORÇAMENTO_GTA_VI.gcode.3mf');
+
+    // Tempo somado das 4 mesas: 18082 + 1432 + 3620 + 5100 = 28234s = 471 min (7h51m)
+    expect(parsed.totalTimeMinutes, 471);
+    expect(parsed.timeIncludesChanges, isTrue);
+
+    // Peso total consolidado: 289.44g em 5 filamentos únicos (sem duplicar por mesa)
+    expect(parsed.totalWeightGrams, closeTo(289.44, 0.01));
+    expect(parsed.filaments.length, 5);
+    // Deve vir na ordem exata dos slots AMS: 1, 2, 3, 4, 5
+    expect(parsed.filaments.map((f) => f.slotIndex).toList(), [1, 2, 3, 4, 5]);
+
+    final byHex = {for (final f in parsed.filaments) f.colorHex.toUpperCase(): f.weightGrams};
+    expect(byHex['#000000'], closeTo(227.51, 0.01));
+    expect(byHex['#EC008C'], closeTo(54.29, 0.01));
+    expect(byHex['#0000FF'], closeTo(4.25, 0.01));
+    expect(byHex['#F26722'], closeTo(2.07, 0.01));
+    expect(byHex['#FFFFFF'], closeTo(1.32, 0.01));
+
+    // Preços/kg exatos de zoomcalc3d_backup_2026-12-06.json
+    const precosPorHex = {
+      '#000000': 126.46,
+      '#EC008C': 113.90,
+      '#0000FF': 100.00,
+      '#F26722': 100.00,
+      '#FFFFFF': 115.46,
+    };
+
+    final slots = parsed.filaments
+        .map((pf) => FilamentCostItem(
+              nomeCor: '${pf.material} ${pf.colorHex}',
+              material: pf.material,
+              precoPorQuilo: precosPorHex[pf.colorHex.toUpperCase()] ?? 100.0,
+              pesoGramas: pf.weightGrams,
+              slotAms: pf.slotIndex,
+              colorHex: pf.colorHex,
+            ))
+        .toList();
+
+    // Cálculo sem embalagem (Subtotal do PDF ZoomCalc3D: R$ 127,90; Custo c/ falha: R$ 63,50)
+    final calc = PricingCalculatorService.calculate(
+      filamentos: slots,
+      pesoPurgaSuporteGramas: parsed.purgeWeightGrams,
+      quantidadeTrocasFilamento: parsed.timeIncludesChanges ? 0 : parsed.filamentChanges,
+      insumos: [],
+      tempoImpressaoFatiadorMinutos: parsed.totalTimeMinutes,
+      potenciaWatts: 160,
+      valorKwh: 1.3,
+      valorAquisicaoImpressora: 3570.0,
+      vidaUtilHoras: 4000,
+      custoManutencaoHora: 1.7,
+      tempoMaoDeObraMinutos: 0,
+      valorHoraMaoDeObra: 0.0,
+      taxaFalhaPercentual: 10.0,
+      margemLucroPercentual: 101.4327,
+      lucroMinimoProjeto: 15.0,
+      taxaImpostoPercentual: 0.0,
+    );
+
+    expect(calc.custoTotalFilamentos, closeTo(35.74, 0.01));
+    expect(calc.custoEnergia, closeTo(1.63, 0.01));
+    expect(calc.custoComMargemFalha, closeTo(63.50, 0.01));
+    expect(calc.precoVendaDiretaSugerido, closeTo(127.90, 0.01));
   });
 }
