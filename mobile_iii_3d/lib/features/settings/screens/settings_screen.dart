@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/company_settings_service.dart';
 import '../../../services/theme_service.dart';
+import '../../../utils/number_parser.dart';
+import '../../pricing/screens/pricing_calculator_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -18,9 +20,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _falhaCtrl = TextEditingController();
   final _margemCtrl = TextEditingController();
   final _impostoCtrl = TextEditingController();
+  final _lucroMinimoCtrl = TextEditingController();
   final _empresaNomeCtrl = TextEditingController();
 
   Uint8List? _empresaLogoBytes;
+  Map<String, SocialNetworkEntry> _socials = CompanySettingsService.defaultSocials();
+  final Map<String, TextEditingController> _socialCtrls = {};
   List<Map<String, dynamic>> _canais = [];
   List<Map<String, dynamic>> _formas = [];
   String _configId = 'config_default';
@@ -39,7 +44,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _falhaCtrl.dispose();
     _margemCtrl.dispose();
     _impostoCtrl.dispose();
+    _lucroMinimoCtrl.dispose();
     _empresaNomeCtrl.dispose();
+    for (final ctrl in _socialCtrls.values) {
+      ctrl.dispose();
+    }
     super.dispose();
   }
 
@@ -52,6 +61,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     _empresaNomeCtrl.text = company.empresaNome;
     _empresaLogoBytes = company.logoBytes;
+    _socials = Map<String, SocialNetworkEntry>.from(company.socials);
+    for (final entry in _socials.entries) {
+      _socialCtrls.putIfAbsent(entry.key, () => TextEditingController());
+      _socialCtrls[entry.key]!.text = entry.value.handle;
+    }
 
     if (configs.isNotEmpty) {
       final c = configs.first;
@@ -61,6 +75,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _falhaCtrl.text = ((c['taxaFalhaPadraoPercentual'] as num?)?.toDouble() ?? 10.0).toStringAsFixed(1);
       _margemCtrl.text = ((c['margemLucroPadraoPercentual'] as num?)?.toDouble() ?? 100.0).toStringAsFixed(1);
       _impostoCtrl.text = ((c['taxaImpostoPercentual'] as num?)?.toDouble() ?? 6.0).toStringAsFixed(1);
+      _lucroMinimoCtrl.text = ((c['lucroMinimoProjeto'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2);
     }
 
     if (mounted) {
@@ -106,17 +121,64 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _salvarIdentidadeEmpresa() async {
+    final updatedSocials = <String, SocialNetworkEntry>{};
+    for (final entry in _socials.entries) {
+      updatedSocials[entry.key] = entry.value.copyWith(
+        handle: _socialCtrls[entry.key]?.text.trim() ?? entry.value.handle,
+      );
+    }
+    _socials = updatedSocials;
+
     await CompanySettingsService.save(
       empresaNome: _empresaNomeCtrl.text,
       logoBytes: _empresaLogoBytes,
+      socials: _socials,
     );
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Nome da empresa salvo para os orçamentos em PDF!'),
+          content: Text('Identidade e redes sociais salvas para os orçamentos em .PDF!'),
           backgroundColor: Color(0xFF10B981),
         ),
       );
+    }
+  }
+
+  IconData _iconForSocial(String key) {
+    switch (key) {
+      case 'instagram':
+        return Icons.camera_alt_outlined;
+      case 'whatsapp':
+        return Icons.chat_rounded;
+      case 'facebook':
+        return Icons.facebook_rounded;
+      case 'discord':
+        return Icons.headset_mic_rounded;
+      case 'tiktok':
+        return Icons.music_note_rounded;
+      case 'website':
+        return Icons.language_rounded;
+      default:
+        return Icons.link_rounded;
+    }
+  }
+
+  Color _colorForSocial(String key) {
+    switch (key) {
+      case 'instagram':
+        return const Color(0xFFE1306C);
+      case 'whatsapp':
+        return const Color(0xFF16A34A);
+      case 'facebook':
+        return const Color(0xFF1877F2);
+      case 'discord':
+        return const Color(0xFF5865F2);
+      case 'tiktok':
+        return const Color(0xFF111827);
+      case 'website':
+        return const Color(0xFF4F46E5);
+      default:
+        return const Color(0xFF4F46E5);
     }
   }
 
@@ -124,11 +186,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await DbHelper.update(
       'configuracoes_gerais',
       {
-        'valorKwh': double.tryParse(_kwhCtrl.text.replaceAll(',', '.')) ?? 0.95,
-        'valorHoraMaoDeObra': double.tryParse(_maoDeObraCtrl.text.replaceAll(',', '.')) ?? 25.0,
-        'taxaFalhaPadraoPercentual': double.tryParse(_falhaCtrl.text.replaceAll(',', '.')) ?? 10.0,
-        'margemLucroPadraoPercentual': double.tryParse(_margemCtrl.text.replaceAll(',', '.')) ?? 100.0,
-        'taxaImpostoPercentual': double.tryParse(_impostoCtrl.text.replaceAll(',', '.')) ?? 6.0,
+        'valorKwh': NumberParser.parseDouble(_kwhCtrl.text, 0.95),
+        'valorHoraMaoDeObra': NumberParser.parseDouble(_maoDeObraCtrl.text, 25.0),
+        'taxaFalhaPadraoPercentual': NumberParser.parseDouble(_falhaCtrl.text, 10.0),
+        'margemLucroPadraoPercentual': NumberParser.parseDouble(_margemCtrl.text, 100.0),
+        'taxaImpostoPercentual': NumberParser.parseDouble(_impostoCtrl.text, 6.0),
+        'lucroMinimoProjeto': NumberParser.parseDouble(_lucroMinimoCtrl.text, 0.0),
       },
       _configId,
     );
@@ -224,6 +287,59 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Future<void> _restaurarDeFabrica() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.warning_amber_rounded, color: Colors.red),
+            SizedBox(width: 8),
+            Expanded(child: Text('Restaurar de Fábrica?')),
+          ],
+        ),
+        content: const Text(
+          'Esta ação vai apagar TODOS os filamentos, insumos, impressoras, clientes, produtos, orçamentos, produção, movimentações de caixa e avarias, além de restaurar as taxas padrão.\n\nEssa operação não pode ser desfeita.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          ElevatedButton.icon(
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.delete_forever_rounded, size: 18),
+            label: const Text('Limpar Tudo'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    await DbHelper.limparTodosDados();
+    PricingDraftState.reset();
+    await CompanySettingsService.save(
+      empresaNome: 'Minha Impressão 3D',
+      clearLogo: true,
+      clearSocials: true,
+    );
+    await _carregar();
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Aplicativo restaurado de fábrica! Todas as tabelas foram limpas.'),
+          backgroundColor: Color(0xFFDC2626),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -314,11 +430,83 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               ),
                             ],
                           ),
+                          const SizedBox(height: 14),
+                          const Divider(),
+                          const SizedBox(height: 8),
+                          const Row(
+                            children: [
+                              Icon(Icons.share_rounded, size: 18, color: Color(0xFF4F46E5)),
+                              SizedBox(width: 6),
+                              Text(
+                                'Redes Sociais no Rodapé da Cotação (.PDF)',
+                                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          const Text(
+                            'Selecione as redes que deseja exibir com ícones no rodapé do PDF:',
+                            style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: _socials.values.map((s) {
+                              final color = _colorForSocial(s.key);
+                              return FilterChip(
+                                selected: s.enabled,
+                                avatar: Icon(
+                                  _iconForSocial(s.key),
+                                  size: 16,
+                                  color: s.enabled ? Colors.white : color,
+                                ),
+                                label: Text(
+                                  s.label,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: s.enabled ? Colors.white : null,
+                                  ),
+                                ),
+                                selectedColor: color,
+                                checkmarkColor: Colors.white,
+                                onSelected: (selected) {
+                                  setState(() {
+                                    _socials[s.key] = s.copyWith(enabled: selected);
+                                  });
+                                },
+                              );
+                            }).toList(),
+                          ),
+                          ..._socials.values.where((s) => s.enabled).map((s) {
+                            final ctrl = _socialCtrls.putIfAbsent(
+                              s.key,
+                              () => TextEditingController(text: s.handle),
+                            );
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 10),
+                              child: TextFormField(
+                                controller: ctrl,
+                                decoration: InputDecoration(
+                                  labelText: s.label,
+                                  hintText: s.placeholder,
+                                  prefixIcon: Icon(
+                                    _iconForSocial(s.key),
+                                    color: _colorForSocial(s.key),
+                                    size: 18,
+                                  ),
+                                  border: const OutlineInputBorder(),
+                                  isDense: true,
+                                ),
+                              ),
+                            );
+                          }),
                           const SizedBox(height: 12),
                           ElevatedButton.icon(
                             onPressed: _salvarIdentidadeEmpresa,
                             icon: const Icon(Icons.check_circle_outline),
-                            label: const Text('Salvar Nome da Empresa'),
+                            label: const Text('Salvar Empresa & Redes Sociais'),
                             style: ElevatedButton.styleFrom(
                               backgroundColor: const Color(0xFF0F172A),
                               foregroundColor: Colors.white,
@@ -377,6 +565,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _lucroMinimoCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Lucro Mínimo por Projeto (R\$)',
+                      hintText: 'Ex: 15.00 (0 = sem piso mínimo)',
+                      prefixIcon: Icon(Icons.savings_outlined),
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
                   const SizedBox(height: 14),
                   ElevatedButton.icon(
                     onPressed: _salvarConfigGeral,
@@ -430,6 +629,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           },
                         ),
                       )),
+                  const Divider(height: 36),
+
+                  const Text(
+                    'Manutenção & Restauração',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.red),
+                  ),
+                  const SizedBox(height: 8),
+                  Card(
+                    color: const Color(0xFFFEF2F2),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      side: const BorderSide(color: Color(0xFFFECACA)),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Text(
+                            'Limpar todos os dados do aplicativo (Restaurar de Fábrica)',
+                            style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF991B1B)),
+                          ),
+                          const SizedBox(height: 4),
+                          const Text(
+                            'Remove todos os cadastros de estoque, impressoras, clientes, produtos, orçamentos, produção, financeiro e avarias.',
+                            style: TextStyle(fontSize: 12, color: Color(0xFF7F1D1D)),
+                          ),
+                          const SizedBox(height: 12),
+                          ElevatedButton.icon(
+                            onPressed: _restaurarDeFabrica,
+                            icon: const Icon(Icons.restore_rounded),
+                            label: const Text('Restaurar de Fábrica'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFFDC2626),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),

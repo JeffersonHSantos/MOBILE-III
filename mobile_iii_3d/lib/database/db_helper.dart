@@ -8,7 +8,7 @@ import 'package:uuid/uuid.dart';
 class DbHelper {
   static Database? _db;
   static const _uuid = Uuid();
-  static const String _webStorageKey = 'mobile_iii_3d_erp_db_v3';
+  static const String _webStorageKey = 'mobile_iii_3d_erp_db_v4';
   static bool _webInitialized = false;
 
   // ==========================================
@@ -32,132 +32,12 @@ class DbHelper {
         'taxaFalhaPadraoPercentual': 10.0,
         'margemLucroPadraoPercentual': 100.0,
         'taxaImpostoPercentual': 6.0,
+        'lucroMinimoProjeto': 0.0,
       }
     ],
-    'impressoras': [
-      {
-        'id': 'imp_1',
-        'nome': 'Bambu Lab A1 Combo (AMS)',
-        'potenciaWatts': 160,
-        'valorAquisicao': 3800.0,
-        'vidaUtilHoras': 4000,
-        'custoManutencaoHora': 0.85,
-        'fornecedorOndeComprou': 'Revenda Oficial',
-        'linkCompra': '',
-        'observacoes': 'Equipada com AMS de 4 cores.',
-      },
-      {
-        'id': 'imp_2',
-        'nome': 'Creality Ender 3 V3 SE',
-        'potenciaWatts': 120,
-        'valorAquisicao': 1400.0,
-        'vidaUtilHoras': 3000,
-        'custoManutencaoHora': 0.60,
-        'fornecedorOndeComprou': 'Amazon',
-        'linkCompra': '',
-        'observacoes': 'Uso geral monocolor.',
-      }
-    ],
-    'filamentos': [
-      {
-        'id': 'fil_1',
-        'marca': 'Bambu Lab',
-        'material': 'PLA Basic',
-        'corNome': 'Preto',
-        'corHex': '#111827',
-        'pesoInicialGramas': 1000.0,
-        'pesoAtualGramas': 850.0,
-        'precoPago': 120.0,
-        'codigoBarrasEan': '789100000001',
-        'alertaEstoqueMinimoGramas': 150.0,
-        'fornecedorOndeComprou': 'Bambu Store',
-        'linkCompra': '',
-        'observacoes': 'Excelente acabamento.',
-      },
-      {
-        'id': 'fil_2',
-        'marca': 'Bambu Lab',
-        'material': 'PLA Basic',
-        'corNome': 'Branco Jade',
-        'corHex': '#F3F4F6',
-        'pesoInicialGramas': 1000.0,
-        'pesoAtualGramas': 920.0,
-        'precoPago': 120.0,
-        'codigoBarrasEan': '789100000002',
-        'alertaEstoqueMinimoGramas': 150.0,
-        'fornecedorOndeComprou': 'Bambu Store',
-        'linkCompra': '',
-        'observacoes': '',
-      },
-      {
-        'id': 'fil_3',
-        'marca': 'Elegoo',
-        'material': 'PLA Rapid',
-        'corNome': 'Vermelho Fogo',
-        'corHex': '#EF4444',
-        'pesoInicialGramas': 1000.0,
-        'pesoAtualGramas': 600.0,
-        'precoPago': 95.0,
-        'codigoBarrasEan': '789100000003',
-        'alertaEstoqueMinimoGramas': 150.0,
-        'fornecedorOndeComprou': 'Mercado Livre',
-        'linkCompra': '',
-        'observacoes': '',
-      },
-      {
-        'id': 'fil_4',
-        'marca': 'Voolt3D',
-        'material': 'PETG',
-        'corNome': 'Azul Cobalto',
-        'corHex': '#2563EB',
-        'pesoInicialGramas': 1000.0,
-        'pesoAtualGramas': 750.0,
-        'precoPago': 105.0,
-        'codigoBarrasEan': '789100000004',
-        'alertaEstoqueMinimoGramas': 150.0,
-        'fornecedorOndeComprou': 'Shopee',
-        'linkCompra': '',
-        'observacoes': '',
-      }
-    ],
-    'insumos': [
-      {
-        'id': 'ins_1',
-        'nome': 'Argola de Chaveiro com Corrente 25mm',
-        'categoria': 'ACESSORIO',
-        'quantidadeComprada': 100,
-        'quantidadeAtual': 88,
-        'precoPacotePago': 25.0,
-        'codigoBarrasEan': '',
-        'fornecedorOndeComprou': 'Shopee',
-        'linkCompra': '',
-        'observacoes': '',
-      },
-      {
-        'id': 'ins_2',
-        'nome': 'Ímã Neodímio 8x2mm',
-        'categoria': 'ACESSORIO',
-        'quantidadeComprada': 50,
-        'quantidadeAtual': 42,
-        'precoPacotePago': 35.0,
-        'codigoBarrasEan': '',
-        'fornecedorOndeComprou': 'Mercado Livre',
-        'linkCompra': '',
-        'observacoes': '',
-      },
-      {
-        'id': 'ins_3',
-        'nome': 'Caixinha Kraft P (10x10x5cm)',
-        'categoria': 'EMBALAGEM',
-        'quantidadeComprada': 50,
-        'quantidadeAtual': 35,
-        'precoPacotePago': 60.0,
-        'codigoBarrasEan': '',
-        'fornecedorOndeComprou': 'Embalagens Brasil',
-        'linkCompra': '',
-        'observacoes': '',
-      }
-    ],
+    'impressoras': [],
+    'filamentos': [],
+    'insumos': [],
     'canais_venda': [
       {
         'id': 'canal_1',
@@ -186,18 +66,7 @@ class DbHelper {
       {'id': 'fp_2', 'nome': 'Cartão Crédito 1x', 'taxaPercentual': 3.5, 'diasParaCair': 30},
       {'id': 'fp_3', 'nome': 'Dinheiro em Espécie', 'taxaPercentual': 0.0, 'diasParaCair': 0},
     ],
-    'clientes': [
-      {
-        'id': 'cli_1',
-        'nome': 'Cliente Demonstração',
-        'telefoneWhatsapp': '(54) 99999-8888',
-        'email': 'cliente@exemplo.com',
-        'cpfCnpj': '000.000.000-00',
-        'cidade': 'Passo Fundo',
-        'estado': 'RS',
-        'observacoes': 'Cliente frequente.',
-      }
-    ],
+    'clientes': [],
     'produtos': [],
     'produto_filamentos': [],
     'produto_insumos': [],
@@ -224,7 +93,7 @@ class DbHelper {
 
     _db = await openDatabase(
       path,
-      version: 3,
+      version: 4,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -253,7 +122,8 @@ class DbHelper {
         valorHoraMaoDeObra REAL,
         taxaFalhaPadraoPercentual REAL,
         margemLucroPadraoPercentual REAL,
-        taxaImpostoPercentual REAL
+        taxaImpostoPercentual REAL,
+        lucroMinimoProjeto REAL DEFAULT 0.0
       )
     ''');
 
@@ -475,6 +345,13 @@ class DbHelper {
   static Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
     if (oldVersion < 3) {
       await _onCreate(db, newVersion);
+    }
+    if (oldVersion < 4) {
+      try {
+        await db.execute(
+          'ALTER TABLE configuracoes_gerais ADD COLUMN lucroMinimoProjeto REAL DEFAULT 0.0',
+        );
+      } catch (_) {}
     }
   }
 
@@ -887,5 +764,99 @@ class DbHelper {
         }
       }
     }
+  }
+
+  // ==========================================
+  // RESTAURAR DE FÁBRICA (LIMPAR TODAS AS TABELAS)
+  // ==========================================
+  static Future<void> limparTodosDados() async {
+    const tabelasOperacionais = [
+      'impressoras',
+      'filamentos',
+      'insumos',
+      'clientes',
+      'produtos',
+      'produto_filamentos',
+      'produto_insumos',
+      'vendas',
+      'venda_itens',
+      'historico_producao',
+      'movimentacoes_caixa',
+      'avarias',
+    ];
+
+    final defaultConfig = {
+      'id': 'config_default',
+      'valorKwh': 0.95,
+      'valorHoraMaoDeObra': 25.0,
+      'taxaFalhaPadraoPercentual': 10.0,
+      'margemLucroPadraoPercentual': 100.0,
+      'taxaImpostoPercentual': 6.0,
+      'lucroMinimoProjeto': 0.0,
+    };
+
+    final defaultCanais = [
+      {
+        'id': 'canal_1',
+        'nome': 'Venda Direta / Pix',
+        'comissaoPercentual': 0.0,
+        'taxaFixaPorVenda': 0.0,
+        'taxaAntecipacaoPercentual': 0.0,
+      },
+      {
+        'id': 'canal_2',
+        'nome': 'Shopee',
+        'comissaoPercentual': 14.0,
+        'taxaFixaPorVenda': 4.0,
+        'taxaAntecipacaoPercentual': 0.0,
+      },
+      {
+        'id': 'canal_3',
+        'nome': 'Mercado Livre',
+        'comissaoPercentual': 16.0,
+        'taxaFixaPorVenda': 6.0,
+        'taxaAntecipacaoPercentual': 0.0,
+      },
+    ];
+
+    final defaultFormas = [
+      {'id': 'fp_1', 'nome': 'Pix', 'taxaPercentual': 0.0, 'diasParaCair': 0},
+      {'id': 'fp_2', 'nome': 'Cartão Crédito 1x', 'taxaPercentual': 3.5, 'diasParaCair': 30},
+      {'id': 'fp_3', 'nome': 'Dinheiro em Espécie', 'taxaPercentual': 0.0, 'diasParaCair': 0},
+    ];
+
+    if (kIsWeb) {
+      await _ensureWebInit();
+      for (final table in tabelasOperacionais) {
+        _webStore[table] = [];
+      }
+      _webStore['configuracoes_gerais'] = [Map<String, dynamic>.from(defaultConfig)];
+      _webStore['canais_venda'] = defaultCanais.map((e) => Map<String, dynamic>.from(e)).toList();
+      _webStore['formas_pagamento'] = defaultFormas.map((e) => Map<String, dynamic>.from(e)).toList();
+      await ensureDemoUser();
+      await _persistWebStore();
+      return;
+    }
+
+    final db = await database;
+    final batch = db.batch();
+    for (final table in tabelasOperacionais) {
+      batch.delete(table);
+    }
+    batch.delete('configuracoes_gerais');
+    batch.insert('configuracoes_gerais', defaultConfig);
+
+    batch.delete('canais_venda');
+    for (final c in defaultCanais) {
+      batch.insert('canais_venda', c);
+    }
+
+    batch.delete('formas_pagamento');
+    for (final f in defaultFormas) {
+      batch.insert('formas_pagamento', f);
+    }
+    await batch.commit(noResult: true);
+
+    await ensureDemoUser();
   }
 }

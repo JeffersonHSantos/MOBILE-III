@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
+import '../../../services/quote_export_service.dart';
 import '../../pricing/screens/pricing_calculator_screen.dart';
 
 class QuotesScreen extends StatefulWidget {
@@ -15,6 +16,8 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
   late TabController _tabController;
   List<Map<String, dynamic>> _vendas = [];
   List<Map<String, dynamic>> _clientes = [];
+  List<Map<String, dynamic>> _canaisVenda = [];
+  List<Map<String, dynamic>> _formasPagamento = [];
   bool _isLoading = true;
 
   @override
@@ -34,12 +37,127 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     setState(() => _isLoading = true);
     final vendas = await DbHelper.getAll('vendas');
     final clientes = await DbHelper.getAll('clientes');
+    final canais = await DbHelper.getAll('canais_venda');
+    final formas = await DbHelper.getAll('formas_pagamento');
 
+    if (!mounted) return;
     setState(() {
       _vendas = vendas;
       _clientes = clientes;
+      _canaisVenda = canais;
+      _formasPagamento = formas;
       _isLoading = false;
     });
+  }
+
+  QuoteExportData _buildExportDataFromOrcamento(Map<String, dynamic> orc) {
+    final obs = (orc['observacoes'] ?? '').toString();
+    String projeto = (orc['codigoOrcamento'] ?? 'Projeto 3D').toString();
+    int tempoMinutos = 0;
+    String materiaisResumo = obs;
+
+    final itemMatch = RegExp(r'Item:\s*([^|]+)').firstMatch(obs);
+    if (itemMatch != null && itemMatch.group(1)!.trim().isNotEmpty) {
+      projeto = itemMatch.group(1)!.trim();
+    }
+
+    final tempoMatch = RegExp(r'Tempo:\s*(\d+)\s*min').firstMatch(obs);
+    if (tempoMatch != null) {
+      tempoMinutos = int.tryParse(tempoMatch.group(1)!) ?? 0;
+    }
+
+    final filMatch = RegExp(r'Filamentos:\s*([^|]+)').firstMatch(obs);
+    if (filMatch != null && filMatch.group(1)!.trim().isNotEmpty) {
+      materiaisResumo = filMatch.group(1)!.trim();
+    }
+
+    final canal = _canaisVenda.firstWhere(
+      (c) => c['id'] == orc['canalVendaId'],
+      orElse: () => {'nome': 'Venda Direta'},
+    );
+    final fp = _formasPagamento.firstWhere(
+      (f) => f['id'] == orc['formaPagamentoId'],
+      orElse: () => {'nome': 'Pix'},
+    );
+
+    int validadeDias = 15;
+    final criacao = DateTime.tryParse((orc['dataCriacao'] ?? '').toString());
+    final validade = DateTime.tryParse((orc['dataValidade'] ?? '').toString());
+    if (criacao != null && validade != null) {
+      final diff = validade.difference(criacao).inDays;
+      if (diff > 0) validadeDias = diff;
+    }
+
+    return QuoteExportData(
+      projeto: projeto,
+      materiaisResumo: materiaisResumo,
+      tempoMinutos: tempoMinutos,
+      valorFinal: (orc['valorTotal'] as num?)?.toDouble() ?? 0.0,
+      canalNome: (canal['nome'] ?? 'Venda Direta').toString(),
+      formaPagamento: (fp['nome'] ?? 'Pix').toString(),
+      validadeDias: validadeDias,
+    );
+  }
+
+  Future<void> _compartilharOrcamento(Map<String, dynamic> orc) async {
+    final exportData = _buildExportDataFromOrcamento(orc);
+    await QuoteExportService.showExportBottomSheet(context, exportData);
+  }
+
+  Future<void> _cancelarOrcamentoAprovado(Map<String, dynamic> orcamento) async {
+    final codigo = (orcamento['codigoOrcamento'] ?? 'este orçamento').toString();
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Cancelar Orçamento?'),
+        content: Text(
+          'Deseja cancelar "$codigo"? Caso já tenha sido enviado para a fila de produção, a ordem de produção também será cancelada.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Voltar'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Confirmar Cancelamento'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    final orcamentoId = orcamento['id'];
+    final updated = Map<String, dynamic>.from(orcamento);
+    updated['statusOrcamento'] = 'CANCELADO';
+    updated['statusProducao'] = 'CANCELADO';
+    await DbHelper.update('vendas', updated, orcamentoId);
+
+    // Cancela também qualquer ordem vinculada na fila de produção
+    final producoes = await DbHelper.getAll('historico_producao');
+    for (final prod in producoes) {
+      if (prod['vendaId'] == orcamentoId && prod['status'] != 'SUCESSO') {
+        final upProd = Map<String, dynamic>.from(prod);
+        upProd['status'] = 'CANCELADO';
+        await DbHelper.update('historico_producao', upProd, prod['id']);
+      }
+    }
+
+    await _carregarDados();
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Orçamento "$codigo" cancelado.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
   }
 
   String _getNomeCliente(String? clienteId) {
@@ -103,6 +221,12 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
 
   List<Map<String, dynamic>> _filtrarPorStatus(String statusFiltro) {
     if (statusFiltro == 'TODOS') return _vendas;
+    if (statusFiltro == 'RECUSADO') {
+      return _vendas.where((v) {
+        final st = v['statusOrcamento'] ?? 'PENDENTE';
+        return st == 'RECUSADO' || st == 'CANCELADO';
+      }).toList();
+    }
     return _vendas.where((v) => (v['statusOrcamento'] ?? 'PENDENTE') == statusFiltro).toList();
   }
 
@@ -182,7 +306,9 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
 
         Color badgeColor = const Color(0xFFD97706);
         if (statusOrc == 'APROVADO') badgeColor = const Color(0xFF10B981);
-        if (statusOrc == 'RECUSADO') badgeColor = const Color(0xFFEF4444);
+        if (statusOrc == 'RECUSADO' || statusOrc == 'CANCELADO') {
+          badgeColor = const Color(0xFFEF4444);
+        }
 
         return Card(
           margin: const EdgeInsets.only(bottom: 14),
@@ -233,70 +359,133 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                   overflow: TextOverflow.ellipsis,
                 ),
                 const SizedBox(height: 12),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      _currencyFormat.format(valor),
-                      style: const TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w800,
-                        color: Color(0xFF4F46E5),
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 12,
+                    runSpacing: 10,
+                    children: [
+                      Text(
+                        _currencyFormat.format(valor),
+                        style: const TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF4F46E5),
+                        ),
                       ),
-                    ),
-                    Row(
-                      children: [
-                        // Ações para Pendente
-                        if (statusOrc == 'PENDENTE') ...[
-                          OutlinedButton(
-                            onPressed: () => _atualizarStatusOrcamento(orc['id'], 'RECUSADO'),
-                            style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
-                            child: const Text('Recusar'),
-                          ),
-                          const SizedBox(width: 8),
-                          ElevatedButton.icon(
-                            onPressed: () => _atualizarStatusOrcamento(orc['id'], 'APROVADO'),
-                            icon: const Icon(Icons.check, size: 16),
-                            label: const Text('Aprovar'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF10B981),
-                              foregroundColor: Colors.white,
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          // Ações para Pendente
+                          if (statusOrc == 'PENDENTE') ...[
+                            OutlinedButton.icon(
+                              onPressed: () => _compartilharOrcamento(orc),
+                              icon: const Icon(Icons.share_rounded, size: 16),
+                              label: const Text('Compartilhar'),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFF4F46E5),
+                              ),
                             ),
-                          ),
-                        ],
-
-                        // Ações para Aprovado (Requisito 4 do usuário)
-                        if (statusOrc == 'APROVADO') ...[
-                          if (statusProd == 'ORCAMENTO')
+                            OutlinedButton(
+                              onPressed: () => _atualizarStatusOrcamento(orc['id'], 'RECUSADO'),
+                              style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+                              child: const Text('Recusar'),
+                            ),
                             ElevatedButton.icon(
-                              onPressed: () => _enviarParaProducao(orc),
-                              icon: const Icon(Icons.print_rounded, size: 18),
-                              label: const Text('Mandar para Produção'),
+                              onPressed: () => _atualizarStatusOrcamento(orc['id'], 'APROVADO'),
+                              icon: const Icon(Icons.check, size: 16),
+                              label: const Text('Aprovar'),
                               style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF4F46E5),
+                                backgroundColor: const Color(0xFF10B981),
                                 foregroundColor: Colors.white,
                               ),
-                            )
-                          else
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFEEF2FF),
-                                borderRadius: BorderRadius.circular(8),
+                            ),
+                          ],
+
+                          // Ações para Aprovado
+                          if (statusOrc == 'APROVADO') ...[
+                            if (statusProd == 'ORCAMENTO') ...[
+                              OutlinedButton.icon(
+                                onPressed: () => _cancelarOrcamentoAprovado(orc),
+                                icon: const Icon(Icons.cancel_outlined, size: 16),
+                                label: const Text('Cancelar'),
+                                style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
                               ),
-                              child: Text(
-                                'Em Produção: $statusProd',
-                                style: const TextStyle(
-                                  color: Color(0xFF4F46E5),
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 12,
+                              ElevatedButton.icon(
+                                onPressed: () => _enviarParaProducao(orc),
+                                icon: const Icon(Icons.print_rounded, size: 18),
+                                label: const Text('Mandar para Produção'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF4F46E5),
+                                  foregroundColor: Colors.white,
                                 ),
                               ),
-                            ),
+                            ] else if (statusProd == 'CONCLUIDO')
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFECFDF5),
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.check_circle_rounded, size: 14, color: Color(0xFF059669)),
+                                    SizedBox(width: 5),
+                                    Text(
+                                      'Concluído',
+                                      style: TextStyle(
+                                        color: Color(0xFF059669),
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            else ...[
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFEEF2FF),
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.precision_manufacturing_rounded,
+                                      size: 14,
+                                      color: Color(0xFF4F46E5),
+                                    ),
+                                    SizedBox(width: 5),
+                                    Text(
+                                      'Em Produção',
+                                      style: TextStyle(
+                                        color: Color(0xFF4F46E5),
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: () => _cancelarOrcamentoAprovado(orc),
+                                icon: const Icon(Icons.cancel_outlined, size: 16),
+                                label: const Text('Cancelar'),
+                                style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+                              ),
+                            ],
+                          ],
                         ],
-                      ],
-                    ),
-                  ],
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),

@@ -2,36 +2,128 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:shared_preferences/shared_preferences.dart';
 
+class SocialNetworkEntry {
+  final String key;
+  final String label;
+  final String placeholder;
+  final String handle;
+  final bool enabled;
+
+  const SocialNetworkEntry({
+    required this.key,
+    required this.label,
+    required this.placeholder,
+    this.handle = '',
+    this.enabled = false,
+  });
+
+  SocialNetworkEntry copyWith({String? handle, bool? enabled}) {
+    return SocialNetworkEntry(
+      key: key,
+      label: label,
+      placeholder: placeholder,
+      handle: handle ?? this.handle,
+      enabled: enabled ?? this.enabled,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'handle': handle,
+        'enabled': enabled,
+      };
+}
+
 class CompanySettings {
   final String empresaNome;
   final Uint8List? logoBytes;
+  final Map<String, SocialNetworkEntry> socials;
 
   const CompanySettings({
     required this.empresaNome,
     this.logoBytes,
+    this.socials = const {},
   });
+
+  List<SocialNetworkEntry> get activeSocials => socials.values
+      .where((s) => s.enabled && s.handle.trim().isNotEmpty)
+      .toList();
 }
 
 class CompanySettingsService {
   static const _nameKey = 'mobile_iii_3d_company_name';
   static const _logoKey = 'mobile_iii_3d_company_logo_b64';
+  static const _socialsKey = 'mobile_iii_3d_company_socials_v1';
   static const String defaultCompanyName = '3D Calc & Management ERP';
 
+  static Map<String, SocialNetworkEntry> defaultSocials() => {
+        'instagram': const SocialNetworkEntry(
+          key: 'instagram',
+          label: 'Instagram',
+          placeholder: '@suaempresa3d',
+        ),
+        'whatsapp': const SocialNetworkEntry(
+          key: 'whatsapp',
+          label: 'WhatsApp',
+          placeholder: '(54) 99999-9999',
+        ),
+        'facebook': const SocialNetworkEntry(
+          key: 'facebook',
+          label: 'Facebook',
+          placeholder: '/suaempresa3d',
+        ),
+        'discord': const SocialNetworkEntry(
+          key: 'discord',
+          label: 'Discord',
+          placeholder: 'discord.gg/seuservidor',
+        ),
+        'tiktok': const SocialNetworkEntry(
+          key: 'tiktok',
+          label: 'TikTok',
+          placeholder: '@suaempresa3d',
+        ),
+        'website': const SocialNetworkEntry(
+          key: 'website',
+          label: 'Site / Loja',
+          placeholder: 'www.suaempresa3d.com.br',
+        ),
+      };
+
   static Future<CompanySettings> load() async {
+    final socials = defaultSocials();
     try {
       final prefs = await SharedPreferences.getInstance();
       final name = prefs.getString(_nameKey);
       final b64 = prefs.getString(_logoKey);
+      final socialsJson = prefs.getString(_socialsKey);
+
       Uint8List? bytes;
       if (b64 != null && b64.isNotEmpty) {
         bytes = base64Decode(b64);
       }
+
+      if (socialsJson != null && socialsJson.isNotEmpty) {
+        final decoded = jsonDecode(socialsJson) as Map<String, dynamic>;
+        for (final entry in decoded.entries) {
+          if (socials.containsKey(entry.key) && entry.value is Map) {
+            final map = Map<String, dynamic>.from(entry.value as Map);
+            socials[entry.key] = socials[entry.key]!.copyWith(
+              handle: (map['handle'] ?? '').toString(),
+              enabled: map['enabled'] == true,
+            );
+          }
+        }
+      }
+
       return CompanySettings(
         empresaNome: (name == null || name.trim().isEmpty) ? defaultCompanyName : name.trim(),
         logoBytes: bytes,
+        socials: socials,
       );
     } catch (_) {
-      return const CompanySettings(empresaNome: defaultCompanyName);
+      return CompanySettings(
+        empresaNome: defaultCompanyName,
+        socials: socials,
+      );
     }
   }
 
@@ -39,6 +131,8 @@ class CompanySettingsService {
     required String empresaNome,
     Uint8List? logoBytes,
     bool clearLogo = false,
+    Map<String, SocialNetworkEntry>? socials,
+    bool clearSocials = false,
   }) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
@@ -49,6 +143,16 @@ class CompanySettingsService {
       await prefs.remove(_logoKey);
     } else if (logoBytes != null) {
       await prefs.setString(_logoKey, base64Encode(logoBytes));
+    }
+
+    if (clearSocials) {
+      await prefs.remove(_socialsKey);
+    } else if (socials != null) {
+      final serialized = <String, dynamic>{};
+      for (final entry in socials.entries) {
+        serialized[entry.key] = entry.value.toJson();
+      }
+      await prefs.setString(_socialsKey, jsonEncode(serialized));
     }
   }
 }

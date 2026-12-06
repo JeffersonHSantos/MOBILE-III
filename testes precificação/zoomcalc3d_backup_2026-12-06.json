@@ -1,0 +1,96 @@
+{
+  "settings": {
+    "consumo_watts": 160,
+    "custo_kwh": 1.3,
+    "valor_impressora": 3570,
+    "vida_util_horas": 4000,
+    "custo_filamento_padrao": 63.75,
+    "lucro_minimo_projeto": 15,
+    "custo_acabamento_hora": 0,
+    "custo_manutencao_hora": 1.7,
+    "mkt_canal": "direto",
+    "mkt_imposto": 0,
+    "mkt_envio": 0,
+    "mkt_taxas": {},
+    "mkt_shopee_faixas": null,
+    "mkt_shopee_adicional": 3
+  },
+  "project": {
+    "nome": "3 PLA bege 2h58m",
+    "quantidade_pecas": 1,
+    "gramas_filamento": "52.79",
+    "horas_impressao": "2h58m",
+    "custo_filamento_kg": 63.75,
+    "custo_outros": 0,
+    "custo_embalagem": 0,
+    "margem_lucro_percentual": 100,
+    "falha_risco_percentual": 0,
+    "tempo_acabamento": "",
+    "usa_multimaterial": false,
+    "materiais_extra": [],
+    "gramas_purga": "",
+    "selectedSpoolId": null,
+    "material_tipo": ""
+  },
+  "history": [
+    {
+      "nome": "Pill Buddy PLA 1h26m",
+      "quantidade_pecas": 1,
+      "gramas_filamento": "13.2",
+      "horas_impressao": "1h26m",
+      "custo_filamento_kg": 63.75,
+      "custo_outros": 0,
+      "custo_embalagem": 0,
+      "margem_lucro_percentual": 100,
+      "falha_risco_percentual": 0,
+      "tempo_acabamento": "",
+      "usa_multimaterial": true,
+      "materiais_extra": [
+        {
+          "gramas": "6.52",
+          "custo_kg": "",
+          "nome": "PLA #FFFFFF"
+        }
+      ],
+      "gramas_purga": "",
+      "selectedSpoolId": null,
+      "material_tipo": "PLA",
+      "id": 1796526157183,
+      "date": "2026-12-06T03:02:37.183Z",
+      "finalPrice": 20.2712,
+      "actualProfit": 15,
+      "totalCost": 5.2712
+    },
+    {
+      "nome": "Pill Buddy PETG 1h48m",
+      "quantidade_pecas": 1,
+      "gramas_filamento": "13.04",
+      "horas_impressao": "1h48m",
+      "custo_filamento_kg": 63.75,
+      "custo_outros": 0,
+      "custo_embalagem": 0,
+      "margem_lucro_percentual": 100,
+      "falha_risco_percentual": 0,
+      "tempo_acabamento": "",
+      "usa_multimaterial": true,
+      "materiais_extra": [
+        {
+          "gramas": "6.16",
+          "custo_kg": "",
+          "nome": "PETG #FFFFFF"
+        }
+      ],
+      "gramas_purga": "",
+      "selectedSpoolId": null,
+      "material_tipo": "PETG",
+      "id": 1796526139407,
+      "date": "2026-12-06T03:02:19.407Z",
+      "finalPrice": 21.2649,
+      "actualProfit": 15,
+      "totalCost": 6.264900000000001
+    }
+  ],
+  "stock": [],
+  "version": "6.0",
+  "timestamp": "2026-12-06T04:08:39.116Z"
+}

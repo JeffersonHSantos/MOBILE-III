@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
+import '../../../utils/number_parser.dart';
 import '../../../widgets/barcode_scanner_modal.dart';
 
 class FilamentsScreen extends StatefulWidget {
@@ -62,6 +63,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     final corCtrl = TextEditingController(text: 'Preto');
     final pesoInicialCtrl = TextEditingController(text: '1000');
     final precoCtrl = TextEditingController(text: '120.00');
+    final codigoBarrasCtrl = TextEditingController();
 
     await showDialog(
       context: context,
@@ -77,9 +79,34 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
               const SizedBox(height: 8),
               TextFormField(controller: corCtrl, decoration: const InputDecoration(labelText: 'Nome da Cor')),
               const SizedBox(height: 8),
-              TextFormField(controller: pesoInicialCtrl, decoration: const InputDecoration(labelText: 'Peso Inicial (g)'), keyboardType: TextInputType.number),
+              TextFormField(
+                controller: pesoInicialCtrl,
+                decoration: const InputDecoration(labelText: 'Peso Inicial (g)'),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              ),
               const SizedBox(height: 8),
-              TextFormField(controller: precoCtrl, decoration: const InputDecoration(labelText: 'Preço Pago (R\$)'), keyboardType: TextInputType.number),
+              TextFormField(
+                controller: precoCtrl,
+                decoration: const InputDecoration(labelText: 'Preço Pago (R\$)'),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              ),
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: codigoBarrasCtrl,
+                decoration: InputDecoration(
+                  labelText: 'Código de Barras / EAN (Opcional)',
+                  suffixIcon: IconButton(
+                    tooltip: 'Bipar código',
+                    icon: const Icon(Icons.qr_code_scanner_rounded),
+                    onPressed: () async {
+                      final code = await showBarcodeScannerModal(ctx);
+                      if (code != null && code.isNotEmpty) {
+                        codigoBarrasCtrl.text = code;
+                      }
+                    },
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -87,16 +114,17 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
           ElevatedButton(
             onPressed: () async {
-              final peso = double.tryParse(pesoInicialCtrl.text) ?? 1000.0;
-              final preco = double.tryParse(precoCtrl.text) ?? 100.0;
+              final peso = NumberParser.parseDouble(pesoInicialCtrl.text, 1000.0);
+              final preco = NumberParser.parseDouble(precoCtrl.text, 100.0);
               await DbHelper.insert('filamentos', {
-                'marca': marcaCtrl.text,
-                'material': matCtrl.text,
-                'corNome': corCtrl.text,
+                'marca': marcaCtrl.text.trim(),
+                'material': matCtrl.text.trim(),
+                'corNome': corCtrl.text.trim(),
                 'corHex': '#111827',
                 'pesoInicialGramas': peso,
                 'pesoAtualGramas': peso,
                 'precoPago': preco,
+                'codigoBarrasEan': codigoBarrasCtrl.text.trim(),
                 'alertaEstoqueMinimoGramas': 150.0,
               });
               if (!ctx.mounted) return;
@@ -118,6 +146,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     String categoria = 'ACESSORIO';
     final qtdCtrl = TextEditingController(text: '100');
     final precoCtrl = TextEditingController(text: '25.00');
+    final codigoBarrasCtrl = TextEditingController();
 
     await showDialog(
       context: context,
@@ -142,7 +171,28 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                 const SizedBox(height: 10),
                 TextFormField(controller: qtdCtrl, decoration: const InputDecoration(labelText: 'Quantidade Comprada'), keyboardType: TextInputType.number),
                 const SizedBox(height: 10),
-                TextFormField(controller: precoCtrl, decoration: const InputDecoration(labelText: 'Preço Total Pago (R\$)'), keyboardType: TextInputType.number),
+                TextFormField(
+                  controller: precoCtrl,
+                  decoration: const InputDecoration(labelText: 'Preço Total Pago (R\$)'),
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                ),
+                const SizedBox(height: 10),
+                TextFormField(
+                  controller: codigoBarrasCtrl,
+                  decoration: InputDecoration(
+                    labelText: 'Código de Barras / EAN (Opcional)',
+                    suffixIcon: IconButton(
+                      tooltip: 'Bipar código',
+                      icon: const Icon(Icons.qr_code_scanner_rounded),
+                      onPressed: () async {
+                        final code = await showBarcodeScannerModal(ctx);
+                        if (code != null && code.isNotEmpty) {
+                          codigoBarrasCtrl.text = code;
+                        }
+                      },
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -150,14 +200,15 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
             ElevatedButton(
               onPressed: () async {
-                final qtd = int.tryParse(qtdCtrl.text) ?? 50;
-                final preco = double.tryParse(precoCtrl.text) ?? 20.0;
+                final qtd = NumberParser.parseInt(qtdCtrl.text, 50);
+                final preco = NumberParser.parseDouble(precoCtrl.text, 20.0);
                 await DbHelper.insert('insumos', {
-                  'nome': nomeCtrl.text,
+                  'nome': nomeCtrl.text.trim(),
                   'categoria': categoria,
                   'quantidadeComprada': qtd,
                   'quantidadeAtual': qtd,
                   'precoPacotePago': preco,
+                  'codigoBarrasEan': codigoBarrasCtrl.text.trim(),
                 });
                 if (!ctx.mounted) return;
                 Navigator.pop(ctx);
@@ -189,6 +240,9 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     );
     final alertaCtrl = TextEditingController(
       text: ((filamento['alertaEstoqueMinimoGramas'] as num?)?.toDouble() ?? 150.0).toStringAsFixed(0),
+    );
+    final codigoBarrasCtrl = TextEditingController(
+      text: (filamento['codigoBarrasEan'] ?? '').toString(),
     );
 
     await showDialog(
@@ -244,6 +298,23 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                   ),
                 ],
               ),
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: codigoBarrasCtrl,
+                decoration: InputDecoration(
+                  labelText: 'Código de Barras / EAN (Opcional)',
+                  suffixIcon: IconButton(
+                    tooltip: 'Bipar código',
+                    icon: const Icon(Icons.qr_code_scanner_rounded),
+                    onPressed: () async {
+                      final code = await showBarcodeScannerModal(ctx);
+                      if (code != null && code.isNotEmpty) {
+                        codigoBarrasCtrl.text = code;
+                      }
+                    },
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -256,13 +327,14 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
               updated['material'] = matCtrl.text.trim();
               updated['corNome'] = corCtrl.text.trim();
               updated['pesoInicialGramas'] =
-                  double.tryParse(pesoInicialCtrl.text.replaceAll(',', '.')) ?? 1000.0;
+                  NumberParser.parseDouble(pesoInicialCtrl.text, 1000.0);
               updated['pesoAtualGramas'] =
-                  double.tryParse(pesoAtualCtrl.text.replaceAll(',', '.')) ?? 0.0;
+                  NumberParser.parseDouble(pesoAtualCtrl.text, 0.0);
               updated['precoPago'] =
-                  double.tryParse(precoCtrl.text.replaceAll(',', '.')) ?? 100.0;
+                  NumberParser.parseDouble(precoCtrl.text, 100.0);
               updated['alertaEstoqueMinimoGramas'] =
-                  double.tryParse(alertaCtrl.text.replaceAll(',', '.')) ?? 150.0;
+                  NumberParser.parseDouble(alertaCtrl.text, 150.0);
+              updated['codigoBarrasEan'] = codigoBarrasCtrl.text.trim();
 
               await DbHelper.update('filamentos', updated, filamento['id']);
               if (!ctx.mounted) return;
@@ -293,6 +365,9 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     );
     final precoCtrl = TextEditingController(
       text: ((insumo['precoPacotePago'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2),
+    );
+    final codigoBarrasCtrl = TextEditingController(
+      text: (insumo['codigoBarrasEan'] ?? '').toString(),
     );
 
     await showDialog(
@@ -341,6 +416,23 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                   decoration: const InputDecoration(labelText: 'Preço Total Pago (R\$)'),
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 ),
+                const SizedBox(height: 10),
+                TextFormField(
+                  controller: codigoBarrasCtrl,
+                  decoration: InputDecoration(
+                    labelText: 'Código de Barras / EAN (Opcional)',
+                    suffixIcon: IconButton(
+                      tooltip: 'Bipar código',
+                      icon: const Icon(Icons.qr_code_scanner_rounded),
+                      onPressed: () async {
+                        final code = await showBarcodeScannerModal(ctx);
+                        if (code != null && code.isNotEmpty) {
+                          codigoBarrasCtrl.text = code;
+                        }
+                      },
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -351,10 +443,11 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                 final updated = Map<String, dynamic>.from(insumo);
                 updated['nome'] = nomeCtrl.text.trim();
                 updated['categoria'] = categoria;
-                updated['quantidadeComprada'] = int.tryParse(qtdCompCtrl.text.trim()) ?? 1;
-                updated['quantidadeAtual'] = int.tryParse(qtdAtualCtrl.text.trim()) ?? 0;
+                updated['quantidadeComprada'] = NumberParser.parseInt(qtdCompCtrl.text, 1);
+                updated['quantidadeAtual'] = NumberParser.parseInt(qtdAtualCtrl.text, 0);
                 updated['precoPacotePago'] =
-                    double.tryParse(precoCtrl.text.replaceAll(',', '.')) ?? 0.0;
+                    NumberParser.parseDouble(precoCtrl.text, 0.0);
+                updated['codigoBarrasEan'] = codigoBarrasCtrl.text.trim();
 
                 await DbHelper.update('insumos', updated, insumo['id']);
                 if (!ctx.mounted) return;
@@ -507,10 +600,10 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
           ElevatedButton.icon(
             onPressed: () async {
-              final potencia = int.tryParse(potenciaCtrl.text) ?? 150;
-              final valorAq = double.tryParse(valorAquisicaoCtrl.text.replaceAll(',', '.')) ?? 2500.0;
-              final vidaUtil = int.tryParse(vidaUtilCtrl.text) ?? 3000;
-              final manutencao = double.tryParse(manutencaoCtrl.text.replaceAll(',', '.')) ?? 0.80;
+              final potencia = NumberParser.parseInt(potenciaCtrl.text, 150);
+              final valorAq = NumberParser.parseDouble(valorAquisicaoCtrl.text, 2500.0);
+              final vidaUtil = NumberParser.parseInt(vidaUtilCtrl.text, 3000);
+              final manutencao = NumberParser.parseDouble(manutencaoCtrl.text, 0.80);
 
               final data = {
                 'nome': nomeCtrl.text.trim().isEmpty ? 'Impressora 3D' : nomeCtrl.text.trim(),
@@ -726,7 +819,11 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                     ),
                   ],
                 ),
-                Text('${f['marca']} | Custo: ${_currencyFormat.format(custoGrama)} / grama', style: const TextStyle(color: Colors.grey, fontSize: 13)),
+                Text(
+                  '${f['marca']} | Custo: ${_currencyFormat.format(custoGrama)} / grama'
+                  '${(f['codigoBarrasEan'] ?? '').toString().isNotEmpty ? ' | Cód: ${f['codigoBarrasEan']}' : ''}',
+                  style: const TextStyle(color: Colors.grey, fontSize: 13),
+                ),
                 const SizedBox(height: 12),
                 LinearProgressIndicator(
                   value: percent,
@@ -774,7 +871,10 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
               child: Icon(Icons.inventory_2_rounded, color: Color(0xFF4F46E5)),
             ),
             title: Text(ins['nome'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: Text('Categoria: ${ins['categoria']} | Custo Unitário: ${_currencyFormat.format(custoUnit)}'),
+            subtitle: Text(
+              'Categoria: ${ins['categoria']} | Custo Unitário: ${_currencyFormat.format(custoUnit)}'
+              '${(ins['codigoBarrasEan'] ?? '').toString().isNotEmpty ? ' | Cód: ${ins['codigoBarrasEan']}' : ''}',
+            ),
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [

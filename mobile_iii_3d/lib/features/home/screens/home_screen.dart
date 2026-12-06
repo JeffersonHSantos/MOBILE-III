@@ -9,6 +9,7 @@ import '../../clients/screens/clients_screen.dart';
 import '../../damages/screens/damages_screen.dart';
 import '../../filaments/screens/filaments_screen.dart';
 import '../../finance/screens/finance_screen.dart';
+import '../../manual/screens/manual_screen.dart';
 import '../../pricing/screens/pricing_calculator_screen.dart';
 import '../../production/screens/production_queue_screen.dart';
 import '../../products/screens/products_screen.dart';
@@ -47,6 +48,7 @@ class _HomeScreenState extends State<HomeScreen> {
       const DamagesScreen(),
       const SettingsScreen(),
       const BackupScreen(),
+      ManualScreen(onBackToCalculator: () => setState(() => _selectedIndex = 1)),
       const AboutScreen(),
     ];
   }
@@ -174,6 +176,11 @@ class _HomeScreenState extends State<HomeScreen> {
                             label: Text('Backup'),
                           ),
                           NavigationRailDestination(
+                            icon: Icon(Icons.menu_book_outlined),
+                            selectedIcon: Icon(Icons.menu_book_rounded),
+                            label: Text('Manual'),
+                          ),
+                          NavigationRailDestination(
                             icon: Icon(Icons.info_outline_rounded),
                             selectedIcon: Icon(Icons.info_rounded),
                             label: Text('Sobre o App'),
@@ -205,6 +212,7 @@ class _HomeScreenState extends State<HomeScreen> {
       (Icons.warning_rounded, 'Avarias'),
       (Icons.settings_rounded, 'Config.'),
       (Icons.cloud_sync_rounded, 'Backup'),
+      (Icons.menu_book_rounded, 'Manual'),
       (Icons.info_rounded, 'Sobre o App'),
     ];
 

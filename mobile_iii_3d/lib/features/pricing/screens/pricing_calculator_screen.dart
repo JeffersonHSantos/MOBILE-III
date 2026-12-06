@@ -6,6 +6,44 @@ import '../../../services/pricing_calculator_service.dart';
 import '../../../services/quote_export_service.dart';
 import '../../../services/slicer_parser_service.dart';
 
+class PricingDraftState {
+  static bool hasDraft = false;
+  static String nomeItem = 'Novo Projeto 3D';
+  static String? impressoraSelecionadaId;
+  static String? canalVendaSelecionadoId;
+  static String? formaPagamentoSelecionadaId;
+  static String tempoImpressao = '2:00';
+  static String tempoMaoDeObra = '15';
+  static String trocasFilamento = '0';
+  static String pesoPurga = '0.0';
+  static String segundosPorTroca = '75';
+  static List<FilamentCostItem> filamentosSlots = [];
+  static List<InsumoCostItem> insumosAdicionados = [];
+  static double margemLucro = 100.0;
+  static double margemLucroInsumos = 0.0;
+  static double taxaFalha = 10.0;
+  static String? arquivoImportadoNome;
+
+  static void reset() {
+    hasDraft = false;
+    nomeItem = 'Novo Projeto 3D';
+    impressoraSelecionadaId = null;
+    canalVendaSelecionadoId = null;
+    formaPagamentoSelecionadaId = null;
+    tempoImpressao = '2:00';
+    tempoMaoDeObra = '15';
+    trocasFilamento = '0';
+    pesoPurga = '0.0';
+    segundosPorTroca = '75';
+    filamentosSlots = [];
+    insumosAdicionados = [];
+    margemLucro = 100.0;
+    margemLucroInsumos = 0.0;
+    taxaFalha = 10.0;
+    arquivoImportadoNome = null;
+  }
+}
+
 class PricingCalculatorScreen extends StatefulWidget {
   const PricingCalculatorScreen({super.key});
 
@@ -46,17 +84,53 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
   double _margemLucro = 100.0;
   double _margemLucroInsumos = 0.0;
   double _taxaFalha = 10.0;
+  bool _arredondarPreco = false;
   bool _isLoading = true;
   String? _arquivoImportadoNome;
+
+  bool _restoringDraft = false;
 
   @override
   void initState() {
     super.initState();
+    _nomeItemController.addListener(_salvarRascunho);
+    _tempoImpressaoController.addListener(_salvarRascunho);
+    _tempoMaoDeObraController.addListener(_salvarRascunho);
+    _trocasFilamentoController.addListener(_salvarRascunho);
+    _pesoPurgaController.addListener(_salvarRascunho);
+    _segundosPorTrocaController.addListener(_salvarRascunho);
     _carregarDadosIniciais();
+  }
+
+  void _salvarRascunho() {
+    if (_isLoading || _restoringDraft) return;
+    PricingDraftState.hasDraft = true;
+    PricingDraftState.nomeItem = _nomeItemController.text;
+    PricingDraftState.impressoraSelecionadaId = _impressoraSelecionadaId;
+    PricingDraftState.canalVendaSelecionadoId = _canalVendaSelecionadoId;
+    PricingDraftState.formaPagamentoSelecionadaId = _formaPagamentoSelecionadaId;
+    PricingDraftState.tempoImpressao = _tempoImpressaoController.text;
+    PricingDraftState.tempoMaoDeObra = _tempoMaoDeObraController.text;
+    PricingDraftState.trocasFilamento = _trocasFilamentoController.text;
+    PricingDraftState.pesoPurga = _pesoPurgaController.text;
+    PricingDraftState.segundosPorTroca = _segundosPorTrocaController.text;
+    PricingDraftState.filamentosSlots = List<FilamentCostItem>.from(_filamentosSlots);
+    PricingDraftState.insumosAdicionados = List<InsumoCostItem>.from(_insumosAdicionados);
+    PricingDraftState.margemLucro = _margemLucro;
+    PricingDraftState.margemLucroInsumos = _margemLucroInsumos;
+    PricingDraftState.taxaFalha = _taxaFalha;
+    PricingDraftState.arquivoImportadoNome = _arquivoImportadoNome;
   }
 
   @override
   void dispose() {
+    _salvarRascunho();
+    _nomeItemController.removeListener(_salvarRascunho);
+    _tempoImpressaoController.removeListener(_salvarRascunho);
+    _tempoMaoDeObraController.removeListener(_salvarRascunho);
+    _trocasFilamentoController.removeListener(_salvarRascunho);
+    _pesoPurgaController.removeListener(_salvarRascunho);
+    _segundosPorTrocaController.removeListener(_salvarRascunho);
     _nomeItemController.dispose();
     _tempoImpressaoController.dispose();
     _tempoMaoDeObraController.dispose();
@@ -94,39 +168,115 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     _canaisVenda = canais;
     _formasPagamento = formas;
 
-    if (_configGeral != null) {
-      _margemLucro = (_configGeral!['margemLucroPadraoPercentual'] as num?)?.toDouble() ?? 100.0;
-      _taxaFalha = (_configGeral!['taxaFalhaPadraoPercentual'] as num?)?.toDouble() ?? 10.0;
-    }
+    if (PricingDraftState.hasDraft) {
+      _restoringDraft = true;
+      _nomeItemController.text = PricingDraftState.nomeItem;
+      _tempoImpressaoController.text = PricingDraftState.tempoImpressao;
+      _tempoMaoDeObraController.text = PricingDraftState.tempoMaoDeObra;
+      _trocasFilamentoController.text = PricingDraftState.trocasFilamento;
+      _pesoPurgaController.text = PricingDraftState.pesoPurga;
+      _segundosPorTrocaController.text = PricingDraftState.segundosPorTroca;
+      _margemLucro = PricingDraftState.margemLucro;
+      _margemLucroInsumos = PricingDraftState.margemLucroInsumos;
+      _taxaFalha = PricingDraftState.taxaFalha;
+      _arquivoImportadoNome = PricingDraftState.arquivoImportadoNome;
 
-    if (_impressoras.isNotEmpty && _impressoraSelecionadaId == null) {
-      _impressoraSelecionadaId = _impressoras.first['id'];
-    }
-    if (_canaisVenda.isNotEmpty && _canalVendaSelecionadoId == null) {
-      _canalVendaSelecionadoId = _canaisVenda.first['id'];
-    }
-    if (_formasPagamento.isNotEmpty && _formaPagamentoSelecionadaId == null) {
-      _formaPagamentoSelecionadaId = _formasPagamento.first['id'];
-    }
+      if (_impressoras.any((i) => i['id'] == PricingDraftState.impressoraSelecionadaId)) {
+        _impressoraSelecionadaId = PricingDraftState.impressoraSelecionadaId;
+      } else if (_impressoras.isNotEmpty) {
+        _impressoraSelecionadaId = _impressoras.first['id'];
+      }
 
-    if (_filamentosEstoque.isNotEmpty && _filamentosSlots.isEmpty) {
-      final f = _filamentosEstoque.first;
-      final pesoInicial = (f['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0;
-      final precoPago = (f['precoPago'] as num?)?.toDouble() ?? 120.0;
-      final precoKg = pesoInicial > 0 ? (precoPago / pesoInicial) * 1000.0 : precoPago;
+      if (_canaisVenda.any((c) => c['id'] == PricingDraftState.canalVendaSelecionadoId)) {
+        _canalVendaSelecionadoId = PricingDraftState.canalVendaSelecionadoId;
+      } else if (_canaisVenda.isNotEmpty) {
+        _canalVendaSelecionadoId = _canaisVenda.first['id'];
+      }
 
-      _filamentosSlots.add(FilamentCostItem(
-        filamentoId: f['id'],
-        nomeCor: '${f['marca']} - ${f['corNome'] ?? 'Padrão'}',
-        material: f['material'] ?? 'PLA',
-        precoPorQuilo: precoKg,
-        pesoGramas: 50.0,
-        slotAms: 1,
-      ));
+      if (_formasPagamento.any((f) => f['id'] == PricingDraftState.formaPagamentoSelecionadaId)) {
+        _formaPagamentoSelecionadaId = PricingDraftState.formaPagamentoSelecionadaId;
+      } else if (_formasPagamento.isNotEmpty) {
+        _formaPagamentoSelecionadaId = _formasPagamento.first['id'];
+      }
+
+      // Restaura filamentos atualizando o preço/kg caso tenha sido editado no Estoque
+      _filamentosSlots.clear();
+      for (final slot in PricingDraftState.filamentosSlots) {
+        final match = _filamentosEstoque.where((f) => f['id'] == slot.filamentoId);
+        if (match.isNotEmpty) {
+          final f = match.first;
+          final pesoInicial = (f['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0;
+          final precoPago = (f['precoPago'] as num?)?.toDouble() ?? 120.0;
+          final precoKg = pesoInicial > 0 ? (precoPago / pesoInicial) * 1000.0 : precoPago;
+          _filamentosSlots.add(FilamentCostItem(
+            filamentoId: slot.filamentoId,
+            nomeCor: '${f['marca']} - ${f['corNome'] ?? 'Padrão'}',
+            material: f['material'] ?? slot.material,
+            precoPorQuilo: precoKg,
+            pesoGramas: slot.pesoGramas,
+            slotAms: slot.slotAms,
+          ));
+        } else {
+          _filamentosSlots.add(slot);
+        }
+      }
+
+      // Restaura insumos atualizando custo unitário caso tenha sido editado no Estoque
+      _insumosAdicionados.clear();
+      for (final item in PricingDraftState.insumosAdicionados) {
+        final match = _insumosEstoque.where((i) => i['id'] == item.insumoId);
+        if (match.isNotEmpty) {
+          final ins = match.first;
+          final precoPacote = (ins['precoPacotePago'] as num?)?.toDouble() ?? 0.0;
+          final qtdComp = (ins['quantidadeComprada'] as num?)?.toInt() ?? 1;
+          final custoUnit = qtdComp > 0 ? (precoPacote / qtdComp) : 0.0;
+          _insumosAdicionados.add(InsumoCostItem(
+            insumoId: item.insumoId,
+            nome: ins['nome'] ?? item.nome,
+            custoUnitario: custoUnit,
+            quantidade: item.quantidade,
+          ));
+        } else {
+          _insumosAdicionados.add(item);
+        }
+      }
+      _restoringDraft = false;
+    } else {
+      if (_configGeral != null) {
+        _margemLucro = (_configGeral!['margemLucroPadraoPercentual'] as num?)?.toDouble() ?? 100.0;
+        _taxaFalha = (_configGeral!['taxaFalhaPadraoPercentual'] as num?)?.toDouble() ?? 10.0;
+      }
+
+      if (_impressoras.isNotEmpty && _impressoraSelecionadaId == null) {
+        _impressoraSelecionadaId = _impressoras.first['id'];
+      }
+      if (_canaisVenda.isNotEmpty && _canalVendaSelecionadoId == null) {
+        _canalVendaSelecionadoId = _canaisVenda.first['id'];
+      }
+      if (_formasPagamento.isNotEmpty && _formaPagamentoSelecionadaId == null) {
+        _formaPagamentoSelecionadaId = _formasPagamento.first['id'];
+      }
+
+      if (_filamentosEstoque.isNotEmpty && _filamentosSlots.isEmpty) {
+        final f = _filamentosEstoque.first;
+        final pesoInicial = (f['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0;
+        final precoPago = (f['precoPago'] as num?)?.toDouble() ?? 120.0;
+        final precoKg = pesoInicial > 0 ? (precoPago / pesoInicial) * 1000.0 : precoPago;
+
+        _filamentosSlots.add(FilamentCostItem(
+          filamentoId: f['id'],
+          nomeCor: '${f['marca']} - ${f['corNome'] ?? 'Padrão'}',
+          material: f['material'] ?? 'PLA',
+          precoPorQuilo: precoKg,
+          pesoGramas: 50.0,
+          slotAms: 1,
+        ));
+      }
     }
 
     if (mounted) {
       setState(() => _isLoading = false);
+      _salvarRascunho();
     }
   }
 
@@ -459,7 +609,8 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
         final m = parseResult.totalTimeMinutes % 60;
         _tempoImpressaoController.text = '$h:${m.toString().padLeft(2, '0')}';
       }
-      _trocasFilamentoController.text = parseResult.filamentChanges.toString();
+      _trocasFilamentoController.text =
+          parseResult.timeIncludesChanges ? '0' : parseResult.filamentChanges.toString();
       _pesoPurgaController.text = parseResult.purgeWeightGrams.toStringAsFixed(1);
 
       if (parseResult.filaments.isNotEmpty) {
@@ -559,6 +710,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       valorHoraMaoDeObra: (_configGeral?['valorHoraMaoDeObra'] as num?)?.toDouble() ?? 25.0,
       taxaFalhaPercentual: _taxaFalha,
       margemLucroPercentual: _margemLucro,
+      lucroMinimoProjeto: (_configGeral?['lucroMinimoProjeto'] as num?)?.toDouble() ?? 0.0,
       margemLucroInsumosPercentual: _margemLucroInsumos,
       comissaoMarketplacePercentual: comissao + antecipacao,
       taxaFixaMarketplace: taxaFixa,
@@ -693,84 +845,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
 
   Future<void> _abrirMenuExportacaoCliente(PricingCalculationResult calc) async {
     final exportData = _buildExportData(calc);
-    await showModalBottomSheet(
-      context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text(
-                'Exportar Orçamento ao Cliente',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Envia apenas o projeto e o valor final (${_currencyFormat.format(calc.precoMarketplaceSugerido)}), sem expor seus custos.',
-                style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: ElevatedButton.icon(
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        QuoteExportService.shareViaWhatsApp(context, exportData);
-                      },
-                      icon: const Icon(Icons.chat_rounded, size: 18),
-                      label: const Text('WhatsApp'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF16A34A),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: ElevatedButton.icon(
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        QuoteExportService.exportPdf(context, exportData);
-                      },
-                      icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
-                      label: const Text('.PDF'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFFDC2626),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: ElevatedButton.icon(
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        QuoteExportService.shareViaLink(context, exportData);
-                      },
-                      icon: const Icon(Icons.link_rounded, size: 18),
-                      label: const Text('Link'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF0284C7),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+    await QuoteExportService.showExportBottomSheet(context, exportData);
   }
 
   // ==========================================
@@ -1442,9 +1517,9 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                 second: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF8FAFC),
+                    color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                    border: Border.all(color: Theme.of(context).dividerColor),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1452,15 +1527,18 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text(
+                          Text(
                             'Margem de Lucro',
-                            style: TextStyle(fontSize: 12, color: Color(0xFF475569)),
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7),
+                            ),
                           ),
                           Text(
                             '${_margemLucro.toInt()}%',
                             style: const TextStyle(
                               fontWeight: FontWeight.w800,
-                              color: Color(0xFF4F46E5),
+                              color: Color(0xFF10B981),
                             ),
                           ),
                         ],
@@ -1470,6 +1548,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                         min: 10,
                         max: 400,
                         divisions: 39,
+                        activeColor: const Color(0xFF10B981),
                         onChanged: (val) => setState(() => _margemLucro = val),
                       ),
                     ],
@@ -1480,9 +1559,9 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF8FAFC),
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                  border: Border.all(color: Theme.of(context).dividerColor),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1490,10 +1569,13 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Expanded(
+                        Expanded(
                           child: Text(
                             'Lucro Adicional nos Insumos (ex: velas, ímãs)',
-                            style: TextStyle(fontSize: 12, color: Color(0xFF475569)),
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7),
+                            ),
                           ),
                         ),
                         Text(
@@ -1522,243 +1604,539 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       ],
     );
 
-    final summaryContent = Container(
-      decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Theme.of(context).dividerColor),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x0A0F172A),
-            blurRadius: 18,
-            offset: Offset(0, 6),
+    final impAtual = _impressoras.firstWhere(
+      (i) => i['id'] == _impressoraSelecionadaId,
+      orElse: () => {'valorAquisicao': 2500.0, 'vidaUtilHoras': 3000, 'custoManutencaoHora': 0.80},
+    );
+    final valorAqImp = (impAtual['valorAquisicao'] as num?)?.toDouble() ?? 2500.0;
+    final vidaUtilImp = (impAtual['vidaUtilHoras'] as num?)?.toInt() ?? 3000;
+    final manutencaoHoraImp = (impAtual['custoManutencaoHora'] as num?)?.toDouble() ?? 0.80;
+    final horasEfetivas = calc.tempoTotalEfetivoMinutos / 60.0;
+    final custoDesgaste = (vidaUtilImp > 0 ? (valorAqImp / vidaUtilImp) : 0.0) * horasEfetivas;
+    final custoManutencao = manutencaoHoraImp * horasEfetivas;
+
+    final lucroMinConfig = (_configGeral?['lucroMinimoProjeto'] as num?)?.toDouble() ?? 0.0;
+    final lucroPercentualPuro = calc.custoComMargemFalha * (_margemLucro / 100.0);
+    final lucroMinAplicado = lucroMinConfig > 0 && lucroMinConfig > lucroPercentualPuro;
+
+    final precoBaseExibido = _arredondarPreco
+        ? calc.precoVendaDiretaSugerido.ceilToDouble()
+        : calc.precoVendaDiretaSugerido;
+    final precoCanalExibido = _arredondarPreco
+        ? calc.precoMarketplaceSugerido.ceilToDouble()
+        : calc.precoMarketplaceSugerido;
+    final lucroExibido = precoBaseExibido - calc.custoComMargemFalha;
+    final paybackUnidades = lucroExibido > 0 ? (valorAqImp / lucroExibido).ceil() : 0;
+
+    final summaryContent = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // CARD PRINCIPAL ESTILO ZOOMCALC3D
+        Container(
+          decoration: BoxDecoration(
+            color: const Color(0xFF0F172A),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: const Color(0xFF1E293B)),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x22000000),
+                blurRadius: 20,
+                offset: Offset(0, 8),
+              ),
+            ],
           ),
-        ],
-      ),
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // Topo gradiente sutil (PROJETO TOTAL + LUCRO + CUSTO + Arredondar)
               Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEEF2FF),
-                  borderRadius: BorderRadius.circular(10),
+                padding: const EdgeInsets.all(20),
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF0F172A), Color(0xFF171E35)],
+                  ),
+                  border: Border(
+                    top: BorderSide(color: Color(0xFF22D3EE), width: 2),
+                    bottom: BorderSide(color: Color(0xFF1E293B)),
+                  ),
                 ),
-                child: const Icon(Icons.analytics_outlined, color: Color(0xFF4F46E5), size: 20),
+                child: Column(
+                  children: [
+                    const Text(
+                      'PROJETO TOTAL',
+                      style: TextStyle(
+                        color: Color(0xFF22D3EE),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 1.2,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      _currencyFormat.format(precoBaseExibido),
+                      style: const TextStyle(
+                        fontSize: 34,
+                        fontWeight: FontWeight.w900,
+                        color: Colors.white,
+                        letterSpacing: -0.5,
+                      ),
+                    ),
+                    if (lucroMinAplicado) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'LUCRO MÍNIMO DE ${_currencyFormat.format(lucroMinConfig)} APLICADO (CONFIG.)',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Color(0xFFF59E0B),
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.4,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF10B981).withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: const Color(0xFF10B981).withValues(alpha: 0.4),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text(
+                                  'LUCRO',
+                                  style: TextStyle(
+                                    color: Color(0xFF10B981),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                Text(
+                                  _currencyFormat.format(lucroExibido),
+                                  style: const TextStyle(
+                                    color: Color(0xFF34D399),
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.04),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: const Color(0xFF334155)),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text(
+                                  'CUSTO',
+                                  style: TextStyle(
+                                    color: Color(0xFF94A3B8),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                Text(
+                                  _currencyFormat.format(calc.custoComMargemFalha),
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    InkWell(
+                      onTap: () => setState(() => _arredondarPreco = !_arredondarPreco),
+                      borderRadius: BorderRadius.circular(20),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: _arredondarPreco
+                              ? const Color(0xFFA855F7).withValues(alpha: 0.25)
+                              : const Color(0xFFA855F7).withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                            color: const Color(0xFFA855F7).withValues(alpha: _arredondarPreco ? 0.9 : 0.45),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.bolt_rounded, size: 14, color: Color(0xFFD8B4FE)),
+                            const SizedBox(width: 4),
+                            Text(
+                              _arredondarPreco ? 'Preço Arredondado' : 'Arredondar Preço',
+                              style: const TextStyle(
+                                color: Color(0xFFD8B4FE),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              const SizedBox(width: 10),
-              const Expanded(
-                child: Text(
-                  'Resumo da Precificação',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+
+              // COMPOSIÇÃO COM PONTOS COLORIDOS
+              Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'COMPOSIÇÃO',
+                          style: TextStyle(
+                            color: Color(0xFF64748B),
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.8,
+                          ),
+                        ),
+                        Text(
+                          'TOTAL',
+                          style: TextStyle(
+                            color: Color(0xFF64748B),
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.8,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    _ZoomCompRow(
+                      dotColor: const Color(0xFF3B82F6),
+                      label: 'Filamento${calc.custoPurgaSuporte > 0 ? " (+ Purga)" : ""}',
+                      value: _currencyFormat.format(calc.custoTotalFilamentos),
+                    ),
+                    _ZoomCompRow(
+                      dotColor: const Color(0xFFF59E0B),
+                      label: 'Energia',
+                      value: _currencyFormat.format(calc.custoEnergia),
+                    ),
+                    _ZoomCompRow(
+                      dotColor: const Color(0xFFD946EF),
+                      label: 'Desgaste',
+                      value: _currencyFormat.format(custoDesgaste),
+                    ),
+                    _ZoomCompRow(
+                      dotColor: const Color(0xFFEAB308),
+                      label: 'Manutenção',
+                      value: _currencyFormat.format(custoManutencao),
+                    ),
+                    if (calc.custoInsumos > 0)
+                      _ZoomCompRow(
+                        dotColor: const Color(0xFF10B981),
+                        label: 'Insumos & Embalagens',
+                        value: _currencyFormat.format(calc.custoInsumos),
+                      ),
+                    if (calc.custoMaoDeObra > 0)
+                      _ZoomCompRow(
+                        dotColor: const Color(0xFF22D3EE),
+                        label: 'Mão de Obra',
+                        value: _currencyFormat.format(calc.custoMaoDeObra),
+                      ),
+                    if (_taxaFalha > 0)
+                      _ZoomCompRow(
+                        dotColor: const Color(0xFFEF4444),
+                        label: 'Risco / Falha (${_taxaFalha.toInt()}%)',
+                        value: _currencyFormat.format(calc.custoComMargemFalha - calc.custoBaseTotal),
+                      ),
+                    const Divider(color: Color(0xFF1E293B), height: 20),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'CUSTO FINAL',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13,
+                          ),
+                        ),
+                        Text(
+                          _currencyFormat.format(calc.custoComMargemFalha),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w900,
+                            fontSize: 15,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (calc.tempoAdicionalTrocasMinutos > 0) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        '+${calc.tempoAdicionalTrocasMinutos} min pelas trocas no AMS (Total: ${calc.tempoTotalEfetivoMinutos} min)',
+                        style: const TextStyle(fontSize: 11.5, color: Color(0xFFF59E0B)),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+
+              // ROI (PAYBACK)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                decoration: const BoxDecoration(
+                  color: Color(0xFF131C31),
+                  border: Border(
+                    top: BorderSide(color: Color(0xFF1E293B)),
+                    left: BorderSide(color: Color(0xFFF59E0B), width: 3),
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.track_changes_rounded, color: Color(0xFFF59E0B), size: 18),
+                        SizedBox(width: 8),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'ROI (PAYBACK)',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            Text(
+                              'Pague a impressora vendendo:',
+                              style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    Text(
+                      paybackUnidades > 0 ? '$paybackUnidades UNID.' : '-',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              // BOTÕES DE EXPORTAÇÃO ESTILO ZOOMCALC3D
+              Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => QuoteExportService.shareViaWhatsApp(
+                              context,
+                              _buildExportData(calc),
+                            ),
+                            icon: const Icon(Icons.chat_rounded, size: 15, color: Color(0xFF34D399)),
+                            label: const Text('WhatsApp', style: TextStyle(fontSize: 11.5, color: Colors.white)),
+                            style: OutlinedButton.styleFrom(
+                              side: const BorderSide(color: Color(0xFF334155)),
+                              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => QuoteExportService.shareViaLink(
+                              context,
+                              _buildExportData(calc),
+                            ),
+                            icon: const Icon(Icons.link_rounded, size: 15, color: Color(0xFF38BDF8)),
+                            label: const Text('Link', style: TextStyle(fontSize: 11.5, color: Colors.white)),
+                            style: OutlinedButton.styleFrom(
+                              side: const BorderSide(color: Color(0xFF334155)),
+                              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            onPressed: () => QuoteExportService.exportPdf(
+                              context,
+                              _buildExportData(calc),
+                            ),
+                            icon: const Icon(Icons.picture_as_pdf_rounded, size: 15),
+                            label: const Text('.PDF', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF06B6D4),
+                              foregroundColor: const Color(0xFF090D16),
+                              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    ElevatedButton.icon(
+                      onPressed: () => _salvarComoOrcamento(calc),
+                      icon: const Icon(Icons.request_quote_rounded, size: 18),
+                      label: const Text('Salvar como Orçamento'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF4F46E5),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      onPressed: () => _salvarNoCatalogoProdutos(calc),
+                      icon: const Icon(Icons.inventory_rounded, size: 17, color: Color(0xFF94A3B8)),
+                      label: const Text(
+                        'Salvar no Catálogo de Produtos',
+                        style: TextStyle(color: Color(0xFFE2E8F0)),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: Color(0xFF334155)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 14),
-          _CostBreakdownBar(calc: calc),
-          const SizedBox(height: 14),
-          _ResumoRow(
-            label: 'Filamentos (Peça)',
-            valor: _currencyFormat.format(calc.custoFilamentosImpressos),
-          ),
-          _ResumoRow(
-            label: 'Torre Purga & Flush (${_pesoPurgaController.text}g)',
-            valor: _currencyFormat.format(calc.custoPurgaSuporte),
-            isAlert: (double.tryParse(_pesoPurgaController.text) ?? 0) > 0,
-          ),
-          _ResumoRow(
-            label: _margemLucroInsumos > 0
-                ? 'Insumos & Embalagens (+${_margemLucroInsumos.toInt()}% lucro)'
-                : 'Insumos & Embalagens',
-            valor: _currencyFormat.format(calc.custoInsumos),
-          ),
-          _ResumoRow(
-            label: 'Energia Elétrica',
-            valor: _currencyFormat.format(calc.custoEnergia),
-          ),
-          _ResumoRow(
-            label: 'Depreciação + Manutenção',
-            valor: _currencyFormat.format(calc.custoDepreciacaoManutencao),
-          ),
-          _ResumoRow(
-            label: 'Mão de Obra',
-            valor: _currencyFormat.format(calc.custoMaoDeObra),
-          ),
-          const Divider(height: 20),
-          _ResumoRow(
-            label: 'Custo Base Total',
-            valor: _currencyFormat.format(calc.custoBaseTotal),
-            isBold: true,
-          ),
-          _ResumoRow(
-            label: 'Custo c/ Falha (${_taxaFalha.toInt()}%)',
-            valor: _currencyFormat.format(calc.custoComMargemFalha),
-          ),
-          if (calc.tempoAdicionalTrocasMinutos > 0)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Text(
-                '+${calc.tempoAdicionalTrocasMinutos} min pelas trocas no AMS (Total: ${calc.tempoTotalEfetivoMinutos} min)',
-                style: const TextStyle(fontSize: 12, color: Color(0xFFD97706)),
-              ),
-            ),
-          const SizedBox(height: 12),
+        ),
+        const SizedBox(height: 14),
 
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: const Color(0xFFEEF2FF),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFFC7D2FE)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Preço Venda Direta / Base',
-                  style: TextStyle(color: Color(0xFF4F46E5), fontSize: 12, fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  _currencyFormat.format(calc.precoVendaDiretaSugerido),
-                  style: const TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w800,
-                    color: Color(0xFF1E1B4B),
-                  ),
-                ),
-                Text(
-                  'Lucro líquido: ${_currencyFormat.format(calc.lucroLiquidoEstimado)}',
-                  style: const TextStyle(fontSize: 12, color: Color(0xFF059669), fontWeight: FontWeight.w600),
-                ),
-              ],
-            ),
+        // PREÇO PARA VENDER EM MARKETPLACE (ANUNCIE POR / VOCÊ RECEBE)
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: const Color(0xFF0F172A),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFF1E293B)),
           ),
-          const SizedBox(height: 10),
-
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xFF1E1B4B), Color(0xFF312E81)],
-              ),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Preço Final no Canal Selecionado (c/ Taxas & Imposto)',
-                  style: TextStyle(color: Color(0xFFC7D2FE), fontSize: 12),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  _currencyFormat.format(calc.precoMarketplaceSugerido),
-                  style: const TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.w800,
-                    color: Colors.white,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          const Text(
-            'Exportar Orçamento ao Cliente',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: Color(0xFF475569),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: () => QuoteExportService.shareViaWhatsApp(
-                    context,
-                    _buildExportData(calc),
+              const Row(
+                children: [
+                  Icon(Icons.storefront_rounded, color: Color(0xFFF59E0B), size: 16),
+                  SizedBox(width: 6),
+                  Text(
+                    'PREÇO NO CANAL SELECIONADO',
+                    style: TextStyle(
+                      color: Color(0xFFCBD5E1),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.7,
+                    ),
                   ),
-                  icon: const Icon(Icons.chat_rounded, size: 16),
-                  label: const Text('WhatsApp', style: TextStyle(fontSize: 12)),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF16A34A),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                ),
+                ],
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: () => QuoteExportService.exportPdf(
-                    context,
-                    _buildExportData(calc),
-                  ),
-                  icon: const Icon(Icons.picture_as_pdf_rounded, size: 16),
-                  label: const Text('.PDF', style: TextStyle(fontSize: 12)),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFDC2626),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0B1120),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFF1E293B)),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: () => QuoteExportService.shareViaLink(
-                    context,
-                    _buildExportData(calc),
-                  ),
-                  icon: const Icon(Icons.link_rounded, size: 16),
-                  label: const Text('Link', style: TextStyle(fontSize: 12)),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF0284C7),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'ANUNCIE POR',
+                      style: TextStyle(
+                        color: Color(0xFF64748B),
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.8,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _currencyFormat.format(precoCanalExibido),
+                      style: const TextStyle(
+                        fontSize: 26,
+                        fontWeight: FontWeight.w900,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Você recebe líquido',
+                          style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                        ),
+                        Text(
+                          _currencyFormat.format(precoBaseExibido),
+                          style: const TextStyle(
+                            color: Color(0xFF34D399),
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 12),
+        ),
+        const SizedBox(height: 14),
 
-          ElevatedButton.icon(
-            onPressed: () => _salvarComoOrcamento(calc),
-            icon: const Icon(Icons.request_quote_rounded),
-            label: const Text('Salvar como Orçamento'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF4F46E5),
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            ),
-          ),
-          const SizedBox(height: 10),
-          OutlinedButton.icon(
-            onPressed: () => _salvarNoCatalogoProdutos(calc),
-            icon: const Icon(Icons.inventory_rounded),
-            label: const Text('Salvar no Catálogo de Produtos'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: const Color(0xFF4F46E5),
-              side: const BorderSide(color: Color(0xFF4F46E5)),
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            ),
-          ),
-        ],
-      ),
+        // DETALHAMENTO VISUAL (BARRAS COLORIDAS POR PERCENTUAL)
+        _DetalhamentoVisualCard(
+          total: precoBaseExibido,
+          material: calc.custoTotalFilamentos + calc.custoInsumos,
+          energia: calc.custoEnergia,
+          desgaste: custoDesgaste,
+          manutencao: custoManutencao,
+          lucro: lucroExibido,
+          currencyFormat: _currencyFormat,
+        ),
+      ],
     );
 
     return Scaffold(
@@ -1980,110 +2358,219 @@ class _ResponsivePair extends StatelessWidget {
   }
 }
 
-class _CostBreakdownBar extends StatelessWidget {
-  final PricingCalculationResult calc;
-
-  const _CostBreakdownBar({required this.calc});
-
-  @override
-  Widget build(BuildContext context) {
-    final total = calc.custoBaseTotal;
-    if (total <= 0) return const SizedBox.shrink();
-
-    final segments = [
-      (calc.custoFilamentosImpressos + calc.custoPurgaSuporte, const Color(0xFF4F46E5), 'Filamento'),
-      (calc.custoEnergia, const Color(0xFFF59E0B), 'Energia'),
-      (calc.custoDepreciacaoManutencao, const Color(0xFF10B981), 'Máquina'),
-      (calc.custoMaoDeObra, const Color(0xFF06B6D4), 'Mão de Obra'),
-      (calc.custoInsumos, const Color(0xFFEC4899), 'Insumos'),
-    ].where((s) => s.$1 > 0).toList();
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(6),
-          child: SizedBox(
-            height: 8,
-            child: Row(
-              children: segments.map((seg) {
-                final flex = ((seg.$1 / total) * 1000).round().clamp(1, 1000);
-                return Expanded(
-                  flex: flex,
-                  child: Container(color: seg.$2),
-                );
-              }).toList(),
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 10,
-          runSpacing: 4,
-          children: segments.map((seg) {
-            final pct = ((seg.$1 / total) * 100).toStringAsFixed(0);
-            return Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(color: seg.$2, shape: BoxShape.circle),
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  '${seg.$3} ($pct%)',
-                  style: const TextStyle(fontSize: 11, color: Color(0xFF475569)),
-                ),
-              ],
-            );
-          }).toList(),
-        ),
-      ],
-    );
-  }
-}
-
-class _ResumoRow extends StatelessWidget {
+class _ZoomCompRow extends StatelessWidget {
+  final Color dotColor;
   final String label;
-  final String valor;
-  final bool isBold;
-  final bool isAlert;
+  final String value;
 
-  const _ResumoRow({
+  const _ZoomCompRow({
+    required this.dotColor,
     required this.label,
-    required this.valor,
-    this.isBold = false,
-    this.isAlert = false,
+    required this.value,
   });
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.symmetric(vertical: 5),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Expanded(
-            child: Text(
-              label,
-              style: TextStyle(
-                fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
-                color: isAlert ? const Color(0xFFD97706) : const Color(0xFF4B5563),
-                fontSize: 13,
-              ),
+            child: Row(
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: const TextStyle(
+                      color: Color(0xFFE2E8F0),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
             ),
           ),
           Text(
-            valor,
-            style: TextStyle(
-              fontWeight: isBold ? FontWeight.bold : FontWeight.w600,
-              color: isAlert ? const Color(0xFFD97706) : const Color(0xFF111827),
-              fontSize: 13,
+            value,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w700,
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+class _DetalhamentoVisualCard extends StatelessWidget {
+  final double total;
+  final double material;
+  final double energia;
+  final double desgaste;
+  final double manutencao;
+  final double lucro;
+  final NumberFormat currencyFormat;
+
+  const _DetalhamentoVisualCard({
+    required this.total,
+    required this.material,
+    required this.energia,
+    required this.desgaste,
+    required this.manutencao,
+    required this.lucro,
+    required this.currencyFormat,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final safeTotal = total > 0 ? total : 1.0;
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0F172A),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFF1E293B)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.bar_chart_rounded, color: Color(0xFFA855F7), size: 17),
+              SizedBox(width: 6),
+              Text(
+                'DETALHAMENTO VISUAL',
+                style: TextStyle(
+                  color: Color(0xFFCBD5E1),
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.8,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          _VisualBarItem(
+            label: 'MATERIAL',
+            amount: material,
+            pct: (material / safeTotal).clamp(0.0, 1.0),
+            color: const Color(0xFF3B82F6),
+            currencyFormat: currencyFormat,
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _VisualBarItem(
+                  label: 'ENERGIA',
+                  amount: energia,
+                  pct: (energia / safeTotal).clamp(0.0, 1.0),
+                  color: const Color(0xFFF59E0B),
+                  currencyFormat: currencyFormat,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _VisualBarItem(
+                  label: 'DESGASTE',
+                  amount: desgaste,
+                  pct: (desgaste / safeTotal).clamp(0.0, 1.0),
+                  color: const Color(0xFFD946EF),
+                  currencyFormat: currencyFormat,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          _VisualBarItem(
+            label: 'MANUTENÇÃO',
+            amount: manutencao,
+            pct: (manutencao / safeTotal).clamp(0.0, 1.0),
+            color: const Color(0xFFEAB308),
+            currencyFormat: currencyFormat,
+          ),
+          const SizedBox(height: 10),
+          _VisualBarItem(
+            label: 'LUCRO LÍQUIDO',
+            amount: lucro,
+            pct: (lucro / safeTotal).clamp(0.0, 1.0),
+            color: const Color(0xFF10B981),
+            currencyFormat: currencyFormat,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _VisualBarItem extends StatelessWidget {
+  final String label;
+  final double amount;
+  final double pct;
+  final Color color;
+  final NumberFormat currencyFormat;
+
+  const _VisualBarItem({
+    required this.label,
+    required this.amount,
+    required this.pct,
+    required this.color,
+    required this.currencyFormat,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              label,
+              style: const TextStyle(
+                color: Color(0xFF94A3B8),
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.5,
+              ),
+            ),
+            Flexible(
+              child: Text(
+                '${currencyFormat.format(amount)} (${(pct * 100).toStringAsFixed(1)}%)',
+                style: TextStyle(
+                  color: color,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 5),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: LinearProgressIndicator(
+            value: pct,
+            minHeight: 5,
+            backgroundColor: const Color(0xFF1E293B),
+            color: color,
+          ),
+        ),
+      ],
     );
   }
 }

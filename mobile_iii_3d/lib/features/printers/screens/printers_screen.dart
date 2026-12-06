@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
+import '../../../utils/number_parser.dart';
 
 class PrintersScreen extends StatefulWidget {
   const PrintersScreen({super.key});
@@ -168,10 +169,10 @@ class _PrintersScreenState extends State<PrintersScreen> {
           ),
           ElevatedButton.icon(
             onPressed: () async {
-              final potencia = int.tryParse(potenciaCtrl.text) ?? 150;
-              final valorAq = double.tryParse(valorAquisicaoCtrl.text) ?? 2500.0;
-              final vidaUtil = int.tryParse(vidaUtilCtrl.text) ?? 3000;
-              final manutencao = double.tryParse(manutencaoCtrl.text) ?? 0.80;
+              final potencia = NumberParser.parseInt(potenciaCtrl.text, 150);
+              final valorAq = NumberParser.parseDouble(valorAquisicaoCtrl.text, 2500.0);
+              final vidaUtil = NumberParser.parseInt(vidaUtilCtrl.text, 3000);
+              final manutencao = NumberParser.parseDouble(manutencaoCtrl.text, 0.80);
 
               final data = {
                 'nome': nomeCtrl.text.trim().isEmpty ? 'Impressora 3D' : nomeCtrl.text.trim(),
@@ -179,9 +180,9 @@ class _PrintersScreenState extends State<PrintersScreen> {
                 'valorAquisicao': valorAq,
                 'vidaUtilHoras': vidaUtil,
                 'custoManutencaoHora': manutencao,
-                'fornecedorOndeComprou': fornecedorCtrl.text,
-                'linkCompra': linkCtrl.text,
-                'observacoes': obsCtrl.text,
+                'fornecedorOndeComprou': fornecedorCtrl.text.trim(),
+                'linkCompra': linkCtrl.text.trim(),
+                'observacoes': obsCtrl.text.trim(),
               };
 
               if (isEdicao) {

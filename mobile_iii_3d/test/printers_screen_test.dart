@@ -10,9 +10,17 @@ void main() {
     databaseFactory = databaseFactoryFfi;
   });
 
-  testWidgets('PrintersScreen renders seeded printers and opens registration modal', (tester) async {
+  testWidgets('PrintersScreen renders printers and opens registration modal', (tester) async {
     await tester.runAsync(() async {
       await DbHelper.database;
+      await DbHelper.insert('impressoras', {
+        'id': 'imp_test_1',
+        'nome': 'Bambu Lab A1 Teste',
+        'potenciaWatts': 160,
+        'valorAquisicao': 3570.0,
+        'vidaUtilHoras': 4000,
+        'custoManutencaoHora': 1.70,
+      });
     });
 
     await tester.pumpWidget(const MaterialApp(home: PrintersScreen()));
@@ -30,5 +38,7 @@ void main() {
 
     expect(find.text('Cadastrar Nova Impressora 3D'), findsOneWidget);
     expect(find.text('Cadastrar Impressora'), findsOneWidget);
+
+    await tester.runAsync(() => DbHelper.delete('impressoras', 'imp_test_1'));
   });
 }

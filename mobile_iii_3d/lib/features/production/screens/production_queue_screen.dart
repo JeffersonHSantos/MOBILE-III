@@ -152,6 +152,79 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
     }
   }
 
+  Future<void> _cancelarProducao(Map<String, dynamic> item) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Cancelar Produção?'),
+        content: const Text(
+          'Caso o cliente tenha desistido, esta ordem será cancelada na fila de produção e no orçamento vinculado.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Voltar'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Confirmar Cancelamento'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    final id = item['id'];
+    final updated = Map<String, dynamic>.from(item);
+    updated['status'] = 'CANCELADO';
+    await DbHelper.update('historico_producao', updated, id);
+
+    // Atualiza o orçamento/venda vinculado também
+    final vendaId = item['vendaId'];
+    if (vendaId != null) {
+      final v = await DbHelper.getById('vendas', vendaId);
+      if (v != null) {
+        final upV = Map<String, dynamic>.from(v);
+        upV['statusProducao'] = 'CANCELADO';
+        upV['statusOrcamento'] = 'CANCELADO';
+        await DbHelper.update('vendas', upV, vendaId);
+      }
+    }
+
+    await _carregarDados();
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Ordem de produção cancelada.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  String _formatarStatusProducao(String status) {
+    switch (status) {
+      case 'AGUARDANDO_IMPRESSAO':
+        return 'Aguardando';
+      case 'IMPRIMINDO':
+        return 'Imprimindo';
+      case 'SUCESSO':
+        return 'Concluído';
+      case 'FALHA':
+        return 'Falha';
+      case 'CANCELADO':
+        return 'Cancelado';
+      default:
+        return status;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -193,7 +266,9 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
                     Color statusColor = const Color(0xFFD97706);
                     if (status == 'IMPRIMINDO') statusColor = const Color(0xFF2563EB);
                     if (status == 'SUCESSO') statusColor = const Color(0xFF10B981);
-                    if (status == 'FALHA') statusColor = const Color(0xFFEF4444);
+                    if (status == 'FALHA' || status == 'CANCELADO') {
+                      statusColor = const Color(0xFFEF4444);
+                    }
 
                     return Card(
                       margin: const EdgeInsets.only(bottom: 14),
@@ -220,7 +295,7 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
                                     borderRadius: BorderRadius.circular(20),
                                   ),
                                   child: Text(
-                                    status,
+                                    _formatarStatusProducao(status),
                                     style: TextStyle(
                                       color: statusColor,
                                       fontWeight: FontWeight.bold,
@@ -236,49 +311,70 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
                               style: const TextStyle(color: Color(0xFF4B5563), fontSize: 13),
                             ),
                             const SizedBox(height: 12),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Text(
-                                  _currencyFormat.format(valor),
-                                  style: const TextStyle(
-                                    fontSize: 18,
-                                    fontWeight: FontWeight.w800,
-                                    color: Color(0xFF4F46E5),
+                            SizedBox(
+                              width: double.infinity,
+                              child: Wrap(
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 12,
+                                runSpacing: 10,
+                                children: [
+                                  Text(
+                                    _currencyFormat.format(valor),
+                                    style: const TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w800,
+                                      color: Color(0xFF4F46E5),
+                                    ),
                                   ),
-                                ),
-                                Row(
-                                  children: [
-                                    if (status == 'AGUARDANDO_IMPRESSAO')
-                                      ElevatedButton.icon(
-                                        onPressed: () => _iniciarImpressao(item['id']),
-                                        icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                                        label: const Text('Iniciar Impressão'),
-                                        style: ElevatedButton.styleFrom(
-                                          backgroundColor: const Color(0xFF2563EB),
-                                          foregroundColor: Colors.white,
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      if (status == 'AGUARDANDO_IMPRESSAO') ...[
+                                        OutlinedButton.icon(
+                                          onPressed: () => _cancelarProducao(item),
+                                          icon: const Icon(Icons.cancel_outlined, size: 16, color: Colors.red),
+                                          label: const Text('Cancelar', style: TextStyle(color: Colors.red)),
+                                          style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
                                         ),
-                                      ),
-                                    if (status == 'IMPRIMINDO') ...[
-                                      OutlinedButton.icon(
-                                        onPressed: () => _registrarFalha(item),
-                                        icon: const Icon(Icons.close_rounded, size: 16, color: Colors.red),
-                                        label: const Text('Falha', style: TextStyle(color: Colors.red)),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      ElevatedButton.icon(
-                                        onPressed: () => _concluirComSucesso(item),
-                                        icon: const Icon(Icons.check_circle_outline, size: 18),
-                                        label: const Text('Confirmar Sucesso'),
-                                        style: ElevatedButton.styleFrom(
-                                          backgroundColor: const Color(0xFF10B981),
-                                          foregroundColor: Colors.white,
+                                        ElevatedButton.icon(
+                                          onPressed: () => _iniciarImpressao(item['id']),
+                                          icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                                          label: const Text('Iniciar Impressão'),
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor: const Color(0xFF2563EB),
+                                            foregroundColor: Colors.white,
+                                          ),
                                         ),
-                                      ),
+                                      ],
+                                      if (status == 'IMPRIMINDO') ...[
+                                        OutlinedButton.icon(
+                                          onPressed: () => _cancelarProducao(item),
+                                          icon: const Icon(Icons.cancel_outlined, size: 16, color: Colors.red),
+                                          label: const Text('Cancelar', style: TextStyle(color: Colors.red)),
+                                          style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+                                        ),
+                                        OutlinedButton.icon(
+                                          onPressed: () => _registrarFalha(item),
+                                          icon: const Icon(Icons.close_rounded, size: 16, color: Colors.red),
+                                          label: const Text('Falha', style: TextStyle(color: Colors.red)),
+                                        ),
+                                        ElevatedButton.icon(
+                                          onPressed: () => _concluirComSucesso(item),
+                                          icon: const Icon(Icons.check_circle_outline, size: 18),
+                                          label: const Text('Confirmar Sucesso'),
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor: const Color(0xFF10B981),
+                                            foregroundColor: Colors.white,
+                                          ),
+                                        ),
+                                      ],
                                     ],
-                                  ],
-                                ),
-                              ],
+                                  ),
+                                ],
+                              ),
                             ),
                           ],
                         ),

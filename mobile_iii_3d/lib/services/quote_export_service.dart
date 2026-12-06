@@ -103,63 +103,77 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
     if (!context.mounted) return;
     await showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Row(
-          children: [
-            Icon(Icons.link_rounded, color: Color(0xFF0284C7)),
-            SizedBox(width: 8),
-            Text('Link do Orçamento'),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Link copiado para a área de transferência. Apenas os dados comerciais finais são incluídos:',
-              style: TextStyle(fontSize: 13, color: Color(0xFF475569)),
-            ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF1F5F9),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: const Color(0xFFCBD5E1)),
-              ),
-              child: SelectableText(
-                link,
-                style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              'Resumo: ${data.projeto} • ${_currency.format(data.valorFinal)}',
-              style: const TextStyle(
-                fontWeight: FontWeight.w700,
-                color: Color(0xFF1E1B4B),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: link));
-              if (ctx.mounted) {
-                Navigator.pop(ctx);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Link copiado novamente!'),
-                    backgroundColor: Color(0xFF0284C7),
-                  ),
-                );
-              }
-            },
-            child: const Text('Copiar & Fechar'),
+      builder: (ctx) {
+        final isDark = Theme.of(ctx).brightness == Brightness.dark;
+        final subtitleColor = isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569);
+        final boxBg = isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9);
+        final boxBorder = isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1);
+        final linkTextColor = isDark ? const Color(0xFF38BDF8) : const Color(0xFF0F172A);
+        final summaryColor = isDark ? Colors.white : const Color(0xFF1E1B4B);
+
+        return AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.link_rounded, color: Color(0xFF22D3EE)),
+              SizedBox(width: 8),
+              Expanded(child: Text('Link do Orçamento')),
+            ],
           ),
-        ],
-      ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Link copiado para a área de transferência. Apenas os dados comerciais finais são incluídos:',
+                style: TextStyle(fontSize: 13, color: subtitleColor),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: boxBg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: boxBorder),
+                ),
+                child: SelectableText(
+                  link,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontFamily: 'monospace',
+                    color: linkTextColor,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Resumo: ${data.projeto} • ${_currency.format(data.valorFinal)}',
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  color: summaryColor,
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: link));
+                if (ctx.mounted) {
+                  Navigator.pop(ctx);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Link copiado novamente!'),
+                      backgroundColor: Color(0xFF0284C7),
+                    ),
+                  );
+                }
+              },
+              child: const Text('Copiar & Fechar'),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -187,11 +201,11 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
                 pw.Positioned.fill(
                   child: pw.Center(
                     child: pw.Opacity(
-                      opacity: 0.08,
+                      opacity: 0.06,
                       child: pw.Image(
                         logoImage,
-                        width: 340,
-                        height: 340,
+                        width: 280,
+                        height: 280,
                         fit: pw.BoxFit.contain,
                       ),
                     ),
@@ -213,14 +227,21 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
                           children: [
                             if (logoImage != null) ...[
                               pw.Container(
-                                width: 40,
-                                height: 40,
+                                width: 44,
+                                height: 44,
+                                alignment: pw.Alignment.center,
                                 decoration: pw.BoxDecoration(
                                   color: PdfColors.white,
                                   borderRadius: pw.BorderRadius.circular(8),
                                 ),
                                 padding: const pw.EdgeInsets.all(3),
-                                child: pw.Image(logoImage, fit: pw.BoxFit.contain),
+                                child: pw.Center(
+                                  child: pw.Image(
+                                    logoImage,
+                                    fit: pw.BoxFit.contain,
+                                    alignment: pw.Alignment.center,
+                                  ),
+                                ),
                               ),
                               pw.SizedBox(width: 12),
                             ],
@@ -328,10 +349,39 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
                   ),
                   pw.Spacer(),
                   pw.Divider(color: PdfColor.fromHex('#E2E8F0')),
-                  pw.SizedBox(height: 6),
+                  pw.SizedBox(height: 8),
+                  if (company.activeSocials.isNotEmpty) ...[
+                    pw.Wrap(
+                      spacing: 14,
+                      runSpacing: 6,
+                      children: company.activeSocials.map((s) {
+                        return pw.Row(
+                          mainAxisSize: pw.MainAxisSize.min,
+                          crossAxisAlignment: pw.CrossAxisAlignment.center,
+                          children: [
+                            pw.SvgImage(
+                              svg: _socialSvgIcon(s.key),
+                              width: 12,
+                              height: 12,
+                            ),
+                            pw.SizedBox(width: 4),
+                            pw.Text(
+                              s.handle.trim(),
+                              style: pw.TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: pw.FontWeight.bold,
+                                color: PdfColor.fromHex('#334155'),
+                              ),
+                            ),
+                          ],
+                        );
+                      }).toList(),
+                    ),
+                    pw.SizedBox(height: 6),
+                  ],
                   pw.Text(
                     '${company.empresaNome} • Orçamento válido por ${data.validadeDias} dias.',
-                    style: pw.TextStyle(fontSize: 10, color: PdfColor.fromHex('#64748B')),
+                    style: pw.TextStyle(fontSize: 9.5, color: PdfColor.fromHex('#64748B')),
                   ),
                 ],
               ),
@@ -345,9 +395,134 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
         .toLowerCase()
         .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
         .replaceAll(RegExp(r'^_+|_+$'), '');
-    await Printing.layoutPdf(
-      onLayout: (_) async => doc.save(),
-      name: 'orcamento_${safeName.isEmpty ? "projeto_3d" : safeName}.pdf',
+    final fileName = 'orcamento_${safeName.isEmpty ? "projeto_3d" : safeName}.pdf';
+    final pdfBytes = await doc.save();
+
+    await Printing.sharePdf(
+      bytes: pdfBytes,
+      filename: fileName,
+    );
+  }
+
+  static String _socialSvgIcon(String key) {
+    switch (key) {
+      case 'instagram':
+        return '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">'
+            '<rect x="2" y="2" width="20" height="20" rx="5" fill="none" stroke="#E1306C" stroke-width="2.2"/>'
+            '<circle cx="12" cy="12" r="4.5" fill="none" stroke="#E1306C" stroke-width="2.2"/>'
+            '<circle cx="17.5" cy="6.5" r="1.4" fill="#E1306C"/>'
+            '</svg>';
+      case 'whatsapp':
+        return '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">'
+            '<path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5.1-1.3A10 10 0 1 0 12 2z" fill="#16A34A"/>'
+            '<path d="M9.2 7.8c-.3-.6-.6-.6-.9-.6h-.7c-.2 0-.6.1-.9.4-.3.3-1.2 1.1-1.2 2.7s1.2 3.1 1.4 3.3c.2.2 2.4 3.8 5.9 5.2 2.9 1.1 3.5.9 4.1.8.6-.1 2-.8 2.3-1.6.3-.8.3-1.5.2-1.6-.1-.1-.3-.2-.7-.4l-2.1-1c-.3-.1-.5-.2-.7.2-.2.3-.9 1-1.1 1.3-.2.2-.4.3-.7.1-.3-.2-1.4-.5-2.6-1.6-1-.9-1.6-1.9-1.8-2.3-.2-.3 0-.5.1-.7.2-.2.3-.4.5-.6.2-.2.2-.3.3-.5.1-.2 0-.4 0-.6l-.8-1.9z" fill="#FFFFFF"/>'
+            '</svg>';
+      case 'facebook':
+        return '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">'
+            '<circle cx="12" cy="12" r="10" fill="#1877F2"/>'
+            '<path d="M13.5 21v-7.5h2.5l.4-3h-2.9V8.6c0-.9.3-1.5 1.5-1.5h1.5V4.4c-.3 0-1.2-.1-2.3-.1-2.2 0-3.7 1.3-3.7 3.8v2.4H8v3h2.5V21h3z" fill="#FFFFFF"/>'
+            '</svg>';
+      case 'discord':
+        return '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">'
+            '<rect x="2" y="4" width="20" height="16" rx="5" fill="#5865F2"/>'
+            '<circle cx="9" cy="12" r="1.8" fill="#FFFFFF"/>'
+            '<circle cx="15" cy="12" r="1.8" fill="#FFFFFF"/>'
+            '</svg>';
+      case 'tiktok':
+        return '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">'
+            '<circle cx="12" cy="12" r="10" fill="#111827"/>'
+            '<path d="M14 6v7.5a2.8 2.8 0 1 1-2-2.7V8.6a5 5 0 1 0 4.2 4.9V9.7a5 5 0 0 0 2.8.9V8.4A3.2 3.2 0 0 1 16 6h-2z" fill="#FFFFFF"/>'
+            '</svg>';
+      default:
+        return '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">'
+            '<circle cx="12" cy="12" r="9.5" fill="none" stroke="#4F46E5" stroke-width="2"/>'
+            '<path d="M2.5 12h19M12 2.5c2.8 2.8 2.8 16.2 0 19M12 2.5c-2.8 2.8-2.8 16.2 0 19" fill="none" stroke="#4F46E5" stroke-width="1.6"/>'
+            '</svg>';
+    }
+  }
+
+  /// Exibe o menu inferior de compartilhamento (WhatsApp, .PDF e Link).
+  static Future<void> showExportBottomSheet(
+    BuildContext context,
+    QuoteExportData exportData,
+  ) async {
+    await showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Exportar Orçamento ao Cliente',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Envia apenas o projeto e o valor final (${_currency.format(exportData.valorFinal)}), sem expor seus custos.',
+                style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        shareViaWhatsApp(context, exportData);
+                      },
+                      icon: const Icon(Icons.chat_rounded, size: 18),
+                      label: const Text('WhatsApp'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF16A34A),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        exportPdf(context, exportData);
+                      },
+                      icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
+                      label: const Text('.PDF'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFDC2626),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        shareViaLink(context, exportData);
+                      },
+                      icon: const Icon(Icons.link_rounded, size: 18),
+                      label: const Text('Link'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF0284C7),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 

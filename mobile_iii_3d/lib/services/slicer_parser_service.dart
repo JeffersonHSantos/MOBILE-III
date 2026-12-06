@@ -32,6 +32,7 @@ class SlicerParseResult {
   final double totalWeightGrams;
   final double purgeWeightGrams;
   final int filamentChanges;
+  final bool timeIncludesChanges;
   final List<ParsedFilamentSlot> filaments;
   final Uint8List? thumbnailBytes;
 
@@ -41,6 +42,7 @@ class SlicerParseResult {
     required this.totalWeightGrams,
     required this.purgeWeightGrams,
     required this.filamentChanges,
+    this.timeIncludesChanges = false,
     required this.filaments,
     this.thumbnailBytes,
   });
@@ -144,34 +146,85 @@ class SlicerParserService {
     }
   }
 
-  /// Faz o parse de arquivo GCODE por Regex
+  /// Faz o parse de arquivo GCODE por Regex (Bambu Studio, OrcaSlicer, PrusaSlicer, Cura)
   static SlicerParseResult parseGcodeString(String content, String fileName) {
     int totalTimeMinutes = 0;
     double totalWeightGrams = 0.0;
     double purgeWeightGrams = 0.0;
     int filamentChanges = 0;
+    bool timeIncludesChanges = false;
     final List<ParsedFilamentSlot> filaments = [];
 
-    // Regex para tempo de impressão
-    // Ex: "; estimated printing time (normal mode) = 1h 45m 12s" ou "; TIME:6312"
-    final timeSecMatch = RegExp(r';\s*TIME:(\d+)').firstMatch(content);
-    if (timeSecMatch != null) {
-      final seconds = int.tryParse(timeSecMatch.group(1) ?? '0') ?? 0;
-      totalTimeMinutes = (seconds / 60).round();
+    // 1. Tempo de impressão
+    // Bambu Studio: "; model printing time: 2h 52m 4s; total estimated time: 2h 58m 26s"
+    final bambuTotalTimeMatch = RegExp(
+      r'total estimated time\s*:\s*([^;\r\n]+)',
+      caseSensitive: false,
+    ).firstMatch(content);
+    if (bambuTotalTimeMatch != null) {
+      totalTimeMinutes = _parseDurationStringToMinutes(bambuTotalTimeMatch.group(1) ?? '');
+      timeIncludesChanges = true;
     } else {
-      final timeTextMatch = RegExp(r';\s*estimated printing time.*?=\s*(.*)', caseSensitive: false).firstMatch(content);
-      if (timeTextMatch != null) {
-        final timeStr = timeTextMatch.group(1) ?? '';
-        totalTimeMinutes = _parseDurationStringToMinutes(timeStr);
+      // Cura / OrcaSlicer: "; TIME:6312"
+      final timeSecMatch = RegExp(r';\s*TIME\s*:\s*(\d+)').firstMatch(content);
+      if (timeSecMatch != null) {
+        final seconds = int.tryParse(timeSecMatch.group(1) ?? '0') ?? 0;
+        totalTimeMinutes = (seconds / 60.0).round();
+      } else {
+        // PrusaSlicer / OrcaSlicer: "; estimated printing time (normal mode) = 1h 45m 12s"
+        final timeTextMatch = RegExp(
+          r';\s*estimated printing time.*?[:=]\s*([^\r\n]+)',
+          caseSensitive: false,
+        ).firstMatch(content);
+        if (timeTextMatch != null) {
+          totalTimeMinutes = _parseDurationStringToMinutes(timeTextMatch.group(1) ?? '');
+        } else {
+          // Fallback: "; model printing time: 2h 52m 4s"
+          final modelTimeMatch = RegExp(
+            r'model printing time\s*:\s*([^;\r\n]+)',
+            caseSensitive: false,
+          ).firstMatch(content);
+          if (modelTimeMatch != null) {
+            totalTimeMinutes = _parseDurationStringToMinutes(modelTimeMatch.group(1) ?? '');
+          }
+        }
       }
     }
 
-    // Regex para peso do filamento
-    // Ex: "; total filament used [g] = 48.5" ou "; filament used [g] = 48.5"
-    final weightMatches = RegExp(r';\s*filament used\s*\[g\]\s*=\s*([\d\.,\s]+)', caseSensitive: false).allMatches(content);
+    // 2. Tipos e cores de filamento (ex: "; filament_type = PETG;PETG", "; filament_colour = #FFFFFF;#FF0000")
+    final List<String> filamentTypes = [];
+    final typeMatch = RegExp(r';\s*filament_type\s*[:=]\s*([^\r\n]+)', caseSensitive: false).firstMatch(content);
+    if (typeMatch != null) {
+      for (final part in (typeMatch.group(1) ?? '').split(RegExp(r'[;,]'))) {
+        final cleaned = part.trim().replaceAll('"', '');
+        if (cleaned.isNotEmpty) filamentTypes.add(cleaned);
+      }
+    }
+
+    final List<String> filamentColors = [];
+    final colorMatch = RegExp(r';\s*filament_colour\s*[:=]\s*([^\r\n]+)', caseSensitive: false).firstMatch(content);
+    if (colorMatch != null) {
+      for (final part in (colorMatch.group(1) ?? '').split(RegExp(r'[;,]'))) {
+        final cleaned = part.trim().replaceAll('"', '');
+        if (cleaned.isNotEmpty) filamentColors.add(cleaned);
+      }
+    }
+
+    // 3. Peso do filamento em gramas
+    // Bambu Studio: "; total filament weight [g] : 6.52,13.20"
+    // OrcaSlicer / PrusaSlicer: "; filament used [g] = 45.5, 12.0"
+    final weightMatch = RegExp(
+          r';\s*total filament weight\s*\[g\]\s*[:=]\s*([\d\.,\s]+)',
+          caseSensitive: false,
+        ).firstMatch(content) ??
+        RegExp(
+          r';\s*(?:total\s+)?filament used\s*\[g\]\s*[:=]\s*([\d\.,\s]+)',
+          caseSensitive: false,
+        ).firstMatch(content);
+
     final List<double> weightsFound = [];
-    for (final match in weightMatches) {
-      final parts = match.group(1)?.split(',') ?? [];
+    if (weightMatch != null) {
+      final parts = weightMatch.group(1)?.split(',') ?? [];
       for (final p in parts) {
         final val = double.tryParse(p.trim());
         if (val != null && val > 0) weightsFound.add(val);
@@ -180,22 +233,34 @@ class SlicerParserService {
 
     if (weightsFound.isNotEmpty) {
       totalWeightGrams = weightsFound.reduce((a, b) => a + b);
-      int slot = 1;
-      for (final w in weightsFound) {
+      for (int i = 0; i < weightsFound.length; i++) {
+        final slot = i + 1;
+        final mat = i < filamentTypes.length ? filamentTypes[i] : 'PLA';
+        final col = i < filamentColors.length
+            ? filamentColors[i]
+            : (slot == 1 ? '#111827' : '#EF4444');
         filaments.add(ParsedFilamentSlot(
           slotIndex: slot,
-          material: 'PLA',
-          colorHex: slot == 1 ? '#111827' : '#EF4444',
-          weightGrams: w,
+          material: mat,
+          colorHex: col.startsWith('#') ? col : '#$col',
+          weightGrams: weightsFound[i],
         ));
-        slot++;
       }
     }
 
-    // Contagem de trocas de filamento (M600 ou T0, T1...)
-    final toolChangeMatches = RegExp(r'^\s*T[0-9]+\b', multiLine: true).allMatches(content);
-    if (toolChangeMatches.length > 1) {
-      filamentChanges = toolChangeMatches.length - 1;
+    // 4. Contagem real de trocas de filamento (T0..T15, ignorando macros como T1000/T255)
+    if (filaments.length > 1) {
+      final toolChangeMatches = RegExp(r'^\s*T([0-9]|1[0-5])\b', multiLine: true).allMatches(content);
+      String? lastTool;
+      int changes = 0;
+      for (final m in toolChangeMatches) {
+        final tool = m.group(1);
+        if (lastTool != null && tool != lastTool) {
+          changes++;
+        }
+        lastTool = tool;
+      }
+      filamentChanges = changes;
     }
 
     return SlicerParseResult(
@@ -204,6 +269,7 @@ class SlicerParserService {
       totalWeightGrams: totalWeightGrams,
       purgeWeightGrams: purgeWeightGrams,
       filamentChanges: filamentChanges,
+      timeIncludesChanges: timeIncludesChanges,
       filaments: filaments,
     );
   }
@@ -292,15 +358,23 @@ class SlicerParserService {
   }
 
   static int _parseDurationStringToMinutes(String timeStr) {
-    int total = 0;
-    final hoursMatch = RegExp(r'(\d+)\s*h').firstMatch(timeStr);
-    final minsMatch = RegExp(r'(\d+)\s*m').firstMatch(timeStr);
+    int totalSeconds = 0;
+    final daysMatch = RegExp(r'(\d+)\s*d', caseSensitive: false).firstMatch(timeStr);
+    final hoursMatch = RegExp(r'(\d+)\s*h', caseSensitive: false).firstMatch(timeStr);
+    final minsMatch = RegExp(r'(\d+)\s*m', caseSensitive: false).firstMatch(timeStr);
+    final secsMatch = RegExp(r'(\d+)\s*s', caseSensitive: false).firstMatch(timeStr);
+    if (daysMatch != null) {
+      totalSeconds += (int.tryParse(daysMatch.group(1) ?? '0') ?? 0) * 86400;
+    }
     if (hoursMatch != null) {
-      total += (int.tryParse(hoursMatch.group(1) ?? '0') ?? 0) * 60;
+      totalSeconds += (int.tryParse(hoursMatch.group(1) ?? '0') ?? 0) * 3600;
     }
     if (minsMatch != null) {
-      total += int.tryParse(minsMatch.group(1) ?? '0') ?? 0;
+      totalSeconds += (int.tryParse(minsMatch.group(1) ?? '0') ?? 0) * 60;
     }
-    return total;
+    if (secsMatch != null) {
+      totalSeconds += int.tryParse(secsMatch.group(1) ?? '0') ?? 0;
+    }
+    return (totalSeconds / 60.0).round();
   }
 }

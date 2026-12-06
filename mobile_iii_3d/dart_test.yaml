@@ -1,0 +1,2 @@
+# Evita lock simultâneo no SQLite (sqflite_common_ffi) ao rodar múltiplos arquivos de teste no Windows.
+concurrency: 1

@@ -1,5 +1,8 @@
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
 
 class BackupScreen extends StatefulWidget {
@@ -10,70 +13,84 @@ class BackupScreen extends StatefulWidget {
 }
 
 class _BackupScreenState extends State<BackupScreen> {
-  final _importJsonController = TextEditingController();
   bool _isExporting = false;
   bool _isImporting = false;
-  String? _exportedJsonPreview;
+  String? _ultimoArquivoSalvo;
+  String? _ultimoArquivoImportado;
 
-  Future<void> _exportarDados() async {
+  Future<void> _exportarArquivoJson() async {
     setState(() => _isExporting = true);
     try {
       final jsonStr = await DbHelper.exportarBancoJson();
-      setState(() {
-        _exportedJsonPreview = jsonStr;
-        _isExporting = false;
-      });
+      final bytes = Uint8List.fromList(utf8.encode(jsonStr));
+      final stamp = DateFormat('yyyy-MM-dd_HHmm').format(DateTime.now());
+      final fileName = 'backup_3d_erp_$stamp.json';
 
-      await Clipboard.setData(ClipboardData(text: jsonStr));
+      await FilePicker.saveFile(
+        dialogTitle: 'Salvar Backup JSON',
+        fileName: fileName,
+        type: FileType.custom,
+        allowedExtensions: const ['json'],
+        bytes: bytes,
+      );
 
       if (mounted) {
+        setState(() {
+          _isExporting = false;
+          _ultimoArquivoSalvo = fileName;
+        });
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Backup JSON gerado e copiado para a Área de Transferência!'),
-            backgroundColor: Color(0xFF10B981),
+          SnackBar(
+            content: Text('Backup "$fileName" exportado com sucesso!'),
+            backgroundColor: const Color(0xFF10B981),
           ),
         );
       }
     } catch (e) {
-      setState(() => _isExporting = false);
       if (mounted) {
+        setState(() => _isExporting = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Erro ao exportar: $e'), backgroundColor: Colors.red),
+          SnackBar(content: Text('Erro ao exportar backup: $e'), backgroundColor: Colors.red),
         );
       }
     }
   }
 
-  Future<void> _importarDados() async {
-    final text = _importJsonController.text.trim();
-    if (text.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Cole o JSON de backup para importar.')),
-      );
-      return;
-    }
-
+  Future<void> _importarArquivoJson() async {
     setState(() => _isImporting = true);
     try {
-      await DbHelper.importarBancoJson(text);
-      setState(() {
-        _isImporting = false;
-        _importJsonController.clear();
-      });
+      final files = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['json'],
+      );
+
+      if (files.isEmpty) {
+        if (mounted) setState(() => _isImporting = false);
+        return;
+      }
+
+      final file = files.first;
+      final bytes = await file.xFile.readAsBytes();
+      final content = utf8.decode(bytes);
+      await DbHelper.importarBancoJson(content);
 
       if (mounted) {
+        setState(() {
+          _isImporting = false;
+          _ultimoArquivoImportado = file.name;
+        });
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Banco de dados e estoque sincronizados com sucesso!'),
-            backgroundColor: Color(0xFF10B981),
+          SnackBar(
+            content: Text('Arquivo "${file.name}" importado e restaurado com sucesso!'),
+            backgroundColor: const Color(0xFF10B981),
           ),
         );
       }
     } catch (e) {
-      setState(() => _isImporting = false);
       if (mounted) {
+        setState(() => _isImporting = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Erro ao importar JSON: $e'), backgroundColor: Colors.red),
+          SnackBar(content: Text('Erro ao importar arquivo JSON: $e'), backgroundColor: Colors.red),
         );
       }
     }
@@ -81,122 +98,151 @@ class _BackupScreenState extends State<BackupScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final infoBg = isDark ? const Color(0xFF131C31) : const Color(0xFFEEF2FF);
+    final infoBorder = isDark ? const Color(0xFF334155) : const Color(0xFFC7D2FE);
+    final infoTitle = isDark ? Colors.white : const Color(0xFF1E1B4B);
+    final infoSub = isDark ? const Color(0xFF94A3B8) : const Color(0xFF4B5563);
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Backup & Sincronização'),
+        title: const Text('Backup & Restauração (.JSON)'),
         backgroundColor: const Color(0xFF4F46E5),
         foregroundColor: Colors.white,
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // Card Firebase Free Cloud
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: const Color(0xFFEEF2FF),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: const Color(0xFFC7D2FE)),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.cloud_done_rounded, color: Color(0xFF4F46E5), size: 36),
-                  const SizedBox(width: 14),
-                  Expanded(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    color: infoBg,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: infoBorder),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.cloud_done_rounded, color: Color(0xFF22D3EE), size: 34),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Backup Completo em Arquivo .JSON',
+                              style: TextStyle(fontWeight: FontWeight.bold, color: infoTitle),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Salve um arquivo .json com todo seu estoque, impressoras, clientes, orçamentos e financeiro, ou importe um arquivo para restaurar.',
+                              style: TextStyle(color: infoSub, fontSize: 13),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 22),
+
+                // Card Exportar
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(18),
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: const [
-                        Text(
-                          'Sincronização em Nuvem Firebase (Plano Free)',
-                          style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF1E1B4B)),
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(Icons.download_rounded, color: Color(0xFF22D3EE)),
+                            SizedBox(width: 8),
+                            Text(
+                              '1. Exportar Backup (.JSON)',
+                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                            ),
+                          ],
                         ),
-                        SizedBox(height: 4),
+                        const SizedBox(height: 8),
                         Text(
-                          'Seu projeto está conectado ao Firebase Auth e pronto para persistência no Cloud Firestore.',
-                          style: TextStyle(color: Color(0xFF4B5563), fontSize: 13),
+                          'Gera e baixa um arquivo .json contendo todos os dados do aplicativo para guardar em segurança.',
+                          style: TextStyle(color: infoSub, fontSize: 13),
                         ),
+                        const SizedBox(height: 14),
+                        ElevatedButton.icon(
+                          onPressed: _isExporting ? null : _exportarArquivoJson,
+                          icon: const Icon(Icons.save_alt_rounded),
+                          label: Text(_isExporting ? 'Salvando arquivo...' : 'Salvar Arquivo de Backup (.JSON)'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF4F46E5),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                        ),
+                        if (_ultimoArquivoSalvo != null) ...[
+                          const SizedBox(height: 10),
+                          Text(
+                            'Último backup exportado: $_ultimoArquivoSalvo',
+                            style: const TextStyle(color: Color(0xFF10B981), fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                        ],
                       ],
                     ),
                   ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 24),
-
-            // Seção Exportar
-            const Text(
-              '1. Exportar Estoque e Banco Local (JSON)',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Exporte todo o estoque de filamentos, insumos, orçamentos e histórico para compartilhar com outras pessoas ou fazer backup preventivo.',
-              style: TextStyle(color: Colors.grey, fontSize: 13),
-            ),
-            const SizedBox(height: 12),
-            ElevatedButton.icon(
-              onPressed: _isExporting ? null : _exportarDados,
-              icon: const Icon(Icons.file_download_outlined),
-              label: Text(_isExporting ? 'Exportando...' : 'Exportar & Copiar Backup JSON'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF4F46E5),
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-            ),
-            if (_exportedJsonPreview != null) ...[
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(12),
-                height: 120,
-                decoration: BoxDecoration(
-                  color: Colors.black87,
-                  borderRadius: BorderRadius.circular(8),
                 ),
-                child: SingleChildScrollView(
-                  child: Text(
-                    _exportedJsonPreview!,
-                    style: const TextStyle(color: Colors.greenAccent, fontSize: 11, fontFamily: 'monospace'),
+                const SizedBox(height: 16),
+
+                // Card Importar
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(18),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(Icons.upload_file_rounded, color: Color(0xFFA855F7)),
+                            SizedBox(width: 8),
+                            Text(
+                              '2. Importar / Restaurar Backup (.JSON)',
+                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Selecione um arquivo .json de backup salvo anteriormente para restaurar seus dados e estoque.',
+                          style: TextStyle(color: infoSub, fontSize: 13),
+                        ),
+                        const SizedBox(height: 14),
+                        OutlinedButton.icon(
+                          onPressed: _isImporting ? null : _importarArquivoJson,
+                          icon: const Icon(Icons.folder_open_rounded),
+                          label: Text(_isImporting ? 'Importando arquivo...' : 'Selecionar Arquivo .JSON para Importar'),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                        ),
+                        if (_ultimoArquivoImportado != null) ...[
+                          const SizedBox(height: 10),
+                          Text(
+                            'Último arquivo importado: $_ultimoArquivoImportado',
+                            style: const TextStyle(color: Color(0xFF10B981), fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
                 ),
-              ),
-            ],
-
-            const Divider(height: 40),
-
-            // Seção Importar
-            const Text(
-              '2. Importar / Restaurar Estoque de Outro Usuário',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ],
             ),
-            const SizedBox(height: 8),
-            const Text(
-              'Cole o JSON de estoque ou backup recebido para atualizar as quantidades e dados em tempo real no seu dispositivo.',
-              style: TextStyle(color: Colors.grey, fontSize: 13),
-            ),
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: _importJsonController,
-              maxLines: 4,
-              decoration: const InputDecoration(
-                hintText: 'Cole o código JSON aqui...',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-              onPressed: _isImporting ? null : _importarDados,
-              icon: const Icon(Icons.upload_file_rounded),
-              label: Text(_isImporting ? 'Importando...' : 'Importar e Mesclar Dados'),
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );

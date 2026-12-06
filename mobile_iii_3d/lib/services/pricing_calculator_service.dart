@@ -100,6 +100,7 @@ class PricingCalculatorService {
     // Margens e Taxas
     required double taxaFalhaPercentual,
     required double margemLucroPercentual,
+    double lucroMinimoProjeto = 0.0,
     double margemLucroInsumosPercentual = 0.0,
     double comissaoMarketplacePercentual = 0.0,
     double taxaFixaMarketplace = 0.0,
@@ -156,10 +157,12 @@ class PricingCalculatorService {
     // 8. Custo com Margem de Segurança / Falha
     final custoComMargemFalha = custoBaseTotal * (1.0 + (taxaFalhaPercentual / 100.0));
 
-    // 9. Preço de Venda Direta (Pix / Balcão)
+    // 9. Preço de Venda Direta (Pix / Balcão) com suporte a lucro mínimo por projeto
+    final lucroPercentual = custoComMargemFalha * (margemLucroPercentual / 100.0);
+    final lucroAplicado =
+        lucroMinimoProjeto > lucroPercentual ? lucroMinimoProjeto : lucroPercentual;
     final precoVendaDiretaSugerido =
-        (custoComMargemFalha * (1.0 + (margemLucroPercentual / 100.0))) +
-            lucroInsumosExtra;
+        custoComMargemFalha + lucroAplicado + lucroInsumosExtra;
 
     // 10. Preço com Margem de Marketplace
     final totalDeducoesTaxas = (comissaoMarketplacePercentual + taxaPagamentoPercentual + taxaImpostoPercentual) / 100.0;
