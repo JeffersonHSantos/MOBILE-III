@@ -93,7 +93,7 @@ class DbHelper {
 
     _db = await openDatabase(
       path,
-      version: 4,
+      version: 5,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -277,7 +277,9 @@ class DbHelper {
         statusOrcamento TEXT DEFAULT 'PENDENTE',
         statusPagamento TEXT DEFAULT 'PENDENTE',
         statusProducao TEXT DEFAULT 'ORCAMENTO',
-        observacoes TEXT
+        observacoes TEXT,
+        filamentosJson TEXT,
+        insumosJson TEXT
       )
     ''');
 
@@ -351,6 +353,14 @@ class DbHelper {
         await db.execute(
           'ALTER TABLE configuracoes_gerais ADD COLUMN lucroMinimoProjeto REAL DEFAULT 0.0',
         );
+      } catch (_) {}
+    }
+    if (oldVersion < 5) {
+      try {
+        await db.execute('ALTER TABLE vendas ADD COLUMN filamentosJson TEXT');
+      } catch (_) {}
+      try {
+        await db.execute('ALTER TABLE vendas ADD COLUMN insumosJson TEXT');
       } catch (_) {}
     }
   }
@@ -668,12 +678,41 @@ class DbHelper {
     final ins = await getById('insumos', insumoId);
     if (ins == null) return;
 
-    final atual = (ins['quantidadeAtual'] as num).toInt();
+    final atual = (ins['quantidadeAtual'] as num?)?.toInt() ?? 0;
     final novaQtd = (atual - quantidade).clamp(0, 999999);
 
     final updated = Map<String, dynamic>.from(ins);
     updated['quantidadeAtual'] = novaQtd;
     await update('insumos', updated, insumoId);
+  }
+
+  static Future<void> darBaixaManualInsumo({
+    required String insumoId,
+    required String insumoNome,
+    required int quantidade,
+    bool registrarVendaNoCaixa = false,
+    double valorVendaTotal = 0.0,
+    String? observacoes,
+  }) async {
+    await darBaixaEstoqueInsumo(
+      insumoId: insumoId,
+      quantidade: quantidade,
+    );
+
+    if (registrarVendaNoCaixa && valorVendaTotal > 0) {
+      final obsExtra =
+          (observacoes != null && observacoes.trim().isNotEmpty) ? ' (${observacoes.trim()})' : '';
+      await insert('movimentacoes_caixa', {
+        'id': _uuid.v4(),
+        'tipo': 'ENTRADA',
+        'categoria': 'VENDA_INSUMO',
+        'referenciaId': insumoId,
+        'descricao': 'Venda avulsa de insumo: ${quantidade}x $insumoNome$obsExtra',
+        'valor': valorVendaTotal,
+        'dataMovimentacao': DateTime.now().toIso8601String(),
+        'status': 'PAGO',
+      });
+    }
   }
 
   // ==========================================

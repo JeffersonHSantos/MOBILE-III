@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
@@ -66,11 +67,14 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
     updated['status'] = 'SUCESSO';
     await DbHelper.update('historico_producao', updated, id);
 
+    Map<String, dynamic>? venda;
+
     // Atualiza na venda
     final vendaId = item['vendaId'];
     if (vendaId != null) {
       final v = await DbHelper.getById('vendas', vendaId);
       if (v != null) {
+        venda = v;
         final upV = Map<String, dynamic>.from(v);
         upV['statusProducao'] = 'CONCLUIDO';
         upV['statusPagamento'] = 'PAGO';
@@ -92,23 +96,108 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
       }
     }
 
-    // Baixa automática de filamento do primeiro carretel se houver
-    final filamentos = await DbHelper.getAll('filamentos');
-    if (filamentos.isNotEmpty) {
-      final primeiroFil = filamentos.first;
-      await DbHelper.darBaixaEstoqueFilamento(
-        filamentoId: primeiroFil['id'],
-        pesoGramas: 60.0, // Baixa proporcional média
-      );
+    // 1. Baixa automática dos filamentos reais usados no orçamento
+    bool baixouFilamentoEstruturado = false;
+    final filJson = venda?['filamentosJson']?.toString();
+    if (filJson != null && filJson.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(filJson);
+        if (decoded is List && decoded.isNotEmpty) {
+          for (final entry in decoded) {
+            if (entry is Map) {
+              final filId = entry['filamentoId']?.toString();
+              final peso = (entry['pesoGramas'] as num?)?.toDouble() ?? 0.0;
+              if (filId != null && filId.isNotEmpty && peso > 0) {
+                await DbHelper.darBaixaEstoqueFilamento(
+                  filamentoId: filId,
+                  pesoGramas: peso,
+                );
+                baixouFilamentoEstruturado = true;
+              }
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('Aviso ao processar filamentosJson na baixa: $e');
+      }
+    }
+
+    // Fallback para orçamentos antigos sem filamentosJson
+    if (!baixouFilamentoEstruturado) {
+      final filamentos = await DbHelper.getAll('filamentos');
+      if (filamentos.isNotEmpty) {
+        final primeiroFil = filamentos.first;
+        await DbHelper.darBaixaEstoqueFilamento(
+          filamentoId: primeiroFil['id'],
+          pesoGramas: 60.0,
+        );
+      }
+    }
+
+    // 2. Baixa automática dos insumos usados no orçamento
+    int qtdInsumosBaixados = 0;
+    final insJson = venda?['insumosJson']?.toString();
+    if (insJson != null && insJson.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(insJson);
+        if (decoded is List && decoded.isNotEmpty) {
+          for (final entry in decoded) {
+            if (entry is Map) {
+              final insId = entry['insumoId']?.toString();
+              final qtd = (entry['quantidade'] as num?)?.toInt() ?? 0;
+              if (insId != null && insId.isNotEmpty && qtd > 0) {
+                await DbHelper.darBaixaEstoqueInsumo(
+                  insumoId: insId,
+                  quantidade: qtd,
+                );
+                qtdInsumosBaixados += qtd;
+              }
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('Aviso ao processar insumosJson na baixa: $e');
+      }
+    }
+
+    // Fallback para orçamentos antigos que só tinham os insumos descritos em observacoes
+    if (qtdInsumosBaixados == 0) {
+      final obs = (venda?['observacoes'] ?? item['observacoes'] ?? '').toString();
+      final insMatch = RegExp(r'Insumos:\s*([^|]+)').firstMatch(obs);
+      if (insMatch != null) {
+        final insumosEstoque = await DbHelper.getAll('insumos');
+        final partes = insMatch.group(1)!.split(',');
+        for (final parte in partes) {
+          final m = RegExp(r'^\s*(\d+)x\s+(.+?)\s*$').firstMatch(parte);
+          if (m == null) continue;
+          final qtd = int.tryParse(m.group(1)!) ?? 0;
+          final nome = m.group(2)!.trim().toLowerCase();
+          if (qtd <= 0 || nome.isEmpty) continue;
+
+          final encontrado = insumosEstoque.where(
+            (i) => (i['nome'] ?? '').toString().trim().toLowerCase() == nome,
+          );
+          if (encontrado.isNotEmpty) {
+            await DbHelper.darBaixaEstoqueInsumo(
+              insumoId: encontrado.first['id'],
+              quantidade: qtd,
+            );
+            qtdInsumosBaixados += qtd;
+          }
+        }
+      }
     }
 
     await _carregarDados();
 
     if (mounted) {
+      final msg = qtdInsumosBaixados > 0
+          ? 'Produção concluída com SUCESSO! Filamentos e $qtdInsumosBaixados insumo(s) baixados do estoque e caixa lançado.'
+          : 'Produção concluída com SUCESSO! Estoque baixado e caixa lançado.';
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Produção concluída com SUCESSO! Estoque baixado e caixa lançado.'),
-          backgroundColor: Color(0xFF10B981),
+        SnackBar(
+          content: Text(msg),
+          backgroundColor: const Color(0xFF10B981),
         ),
       );
     }

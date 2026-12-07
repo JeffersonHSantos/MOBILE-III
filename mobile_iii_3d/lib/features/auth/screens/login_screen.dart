@@ -37,13 +37,25 @@ class _LoginScreenState extends State<LoginScreen> {
     final user = await AuthService.getWebRedirectResult();
     if (!mounted) return;
     if (user == null) {
+      if (AuthService.hasPendingLink && AuthService.pendingLinkEmail != null) {
+        _emailController.text = AuthService.pendingLinkEmail!;
+        setState(() {});
+      }
       if (AuthService.lastError != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
+          final isPendingLink = AuthService.hasPendingLink;
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Erro no login social: ${AuthService.lastError}'),
-              backgroundColor: const Color(0xFFDC2626),
+              content: Text(
+                isPendingLink
+                    ? AuthService.lastError!
+                    : 'Erro no login social: ${AuthService.lastError}',
+              ),
+              backgroundColor: isPendingLink
+                  ? const Color(0xFFD97706)
+                  : const Color(0xFFDC2626),
+              duration: Duration(seconds: isPendingLink ? 7 : 4),
             ),
           );
         });
@@ -90,14 +102,23 @@ class _LoginScreenState extends State<LoginScreen> {
       }
 
       if (user == null) {
+        final isPendingLink = AuthService.hasPendingLink;
+        if (isPendingLink && AuthService.pendingLinkEmail != null) {
+          _emailController.text = AuthService.pendingLinkEmail!;
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               AuthService.lastError == null
                   ? 'Não foi possível entrar com $providerName. Verifique as configurações do provedor.'
-                  : 'Erro $providerName: ${AuthService.lastError}',
+                  : isPendingLink
+                      ? AuthService.lastError!
+                      : 'Erro $providerName: ${AuthService.lastError}',
             ),
-            backgroundColor: const Color(0xFFDC2626),
+            backgroundColor: isPendingLink
+                ? const Color(0xFFD97706)
+                : const Color(0xFFDC2626),
+            duration: Duration(seconds: isPendingLink ? 7 : 4),
           ),
         );
         return;
@@ -259,6 +280,57 @@ class _LoginScreenState extends State<LoginScreen> {
                             ),
                           ),
                           const SizedBox(height: 24),
+                          if (AuthService.hasPendingLink) ...[
+                            Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: const Color(0x1AF59E0B),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: const Color(0x66F59E0B),
+                                ),
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Padding(
+                                    padding: EdgeInsets.only(top: 2),
+                                    child: Icon(
+                                      Icons.link_rounded,
+                                      size: 20,
+                                      color: Color(0xFFF59E0B),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      'Entre com sua conta original (ex: Google ou E-mail/Senha) para vincular o ${AuthService.pendingLinkProviderName ?? 'provedor'} automaticamente.',
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        color: theme.colorScheme.onSurface,
+                                        height: 1.35,
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    onPressed: () {
+                                      setState(() {
+                                        AuthService.clearPendingLink();
+                                      });
+                                    },
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(),
+                                    icon: Icon(
+                                      Icons.close_rounded,
+                                      size: 18,
+                                      color: theme.colorScheme.onSurface
+                                          .withValues(alpha: 0.6),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                          ],
                           TextFormField(
                             controller: _emailController,
                             keyboardType: TextInputType.emailAddress,

@@ -9,6 +9,79 @@ import '../database/db_helper.dart';
 class AuthService {
   static final FirebaseAuth _auth = FirebaseAuth.instance;
   static String? lastError;
+  static AuthCredential? _pendingLinkCredential;
+  static String? _pendingLinkEmail;
+  static String? _pendingLinkProviderName;
+  static bool _isLinkingPendingCredential = false;
+
+  static String? get pendingLinkEmail => _pendingLinkEmail;
+  static String? get pendingLinkProviderName => _pendingLinkProviderName;
+  static bool get hasPendingLink => _pendingLinkCredential != null;
+
+  static void clearPendingLink() {
+    _pendingLinkCredential = null;
+    _pendingLinkEmail = null;
+    _pendingLinkProviderName = null;
+  }
+
+  static void _handleFirebaseAuthException(
+    FirebaseAuthException e,
+    String providerName,
+  ) {
+    if (e.code == 'account-exists-with-different-credential' ||
+        e.code == 'auth/account-exists-with-different-credential') {
+      _pendingLinkCredential = e.credential;
+      _pendingLinkEmail = e.email;
+      _pendingLinkProviderName = providerName;
+
+      final emailText = (e.email != null && e.email!.isNotEmpty)
+          ? ' (${e.email})'
+          : '';
+      lastError =
+          'Já existe uma conta com este e-mail$emailText usando outro método (ex: Google ou E-mail/Senha). Entre com seu método original agora para vincular o $providerName automaticamente.';
+      return;
+    }
+
+    if (e.code == 'popup-closed-by-user' ||
+        e.code == 'auth/popup-closed-by-user') {
+      lastError = 'Login com $providerName cancelado pelo usuário.';
+      return;
+    }
+
+    lastError = '${e.code}: ${e.message ?? 'Erro de autenticação $providerName'}';
+  }
+
+  static Future<void> _linkPendingCredentialIfNeeded(User user) async {
+    final pending = _pendingLinkCredential;
+    if (pending == null || _isLinkingPendingCredential) return;
+
+    if (_pendingLinkEmail != null &&
+        user.email != null &&
+        _pendingLinkEmail!.toLowerCase() != user.email!.toLowerCase()) {
+      return;
+    }
+
+    _isLinkingPendingCredential = true;
+    try {
+      await user.linkWithCredential(pending);
+      debugPrint(
+        'Provedor $_pendingLinkProviderName vinculado com sucesso à conta ${user.email}.',
+      );
+      clearPendingLink();
+    } on FirebaseAuthException catch (e) {
+      debugPrint(
+        'Aviso ao vincular credencial pendente [${e.code}]: ${e.message}',
+      );
+      if (e.code == 'provider-already-linked' ||
+          e.code == 'credential-already-in-use') {
+        clearPendingLink();
+      }
+    } catch (e) {
+      debugPrint('Erro ao vincular credencial pendente: $e');
+    } finally {
+      _isLinkingPendingCredential = false;
+    }
+  }
 
   static Stream<Map<String, dynamic>?> get authenticatedUserChanges async* {
     if (!isFirebaseReady) {
@@ -52,6 +125,7 @@ class AuthService {
 
   static Future<void> signOut() async {
     lastError = null;
+    clearPendingLink();
     try {
       if (isFirebaseReady) {
         await _auth.signOut();
@@ -87,6 +161,7 @@ class AuthService {
 
         final user = credential.user;
         if (user != null) {
+          await _linkPendingCredentialIfNeeded(user);
           return {
             'id': user.uid,
             'email': user.email ?? normalizedEmail,
@@ -142,7 +217,7 @@ class AuthService {
             await _auth.signInWithRedirect(provider);
             return {'status': 'redirecting'};
           }
-          lastError = '${e.code}: ${e.message ?? 'Erro de autenticação Google'}';
+          _handleFirebaseAuthException(e, 'Google');
           return null;
         } catch (e) {
           debugPrint('Popup falhou ($e). Iniciando signInWithRedirect...');
@@ -164,7 +239,7 @@ class AuthService {
       final firebaseUser = await _auth.signInWithCredential(credential);
       return await _toUserMap(firebaseUser.user, 'google');
     } on FirebaseAuthException catch (error) {
-      lastError = '${error.code}: ${error.message ?? 'Erro de autenticação'}';
+      _handleFirebaseAuthException(error, 'Google');
       debugPrint('FirebaseAuthException no Google Sign-In: $lastError');
       return null;
     } catch (error) {
@@ -202,7 +277,7 @@ class AuthService {
             await _auth.signInWithRedirect(provider);
             return {'status': 'redirecting'};
           }
-          lastError = '${e.code}: ${e.message ?? 'Erro de autenticação Apple'}';
+          _handleFirebaseAuthException(e, 'Apple');
           return null;
         } catch (e) {
           debugPrint('Apple Popup erro ($e). Iniciando redirect...');
@@ -233,7 +308,7 @@ class AuthService {
       final userCredential = await _auth.signInWithProvider(provider);
       return await _toUserMap(userCredential.user, 'apple');
     } on FirebaseAuthException catch (error) {
-      lastError = '${error.code}: ${error.message ?? 'Erro de autenticação'}';
+      _handleFirebaseAuthException(error, 'Apple');
       debugPrint('FirebaseAuthException no Apple Sign-In: $lastError');
       return null;
     } catch (error) {
@@ -271,7 +346,7 @@ class AuthService {
             await _auth.signInWithRedirect(provider);
             return {'status': 'redirecting'};
           }
-          lastError = '${e.code}: ${e.message ?? 'Erro de autenticação GitHub'}';
+          _handleFirebaseAuthException(e, 'GitHub');
           return null;
         } catch (e) {
           debugPrint('GitHub Popup erro ($e). Iniciando redirect...');
@@ -284,7 +359,7 @@ class AuthService {
       final userCredential = await _auth.signInWithProvider(provider);
       return await _toUserMap(userCredential.user, 'github');
     } on FirebaseAuthException catch (error) {
-      lastError = '${error.code}: ${error.message ?? 'Erro de autenticação'}';
+      _handleFirebaseAuthException(error, 'GitHub');
       debugPrint('FirebaseAuthException no GitHub Sign-In: $lastError');
       return null;
     } catch (error) {
@@ -329,7 +404,7 @@ class AuthService {
 
       return null;
     } on FirebaseAuthException catch (error) {
-      lastError = '${error.code}: ${error.message ?? 'Erro de autenticação'}';
+      _handleFirebaseAuthException(error, 'provedor social');
       debugPrint('FirebaseAuthException no getWebRedirectResult: $lastError');
       return null;
     } catch (error) {
@@ -346,6 +421,8 @@ class AuthService {
     if (user == null) {
       throw Exception('O provedor não retornou um usuário válido.');
     }
+
+    await _linkPendingCredentialIfNeeded(user);
 
     final email = user.email;
     final name = user.displayName;

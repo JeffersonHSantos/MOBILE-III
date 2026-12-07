@@ -1108,6 +1108,34 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                             ? 'PARCIAL'
                             : 'PENDENTE';
 
+                    final pesoPurga =
+                        double.tryParse(_pesoPurgaController.text.replaceAll(',', '.')) ?? 0.0;
+                    final filamentosPayload = <Map<String, dynamic>>[];
+                    bool purgaAplicada = false;
+                    for (final f in _filamentosSlots) {
+                      if (f.filamentoId != null && !f.filamentoId!.startsWith('manual_')) {
+                        double pesoTotalSlot = f.pesoGramas;
+                        if (!purgaAplicada && pesoPurga > 0) {
+                          pesoTotalSlot += pesoPurga;
+                          purgaAplicada = true;
+                        }
+                        filamentosPayload.add({
+                          'filamentoId': f.filamentoId,
+                          'nome': f.nomeCor,
+                          'pesoGramas': pesoTotalSlot,
+                        });
+                      }
+                    }
+
+                    final insumosPayload = _insumosAdicionados
+                        .where((i) => i.insumoId != null && i.quantidade > 0)
+                        .map((i) => {
+                              'insumoId': i.insumoId,
+                              'nome': i.nome,
+                              'quantidade': i.quantidade,
+                            })
+                        .toList();
+
                     await DbHelper.insert('vendas', {
                       'codigoOrcamento': 'ORC-$numOrc',
                       'clienteId': clienteIdSelecionado,
@@ -1125,6 +1153,8 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                           'Tempo: ${calc.tempoTotalEfetivoMinutos} min | '
                           'Filamentos: ${_buildResumoMateriaisConsolidado()}'
                           '${_insumosAdicionados.isNotEmpty ? " | Insumos: ${_insumosAdicionados.map((i) => "${i.quantidade}x ${i.nome}").join(", ")}" : ""}',
+                      'filamentosJson': jsonEncode(filamentosPayload),
+                      'insumosJson': jsonEncode(insumosPayload),
                     });
 
                     if (!ctx.mounted) return;

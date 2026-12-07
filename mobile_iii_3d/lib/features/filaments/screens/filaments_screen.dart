@@ -463,6 +463,177 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
   }
 
   // ==========================================
+  // MODAL DAR BAIXA MANUAL: INSUMO (VENDA AVULSA / USO)
+  // ==========================================
+  Future<void> _darBaixaManualInsumo(Map<String, dynamic> insumo) async {
+    final nome = (insumo['nome'] ?? 'Insumo').toString();
+    final qtdAtual = (insumo['quantidadeAtual'] as num?)?.toInt() ?? 0;
+    final qtdComp = (insumo['quantidadeComprada'] as num?)?.toInt() ?? 1;
+    final precoPacote = (insumo['precoPacotePago'] as num?)?.toDouble() ?? 0.0;
+    final custoUnit = qtdComp > 0 ? (precoPacote / qtdComp) : 0.0;
+
+    if (qtdAtual <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('"$nome" está sem saldo em estoque para dar baixa.'),
+          backgroundColor: const Color(0xFFD97706),
+        ),
+      );
+      return;
+    }
+
+    final qtdCtrl = TextEditingController(text: '1');
+    final valorVendaCtrl = TextEditingController(text: custoUnit.toStringAsFixed(2));
+    final obsCtrl = TextEditingController(text: 'Venda avulsa');
+    bool registrarNoCaixa = false;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) {
+          final qtdInformada = NumberParser.parseInt(qtdCtrl.text, 0);
+          final excedeSaldo = qtdInformada > qtdAtual;
+          final invalido = qtdInformada <= 0 || excedeSaldo;
+          final custoTotalBaixa = qtdInformada > 0 ? (qtdInformada * custoUnit) : 0.0;
+
+          return AlertDialog(
+            title: const Row(
+              children: [
+                Icon(Icons.remove_circle_outline_rounded, color: Color(0xFF4F46E5)),
+                SizedBox(width: 8),
+                Expanded(child: Text('Dar Baixa no Insumo')),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(nome, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Saldo atual: $qtdAtual un • Custo unitário: ${_currencyFormat.format(custoUnit)}',
+                    style: const TextStyle(color: Colors.grey, fontSize: 13),
+                  ),
+                  const SizedBox(height: 14),
+                  TextFormField(
+                    controller: qtdCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: 'Quantidade para dar baixa (un)',
+                      border: const OutlineInputBorder(),
+                      errorText: excedeSaldo
+                          ? 'Máximo disponível: $qtdAtual un'
+                          : (qtdInformada <= 0 ? 'Informe uma quantidade válida' : null),
+                    ),
+                    onChanged: (val) {
+                      final q = NumberParser.parseInt(val, 0);
+                      if (!registrarNoCaixa && q > 0) {
+                        valorVendaCtrl.text = (q * custoUnit).toStringAsFixed(2);
+                      }
+                      setDlgState(() {});
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Custo dos itens baixados: ${_currencyFormat.format(custoTotalBaixa)}',
+                    style: const TextStyle(
+                      color: Color(0xFF4F46E5),
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    value: registrarNoCaixa,
+                    activeColor: const Color(0xFF4F46E5),
+                    title: const Text('Lançar como venda avulsa no Caixa'),
+                    subtitle: const Text('Registra entrada financeira no módulo Caixa'),
+                    onChanged: (val) {
+                      setDlgState(() {
+                        registrarNoCaixa = val ?? false;
+                        if (registrarNoCaixa && qtdInformada > 0) {
+                          valorVendaCtrl.text = (qtdInformada * custoUnit).toStringAsFixed(2);
+                        }
+                      });
+                    },
+                  ),
+                  if (registrarNoCaixa) ...[
+                    const SizedBox(height: 8),
+                    TextFormField(
+                      controller: valorVendaCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(
+                        labelText: 'Valor total da venda (R\$)',
+                        border: OutlineInputBorder(),
+                        prefixText: 'R\$ ',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextFormField(
+                      controller: obsCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Observação (Opcional)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancelar'),
+              ),
+              ElevatedButton.icon(
+                onPressed: invalido
+                    ? null
+                    : () async {
+                        final valorVenda = registrarNoCaixa
+                            ? NumberParser.parseDouble(valorVendaCtrl.text, 0.0)
+                            : 0.0;
+                        await DbHelper.darBaixaManualInsumo(
+                          insumoId: insumo['id'],
+                          insumoNome: nome,
+                          quantidade: qtdInformada,
+                          registrarVendaNoCaixa: registrarNoCaixa,
+                          valorVendaTotal: valorVenda,
+                          observacoes: obsCtrl.text.trim(),
+                        );
+                        if (!ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        await _carregarDados();
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                registrarNoCaixa && valorVenda > 0
+                                    ? 'Baixa de $qtdInformada un de "$nome" concluída e venda lançada no Caixa!'
+                                    : 'Baixa de $qtdInformada un de "$nome" registrada no estoque!',
+                              ),
+                              backgroundColor: const Color(0xFF10B981),
+                            ),
+                          );
+                        }
+                      },
+                icon: const Icon(Icons.check_rounded, size: 18),
+                label: const Text('Confirmar Baixa'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF4F46E5),
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // ==========================================
   // MODAL CADASTRO / EDIÇÃO: IMPRESSORA
   // ==========================================
   Future<void> _adicionarNovaImpressora([Map<String, dynamic>? impressoraExistente]) async {
@@ -849,6 +1020,19 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
   }
 
   Widget _buildListaInsumos() {
+    if (_insumos.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.inventory_2_outlined, size: 64, color: Colors.grey[400]),
+            const SizedBox(height: 12),
+            const Text('Nenhum insumo cadastrado no estoque.'),
+          ],
+        ),
+      );
+    }
+
     return ListView.builder(
       padding: const EdgeInsets.all(16),
       itemCount: _insumos.length,
@@ -857,40 +1041,116 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
         final qtdAtual = (ins['quantidadeAtual'] as num?)?.toInt() ?? 0;
         final preco = (ins['precoPacotePago'] as num?)?.toDouble() ?? 0.0;
         final qtdComp = (ins['quantidadeComprada'] as num?)?.toInt() ?? 1;
-        final custoUnit = qtdComp > 0 ? (preco / qtdComp) : 0.0;
+        final baseQtd = qtdComp > 0 ? qtdComp : 1;
+        final custoUnit = preco / baseQtd;
+        final percent = (qtdAtual / baseQtd).clamp(0.0, 1.0);
+        final isBaixo = qtdAtual <= 0 || percent <= 0.15;
+        final valorEmEstoque = qtdAtual * custoUnit;
 
         return Card(
           margin: const EdgeInsets.only(bottom: 12),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            side: const BorderSide(color: Color(0xFFE5E7EB)),
+            side: BorderSide(color: isBaixo ? Colors.red : const Color(0xFFE5E7EB)),
           ),
-          child: ListTile(
-            leading: const CircleAvatar(
-              backgroundColor: Color(0xFFEEF2FF),
-              child: Icon(Icons.inventory_2_rounded, color: Color(0xFF4F46E5)),
-            ),
-            title: Text(ins['nome'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: Text(
-              'Categoria: ${ins['categoria']} | Custo Unitário: ${_currencyFormat.format(custoUnit)}'
-              '${(ins['codigoBarrasEan'] ?? '').toString().isNotEmpty ? ' | Cód: ${ins['codigoBarrasEan']}' : ''}',
-            ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('$qtdAtual un', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF4F46E5))),
-                IconButton(
-                  tooltip: 'Editar insumo',
-                  icon: const Icon(Icons.edit_outlined, size: 20, color: Color(0xFF4F46E5)),
-                  onPressed: () => _editarInsumo(ins),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        ins['nome'] ?? '',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                      ),
+                    ),
+                    if (isBaixo)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Colors.red[50],
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          qtdAtual <= 0 ? 'Sem Estoque!' : 'Estoque Baixo!',
+                          style: const TextStyle(
+                            color: Colors.red,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    IconButton(
+                      tooltip: 'Editar insumo',
+                      icon: const Icon(Icons.edit_outlined, size: 20, color: Color(0xFF4F46E5)),
+                      onPressed: () => _editarInsumo(ins),
+                    ),
+                    IconButton(
+                      tooltip: 'Excluir insumo',
+                      icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
+                      onPressed: () async {
+                        await DbHelper.delete('insumos', ins['id']);
+                        await _carregarDados();
+                      },
+                    ),
+                  ],
                 ),
-                IconButton(
-                  tooltip: 'Excluir insumo',
-                  icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
-                  onPressed: () async {
-                    await DbHelper.delete('insumos', ins['id']);
-                    await _carregarDados();
-                  },
+                Text(
+                  '${ins['categoria']} | Custo: ${_currencyFormat.format(custoUnit)} / un'
+                  '${(ins['codigoBarrasEan'] ?? '').toString().isNotEmpty ? ' | Cód: ${ins['codigoBarrasEan']}' : ''}',
+                  style: const TextStyle(color: Colors.grey, fontSize: 13),
+                ),
+                const SizedBox(height: 12),
+                LinearProgressIndicator(
+                  value: percent,
+                  minHeight: 8,
+                  borderRadius: BorderRadius.circular(4),
+                  backgroundColor: const Color(0xFFEEF2FF),
+                  color: isBaixo ? Colors.red : const Color(0xFF4F46E5),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Saldo: $qtdAtual un / $qtdComp un',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    Text(
+                      '${(percent * 100).toInt()}% restante',
+                      style: TextStyle(color: Colors.grey[600], fontSize: 12),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Custo em estoque: ${_currencyFormat.format(valorEmEstoque)}',
+                      style: TextStyle(
+                        color: Colors.grey[700],
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: qtdAtual > 0 ? () => _darBaixaManualInsumo(ins) : null,
+                      icon: const Icon(Icons.remove_shopping_cart_outlined, size: 16),
+                      label: const Text('Dar baixa'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF4F46E5),
+                        side: BorderSide(
+                          color: qtdAtual > 0 ? const Color(0xFF4F46E5) : Colors.grey.shade300,
+                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),

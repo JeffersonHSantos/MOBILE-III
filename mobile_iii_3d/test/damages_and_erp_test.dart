@@ -88,6 +88,37 @@ void main() {
     expect(perdaCaixa['valor'], 9.60);
   });
 
+  test('DbHelper darBaixaManualInsumo reduces stock and optionally logs cash sale', () async {
+    await DbHelper.insert('insumos', {
+      'id': 'ins_baixa_test',
+      'nome': 'Argola Chaveiro 25mm',
+      'categoria': 'ACESSORIO',
+      'quantidadeComprada': 100,
+      'quantidadeAtual': 100,
+      'precoPacotePago': 25.0,
+    });
+
+    await DbHelper.darBaixaManualInsumo(
+      insumoId: 'ins_baixa_test',
+      insumoNome: 'Argola Chaveiro 25mm',
+      quantidade: 5,
+      registrarVendaNoCaixa: true,
+      valorVendaTotal: 15.0,
+      observacoes: 'Venda balcão',
+    );
+
+    final ins = await DbHelper.getById('insumos', 'ins_baixa_test');
+    expect(ins, isNotNull);
+    expect((ins!['quantidadeAtual'] as num).toInt(), 95);
+
+    final caixas = await DbHelper.getAll('movimentacoes_caixa');
+    final vendaInsumo = caixas.firstWhere(
+      (c) => c['referenciaId'] == 'ins_baixa_test' && c['categoria'] == 'VENDA_INSUMO',
+    );
+    expect(vendaInsumo['tipo'], 'ENTRADA');
+    expect((vendaInsumo['valor'] as num).toDouble(), 15.0);
+  });
+
   test('DbHelper exportar e importar JSON', () async {
     final jsonStr = await DbHelper.exportarBancoJson();
     expect(jsonStr, isNotEmpty);
