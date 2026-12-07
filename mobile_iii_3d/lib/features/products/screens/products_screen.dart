@@ -302,8 +302,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
 
   Future<void> _abrirScanner() async {
     final codigo = await showBarcodeScannerModal(context);
-    if (codigo != null && codigo.isNotEmpty) {
-      setState(() => _busca = codigo);
+    if (codigo != null && codigo.isNotEmpty && mounted) {
+      final alterado = await handleScannedInventoryCode(context, codigo);
+      if (alterado && mounted) {
+        await _carregarProdutos();
+      }
     }
   }
 

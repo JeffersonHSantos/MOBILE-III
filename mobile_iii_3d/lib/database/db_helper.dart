@@ -715,6 +715,144 @@ class DbHelper {
     }
   }
 
+  static Future<void> darEntradaEstoqueInsumo({
+    required String insumoId,
+    required int quantidade,
+    double? valorPagoAdicional,
+  }) async {
+    if (quantidade <= 0) return;
+    final ins = await getById('insumos', insumoId);
+    if (ins == null) return;
+
+    final atual = (ins['quantidadeAtual'] as num?)?.toInt() ?? 0;
+    final comprada = (ins['quantidadeComprada'] as num?)?.toInt() ?? 0;
+    final precoAtual = (ins['precoPacotePago'] as num?)?.toDouble() ?? 0.0;
+    final custoUnit = comprada > 0 ? (precoAtual / comprada) : 0.0;
+
+    final novaQtdAtual = (atual + quantidade).clamp(0, 999999);
+    final novaQtdComprada = (comprada + quantidade).clamp(1, 999999);
+    final incrementoPreco = valorPagoAdicional ?? (custoUnit * quantidade);
+
+    final updated = Map<String, dynamic>.from(ins);
+    updated['quantidadeAtual'] = novaQtdAtual;
+    updated['quantidadeComprada'] = novaQtdComprada;
+    updated['precoPacotePago'] = (precoAtual + incrementoPreco).clamp(0.0, 9999999.0);
+    await update('insumos', updated, insumoId);
+  }
+
+  static Future<void> darEntradaEstoqueFilamento({
+    required String filamentoId,
+    required double pesoGramas,
+  }) async {
+    if (pesoGramas <= 0) return;
+    final fil = await getById('filamentos', filamentoId);
+    if (fil == null) return;
+
+    final atual = (fil['pesoAtualGramas'] as num?)?.toDouble() ?? 0.0;
+    final inicial = (fil['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0;
+    final novoPesoAtual = (atual + pesoGramas).clamp(0.0, 999999.0);
+    final novoPesoInicial = novoPesoAtual > inicial ? novoPesoAtual : inicial;
+
+    final updated = Map<String, dynamic>.from(fil);
+    updated['pesoAtualGramas'] = novoPesoAtual;
+    updated['pesoInicialGramas'] = novoPesoInicial;
+    await update('filamentos', updated, filamentoId);
+  }
+
+  static Future<void> darEntradaEstoqueProduto({
+    required String produtoId,
+    required int quantidade,
+  }) async {
+    if (quantidade <= 0) return;
+    final prod = await getById('produtos', produtoId);
+    if (prod == null) return;
+
+    final atual = (prod['estoqueProntoUnidades'] as num?)?.toInt() ?? 0;
+    final updated = Map<String, dynamic>.from(prod);
+    updated['estoqueProntoUnidades'] = (atual + quantidade).clamp(0, 999999);
+    await update('produtos', updated, produtoId);
+  }
+
+  static Future<void> darBaixaVendaProduto({
+    required String produtoId,
+    required String produtoNome,
+    required int quantidade,
+    required double valorTotalVenda,
+    bool registrarVendaNoCaixa = true,
+  }) async {
+    if (quantidade <= 0) return;
+    final prod = await getById('produtos', produtoId);
+    if (prod == null) return;
+
+    final atual = (prod['estoqueProntoUnidades'] as num?)?.toInt() ?? 0;
+    final updated = Map<String, dynamic>.from(prod);
+    updated['estoqueProntoUnidades'] = (atual - quantidade).clamp(0, 999999);
+    await update('produtos', updated, produtoId);
+
+    if (registrarVendaNoCaixa && valorTotalVenda > 0) {
+      await insert('movimentacoes_caixa', {
+        'id': _uuid.v4(),
+        'tipo': 'ENTRADA',
+        'categoria': 'VENDA',
+        'referenciaId': produtoId,
+        'descricao': 'Venda Prateleira: ${quantidade}x $produtoNome',
+        'valor': valorTotalVenda,
+        'dataMovimentacao': DateTime.now().toIso8601String(),
+        'status': 'PAGO',
+      });
+    }
+  }
+
+  static bool _codigoCorresponde(dynamic storedCode, String scannedCode) {
+    final stored = (storedCode ?? '').toString().trim().toLowerCase();
+    final scanned = scannedCode.trim().toLowerCase();
+    if (stored.isEmpty || scanned.isEmpty) return false;
+    if (stored == scanned) return true;
+
+    // Comparação tolerante a zeros à esquerda em códigos numéricos (EAN/UPC)
+    final storedNoZeros = stored.replaceFirst(RegExp(r'^0+'), '');
+    final scannedNoZeros = scanned.replaceFirst(RegExp(r'^0+'), '');
+    if (storedNoZeros.isNotEmpty && storedNoZeros == scannedNoZeros) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Busca um item pelo código de barras ou QR Code em Insumos, Produtos e Filamentos.
+  static Future<Map<String, dynamic>?> buscarItemPorCodigo(String codigo) async {
+    final cleanCode = codigo.trim();
+    if (cleanCode.isEmpty) return null;
+
+    final insumos = await getAll('insumos');
+    for (final ins in insumos) {
+      if (_codigoCorresponde(ins['codigoBarrasEan'], cleanCode) ||
+          _codigoCorresponde(ins['id'], cleanCode)) {
+        return {'tipo': 'INSUMO', 'item': ins};
+      }
+    }
+
+    final produtos = await getAll('produtos');
+    for (final prod in produtos) {
+      final prodId = (prod['id'] ?? '').toString();
+      final shortId = prodId.length >= 8 ? prodId.substring(0, 8) : prodId;
+      if (_codigoCorresponde(prod['codigoBarrasProduto'], cleanCode) ||
+          _codigoCorresponde(prodId, cleanCode) ||
+          _codigoCorresponde(shortId, cleanCode)) {
+        return {'tipo': 'PRODUTO', 'item': prod};
+      }
+    }
+
+    final filamentos = await getAll('filamentos');
+    for (final fil in filamentos) {
+      if (_codigoCorresponde(fil['codigoBarrasEan'], cleanCode) ||
+          _codigoCorresponde(fil['id'], cleanCode)) {
+        return {'tipo': 'FILAMENTO', 'item': fil};
+      }
+    }
+
+    return null;
+  }
+
   // ==========================================
   // REGISTRO DE AVARIAS E PERDAS
   // ==========================================

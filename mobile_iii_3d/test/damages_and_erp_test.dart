@@ -119,6 +119,71 @@ void main() {
     expect((vendaInsumo['valor'] as num).toDouble(), 15.0);
   });
 
+  test('DbHelper buscarItemPorCodigo and darEntrada/darBaixa via QR work across stock types', () async {
+    await DbHelper.insert('insumos', {
+      'id': 'ins_qr_1',
+      'nome': 'Ímã Neodímio 6x2',
+      'categoria': 'ACESSORIO',
+      'quantidadeComprada': 100,
+      'quantidadeAtual': 50,
+      'precoPacotePago': 40.0,
+      'codigoBarrasEan': '7891234567890',
+    });
+
+    await DbHelper.insert('produtos', {
+      'id': 'prod_qr_123456',
+      'nome': 'Suporte Controle PS5',
+      'estoqueProntoUnidades': 4,
+      'precoVendaSugerido': 55.0,
+      'codigoBarrasProduto': '7893D99999',
+    });
+
+    await DbHelper.insert('filamentos', {
+      'id': 'fil_qr_1',
+      'marca': 'Bambu Lab',
+      'material': 'PLA',
+      'corNome': 'Azul',
+      'pesoInicialGramas': 1000.0,
+      'pesoAtualGramas': 400.0,
+      'precoPago': 120.0,
+      'codigoBarrasEan': 'FIL-QR-001',
+    });
+
+    // Busca tolerante a espaços e maiúsculas/minúsculas
+    final foundIns = await DbHelper.buscarItemPorCodigo('  7891234567890  ');
+    expect(foundIns, isNotNull);
+    expect(foundIns!['tipo'], 'INSUMO');
+
+    final foundProd = await DbHelper.buscarItemPorCodigo('7893d99999');
+    expect(foundProd, isNotNull);
+    expect(foundProd!['tipo'], 'PRODUTO');
+
+    final foundFil = await DbHelper.buscarItemPorCodigo('fil-qr-001');
+    expect(foundFil, isNotNull);
+    expect(foundFil!['tipo'], 'FILAMENTO');
+
+    // Dar entrada no insumo (+20 un)
+    await DbHelper.darEntradaEstoqueInsumo(insumoId: 'ins_qr_1', quantidade: 20);
+    final insAtual = await DbHelper.getById('insumos', 'ins_qr_1');
+    expect((insAtual!['quantidadeAtual'] as num).toInt(), 70);
+    expect((insAtual['quantidadeComprada'] as num).toInt(), 120);
+
+    // Dar entrada no filamento (+1000g)
+    await DbHelper.darEntradaEstoqueFilamento(filamentoId: 'fil_qr_1', pesoGramas: 1000.0);
+    final filAtual = await DbHelper.getById('filamentos', 'fil_qr_1');
+    expect((filAtual!['pesoAtualGramas'] as num).toDouble(), 1400.0);
+
+    // Dar baixa (venda) no produto (-2 un)
+    await DbHelper.darBaixaVendaProduto(
+      produtoId: 'prod_qr_123456',
+      produtoNome: 'Suporte Controle PS5',
+      quantidade: 2,
+      valorTotalVenda: 110.0,
+    );
+    final prodAtual = await DbHelper.getById('produtos', 'prod_qr_123456');
+    expect((prodAtual!['estoqueProntoUnidades'] as num).toInt(), 2);
+  });
+
   test('DbHelper exportar e importar JSON', () async {
     final jsonStr = await DbHelper.exportarBancoJson();
     expect(jsonStr, isNotEmpty);

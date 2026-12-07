@@ -885,19 +885,15 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
         foregroundColor: Colors.white,
         actions: [
           IconButton(
-            tooltip: 'Bipar código de barras',
+            tooltip: 'Bipar código de barras / QR',
             icon: const Icon(Icons.qr_code_scanner_rounded),
             onPressed: () async {
               final code = await showBarcodeScannerModal(context);
               if (code != null && code.isNotEmpty && context.mounted) {
-                final foundFil = _filamentos.where((f) => f['codigoBarrasEan'] == code).toList();
-                final foundIns = _insumos.where((i) => i['codigoBarrasEan'] == code).toList();
-                final msg = foundFil.isNotEmpty
-                    ? 'Filamento encontrado: ${foundFil.first['marca']} ${foundFil.first['corNome']} (${foundFil.first['pesoAtualGramas']}g)'
-                    : foundIns.isNotEmpty
-                        ? 'Insumo encontrado: ${foundIns.first['nome']} (${foundIns.first['quantidadeAtual']} un)'
-                        : 'Nenhum item com o código "$code" no estoque.';
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+                final alterado = await handleScannedInventoryCode(context, code);
+                if (alterado && mounted) {
+                  await _carregarDados();
+                }
               }
             },
           ),
