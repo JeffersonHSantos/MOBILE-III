@@ -28,6 +28,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _margemCtrl = TextEditingController();
   final _impostoCtrl = TextEditingController();
   final _lucroMinimoCtrl = TextEditingController();
+  final _validadeOrcamentoCtrl = TextEditingController(text: '15');
   final _empresaNomeCtrl = TextEditingController();
 
   Uint8List? _empresaLogoBytes;
@@ -52,6 +53,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _margemCtrl.dispose();
     _impostoCtrl.dispose();
     _lucroMinimoCtrl.dispose();
+    _validadeOrcamentoCtrl.dispose();
     _empresaNomeCtrl.dispose();
     for (final ctrl in _socialCtrls.values) {
       ctrl.dispose();
@@ -83,6 +85,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _margemCtrl.text = ((c['margemLucroPadraoPercentual'] as num?)?.toDouble() ?? 100.0).toStringAsFixed(1);
       _impostoCtrl.text = ((c['taxaImpostoPercentual'] as num?)?.toDouble() ?? 6.0).toStringAsFixed(1);
       _lucroMinimoCtrl.text = ((c['lucroMinimoProjeto'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2);
+      _validadeOrcamentoCtrl.text =
+          (((c['validadeOrcamentoDias'] as num?)?.toInt() ?? 15).clamp(1, 365)).toString();
     }
 
     if (mounted) {
@@ -199,6 +203,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         'margemLucroPadraoPercentual': NumberParser.parseDouble(_margemCtrl.text, 100.0),
         'taxaImpostoPercentual': NumberParser.parseDouble(_impostoCtrl.text, 6.0),
         'lucroMinimoProjeto': NumberParser.parseDouble(_lucroMinimoCtrl.text, 0.0),
+        'validadeOrcamentoDias': (NumberParser.parseInt(_validadeOrcamentoCtrl.text, 15)).clamp(1, 365),
       },
       _configId,
     );
@@ -792,14 +797,60 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ],
                               ),
                               const SizedBox(height: 12),
-                              TextFormField(
-                                controller: _lucroMinimoCtrl,
-                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                decoration: const InputDecoration(
-                                  labelText: 'Lucro Mínimo por Projeto (R\$)',
-                                  hintText: 'Ex: 15.00 (0 = sem piso mínimo)',
-                                  prefixIcon: Icon(Icons.savings_outlined),
-                                ),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextFormField(
+                                      controller: _lucroMinimoCtrl,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      decoration: const InputDecoration(
+                                        labelText: 'Lucro Mínimo por Projeto (R\$)',
+                                        hintText: 'Ex: 15.00 (0 = sem piso)',
+                                        prefixIcon: Icon(Icons.savings_outlined),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: TextFormField(
+                                      key: const Key('input_validade_orcamento_dias'),
+                                      controller: _validadeOrcamentoCtrl,
+                                      keyboardType: TextInputType.number,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Validade Orçamentos (dias)',
+                                        hintText: 'Ex: 7 ou 15',
+                                        prefixIcon: Icon(Icons.event_available_outlined),
+                                      ),
+                                      onChanged: (_) => setState(() {}),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    'Prazo rápido:',
+                                    style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
+                                  ),
+                                  for (final d in const [3, 7, 15, 30])
+                                    ChoiceChip(
+                                      label: Text('$d dias', style: const TextStyle(fontSize: 11.5)),
+                                      selected: _validadeOrcamentoCtrl.text.trim() == '$d',
+                                      visualDensity: VisualDensity.compact,
+                                      onSelected: (_) {
+                                        setState(() => _validadeOrcamentoCtrl.text = '$d');
+                                      },
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                'Após vencer, orçamentos pendentes são encerrados automaticamente e o link pede para o cliente entrar em contato.',
+                                style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
                               ),
                               const SizedBox(height: 14),
                               ElevatedButton.icon(

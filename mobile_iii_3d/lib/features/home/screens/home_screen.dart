@@ -687,6 +687,7 @@ class _DashboardViewState extends State<_DashboardView> {
   }
 
   Future<void> _carregarContadores() async {
+    await DbHelper.encerrarOrcamentosVencidos();
     final vendas = await DbHelper.getAll('vendas');
     final prod = await DbHelper.getAll('historico_producao');
     final imps = await DbHelper.getAll('impressoras');

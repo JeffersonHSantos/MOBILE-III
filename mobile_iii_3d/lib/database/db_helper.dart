@@ -44,6 +44,7 @@ class DbHelper {
           'margemLucroPadraoPercentual': 100.0,
           'taxaImpostoPercentual': 6.0,
           'lucroMinimoProjeto': 0.0,
+          'validadeOrcamentoDias': 15,
         }
       ],
       'impressoras': [],
@@ -176,6 +177,7 @@ class DbHelper {
         'margemLucroPadraoPercentual': 100.0,
         'taxaImpostoPercentual': 6.0,
         'lucroMinimoProjeto': 0.0,
+        'validadeOrcamentoDias': 15,
       }
     ],
     'impressoras': [],
@@ -233,7 +235,7 @@ class DbHelper {
     final path = join(await getDatabasesPath(), 'app_faculdade_v3.db');
     _authDb = await openDatabase(
       path,
-      version: 7,
+      version: 8,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -260,7 +262,7 @@ class DbHelper {
 
     _db = await openDatabase(
       path,
-      version: 7,
+      version: 8,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -289,7 +291,8 @@ class DbHelper {
         taxaFalhaPadraoPercentual REAL,
         margemLucroPadraoPercentual REAL,
         taxaImpostoPercentual REAL,
-        lucroMinimoProjeto REAL DEFAULT 0.0
+        lucroMinimoProjeto REAL DEFAULT 0.0,
+        validadeOrcamentoDias INTEGER DEFAULT 15
       )
     ''');
 
@@ -553,6 +556,13 @@ class DbHelper {
       } catch (_) {}
       try {
         await db.execute('ALTER TABLE vendas ADD COLUMN clientFeedback TEXT');
+      } catch (_) {}
+    }
+    if (oldVersion < 8) {
+      try {
+        await db.execute(
+          'ALTER TABLE configuracoes_gerais ADD COLUMN validadeOrcamentoDias INTEGER DEFAULT 15',
+        );
       } catch (_) {}
     }
   }
@@ -1084,6 +1094,36 @@ class DbHelper {
     }
 
     return null;
+  }
+
+  /// Retorna o prazo padrão de validade dos orçamentos configurado em Configurações (padrão: 15 dias).
+  static Future<int> getValidadeOrcamentoPadraoDias() async {
+    final configs = await getAll('configuracoes_gerais');
+    if (configs.isEmpty) return 15;
+    final raw = (configs.first['validadeOrcamentoDias'] as num?)?.toInt();
+    return (raw ?? 15).clamp(1, 365);
+  }
+
+  /// Encerra automaticamente orçamentos PENDENTES cuja dataValidade já passou.
+  /// Retorna a lista de orçamentos recém-marcados como EXPIRADO.
+  static Future<List<Map<String, dynamic>>> encerrarOrcamentosVencidos({DateTime? agora}) async {
+    final now = agora ?? DateTime.now();
+    final vendas = await getAll('vendas');
+    final encerrados = <Map<String, dynamic>>[];
+    for (final v in vendas) {
+      final status = (v['statusOrcamento'] ?? 'PENDENTE').toString().toUpperCase();
+      if (status != 'PENDENTE') continue;
+      final rawVal = (v['dataValidade'] ?? '').toString().trim();
+      if (rawVal.isEmpty) continue;
+      final validade = DateTime.tryParse(rawVal);
+      if (validade == null || !validade.isBefore(now)) continue;
+
+      final updated = Map<String, dynamic>.from(v);
+      updated['statusOrcamento'] = 'EXPIRADO';
+      await update('vendas', updated, v['id'].toString());
+      encerrados.add(updated);
+    }
+    return encerrados;
   }
 
   // ==========================================

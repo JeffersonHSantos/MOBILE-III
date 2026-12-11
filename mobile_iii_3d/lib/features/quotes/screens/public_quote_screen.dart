@@ -118,18 +118,29 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
 
   Future<void> _abrirWhatsApp(PublicQuoteData quote) async {
     final qtdTxt = quote.quantidadePecas > 1 ? ' (${quote.quantidadePecas} un)' : '';
-    final statusMsg = switch (quote.status) {
-      'APROVADO' => 'Acabei de *aprovar* o orçamento',
-      'RECUSADO' => 'Gostaria de conversar sobre um ajuste no orçamento',
-      _ => 'Olá! Gostaria de falar/aprovar o orçamento',
-    };
     final codTxt = (quote.codigoOrcamento != null && quote.codigoOrcamento!.isNotEmpty)
         ? ' (${quote.codigoOrcamento})'
         : '';
-    final msg = '$statusMsg de impressão 3D$codTxt:\n'
-        '• Projeto: ${quote.projeto}$qtdTxt\n'
-        '• Valor: ${_currency.format(quote.valorFinal)}\n'
-        '• Pagamento: ${quote.formaPagamento}';
+
+    final String msg;
+    if (quote.isClosedOrExpired) {
+      final expStr = quote.expiresAt != null
+          ? DateFormat('dd/MM/yyyy').format(quote.expiresAt!)
+          : '';
+      msg = 'Olá! Vi que o orçamento de impressão 3D$codTxt (*${quote.projeto}*$qtdTxt)'
+          '${expStr.isNotEmpty ? " venceu em $expStr e foi encerrado" : " foi encerrado"}. '
+          'Podemos atualizar os valores para fecharmos o pedido?';
+    } else {
+      final statusMsg = switch (quote.status) {
+        'APROVADO' => 'Acabei de *aprovar* o orçamento',
+        'RECUSADO' => 'Gostaria de conversar sobre um ajuste no orçamento',
+        _ => 'Olá! Gostaria de falar/aprovar o orçamento',
+      };
+      msg = '$statusMsg de impressão 3D$codTxt:\n'
+          '• Projeto: ${quote.projeto}$qtdTxt\n'
+          '• Valor: ${_currency.format(quote.valorFinal)}\n'
+          '• Pagamento: ${quote.formaPagamento}';
+    }
 
     await Clipboard.setData(ClipboardData(text: msg));
     final phoneDigits = PublicQuoteService.normalizeWhatsAppDigits(_resolvedWhatsApp(quote));
@@ -142,6 +153,45 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
       const SnackBar(
         content: Text('Mensagem pronta no WhatsApp (também copiada)!'),
         backgroundColor: AppColors.successDark,
+      ),
+    );
+  }
+
+  Future<void> _abrirCanalSocial(Map<String, String> social) async {
+    final key = (social['key'] ?? '').toLowerCase();
+    final handle = (social['handle'] ?? '').trim();
+    if (handle.isEmpty) return;
+
+    Uri? uri;
+    if (handle.startsWith('http://') || handle.startsWith('https://')) {
+      uri = Uri.tryParse(handle);
+    } else if (key == 'whatsapp') {
+      final digits = PublicQuoteService.normalizeWhatsAppDigits(handle);
+      if (digits != null) uri = Uri.parse('https://wa.me/$digits');
+    } else if (key == 'instagram') {
+      final user = handle.replaceFirst('@', '').trim();
+      if (user.isNotEmpty) uri = Uri.parse('https://instagram.com/$user');
+    } else if (key == 'tiktok') {
+      final user = handle.replaceFirst('@', '').trim();
+      if (user.isNotEmpty) uri = Uri.parse('https://www.tiktok.com/@$user');
+    } else if (key == 'facebook') {
+      final user = handle.replaceFirst('@', '').trim();
+      if (user.isNotEmpty) uri = Uri.parse('https://facebook.com/$user');
+    } else if (key == 'website') {
+      uri = Uri.tryParse('https://$handle');
+    }
+
+    if (uri != null) {
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (opened) return;
+    }
+
+    await Clipboard.setData(ClipboardData(text: handle));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Contato copiado: $handle'),
+        backgroundColor: AppColors.primary,
       ),
     );
   }
@@ -398,13 +448,16 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
     final expiresAt = quote.expiresAt ?? createdAt.add(Duration(days: quote.validadeDias));
     final dateFmt = DateFormat('dd/MM/yyyy');
     final socials = _resolvedSocials(quote);
+    final isClosed = quote.isClosedOrExpired;
+    final diasRestantes = quote.diasRestantes;
 
     final (statusLabel, statusColor, statusIcon) = switch (quote.status) {
       'APROVADO' => ('Orçamento Aprovado', AppColors.success, Icons.check_circle_rounded),
       'RECUSADO' => ('Orçamento Recusado', AppColors.danger, Icons.cancel_rounded),
-      'CANCELADO' => ('Cancelado', const Color(0xFF64748B), Icons.block_rounded),
+      'CANCELADO' => ('Orçamento Encerrado', const Color(0xFF64748B), Icons.block_rounded),
+      'EXPIRADO' => ('Orçamento Encerrado', AppColors.danger, Icons.event_busy_rounded),
       _ => quote.isExpired
-          ? ('Validade Expirada', AppColors.warningDark, Icons.timer_off_rounded)
+          ? ('Orçamento Encerrado', AppColors.danger, Icons.event_busy_rounded)
           : ('Aguardando Aprovação', AppColors.warningDark, Icons.hourglass_top_rounded),
     };
 
@@ -522,9 +575,29 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
                     ],
                     const SizedBox(height: 6),
                     Text(
-                      'Emissão: ${dateFmt.format(createdAt)}  •  Validade: ${quote.validadeDias} dias (até ${dateFmt.format(expiresAt)})',
+                      isClosed
+                          ? 'Emissão: ${dateFmt.format(createdAt)}  •  Encerrado em ${dateFmt.format(expiresAt)}'
+                          : 'Emissão: ${dateFmt.format(createdAt)}  •  Validade: ${quote.validadeDias} dias (até ${dateFmt.format(expiresAt)})',
                       style: TextStyle(fontSize: 12, color: context.appTextSecondary),
                     ),
+                    if (!isClosed &&
+                        quote.status == 'PENDENTE' &&
+                        diasRestantes != null &&
+                        diasRestantes >= 0 &&
+                        diasRestantes <= 3) ...[
+                      const SizedBox(height: 8),
+                      AppStatusBadge(
+                        key: const Key('badge_public_quote_urgency'),
+                        label: diasRestantes == 0
+                            ? 'Último dia de validade!'
+                            : diasRestantes == 1
+                                ? 'Vence amanhã'
+                                : 'Expira em $diasRestantes dias',
+                        color: diasRestantes == 0 ? AppColors.danger : AppColors.warningDark,
+                        icon: Icons.schedule_rounded,
+                        compact: true,
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -674,306 +747,411 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
         ),
         const SizedBox(height: 16),
 
-        // 3. BANNER DE INVESTIMENTO FINAL
-        Container(
-          padding: const EdgeInsets.all(22),
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xFF0F172A), Color(0xFF1E1B4B), Color(0xFF3730A3)],
+        // 3. BANNER DE INVESTIMENTO FINAL (OU AVISO DE ORÇAMENTO ENCERRADO)
+        if (isClosed)
+          Card(
+            key: const Key('card_public_quote_expired'),
+            margin: EdgeInsets.zero,
+            color: context.appTint(AppColors.danger, lightAlpha: 0.06, darkAlpha: 0.14),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(22),
+              side: BorderSide(color: context.appTintBorder(AppColors.danger), width: 1.4),
             ),
-            borderRadius: BorderRadius.circular(22),
-            boxShadow: [
-              BoxShadow(
-                color: AppColors.primary.withValues(alpha: 0.24),
-                blurRadius: 20,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
+            child: Padding(
+              padding: const EdgeInsets.all(22),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'VALOR FINAL DO ORÇAMENTO',
-                          style: TextStyle(
-                            color: AppColors.cyanBright,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 1.0,
-                          ),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(11),
+                        decoration: BoxDecoration(
+                          color: context.appTint(AppColors.danger, lightAlpha: 0.14, darkAlpha: 0.24),
+                          borderRadius: BorderRadius.circular(14),
                         ),
-                        const SizedBox(height: 4),
-                        if (quote.valorOriginalSemDesconto != null &&
-                            quote.valorOriginalSemDesconto! > quote.valorFinal + 0.01) ...[
-                          Text(
-                            'De ${_currency.format(quote.valorOriginalSemDesconto!)} • Economia de ${_currency.format(quote.valorOriginalSemDesconto! - quote.valorFinal)} no conjunto',
-                            style: const TextStyle(
-                              color: Color(0xFF34D399),
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
+                        child: const Icon(Icons.event_busy_rounded, color: AppColors.danger, size: 26),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              quote.status == 'CANCELADO'
+                                  ? 'Este orçamento foi cancelado'
+                                  : 'Este orçamento venceu e foi encerrado',
+                              style: TextStyle(
+                                fontSize: 16.5,
+                                fontWeight: FontWeight.w900,
+                                color: context.appTextPrimary,
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 2),
-                        ],
-                        Text(
-                          quote.quantidadePecas > 1 && unitValue != null
-                              ? '${quote.quantidadePecas}x de ${_currency.format(unitValue)} (${quote.formaPagamento})'
-                              : 'Condição: ${quote.formaPagamento}',
-                          style: const TextStyle(color: Color(0xFFC7D2FE), fontSize: 12.5),
+                            const SizedBox(height: 5),
+                            Text(
+                              'O prazo de validade encerrou em ${dateFmt.format(expiresAt)}. Os valores e a disponibilidade de filamentos podem ter sido atualizados — entre em contato pelos nossos canais abaixo para receber um novo orçamento atualizado!',
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: context.appTextSecondary,
+                                height: 1.45,
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  ElevatedButton.icon(
+                    key: const Key('btn_public_quote_solicitar_atualizacao'),
+                    onPressed: () => _abrirWhatsApp(quote),
+                    icon: const Icon(Icons.chat_rounded),
+                    label: const Text('Solicitar Novo Orçamento no WhatsApp'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF16A34A),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 15),
+                      textStyle: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  Flexible(
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerRight,
-                      child: Text(
-                        _currency.format(quote.valorFinal),
-                        style: tabularStyle(
-                          const TextStyle(
-                            fontSize: 30,
-                            fontWeight: FontWeight.w900,
-                            color: Colors.white,
+                  if (socials.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Text(
+                      'Outros meios de contato de $companyName:',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: context.appTextSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: socials.map((s) {
+                        return ActionChip(
+                          avatar: Icon(_iconForSocial(s['key'] ?? ''), size: 15, color: context.appPrimary),
+                          label: Text(
+                            s['handle'] ?? '',
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                          ),
+                          onPressed: () => _abrirCanalSocial(s),
+                        );
+                      }).toList(),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          )
+        else ...[
+          Container(
+            padding: const EdgeInsets.all(22),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFF0F172A), Color(0xFF1E1B4B), Color(0xFF3730A3)],
+              ),
+              borderRadius: BorderRadius.circular(22),
+              boxShadow: [
+                BoxShadow(
+                  color: AppColors.primary.withValues(alpha: 0.24),
+                  blurRadius: 20,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'VALOR FINAL DO ORÇAMENTO',
+                            style: TextStyle(
+                              color: AppColors.cyanBright,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 1.0,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          if (quote.valorOriginalSemDesconto != null &&
+                              quote.valorOriginalSemDesconto! > quote.valorFinal + 0.01) ...[
+                            Text(
+                              'De ${_currency.format(quote.valorOriginalSemDesconto!)} • Economia de ${_currency.format(quote.valorOriginalSemDesconto! - quote.valorFinal)} no conjunto',
+                              style: const TextStyle(
+                                color: Color(0xFF34D399),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                          ],
+                          Text(
+                            quote.quantidadePecas > 1 && unitValue != null
+                                ? '${quote.quantidadePecas}x de ${_currency.format(unitValue)} (${quote.formaPagamento})'
+                                : 'Condição: ${quote.formaPagamento}',
+                            style: const TextStyle(color: Color(0xFFC7D2FE), fontSize: 12.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: Text(
+                          _currency.format(quote.valorFinal),
+                          style: tabularStyle(
+                            const TextStyle(
+                              fontSize: 30,
+                              fontWeight: FontWeight.w900,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Divider(color: Colors.white.withValues(alpha: 0.16), height: 1),
-              const SizedBox(height: 10),
-              const Text(
-                'Valores sujeitos à disponibilidade de filamento em estoque. Prazo de entrega combinado diretamente após a aprovação.',
-                style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 11.5, height: 1.4),
-              ),
-            ],
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Divider(color: Colors.white.withValues(alpha: 0.16), height: 1),
+                const SizedBox(height: 10),
+                const Text(
+                  'Valores sujeitos à disponibilidade de filamento em estoque. Prazo de entrega combinado diretamente após a aprovação.',
+                  style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 11.5, height: 1.4),
+                ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 18),
+          const SizedBox(height: 18),
 
-        // 4. PAINEL INTERATIVO DE DECISÃO DO CLIENTE (APROVAR / RECUSAR VIA FIREBASE)
-        if (quote.isInteractive) ...[
-          if (quote.status == 'PENDENTE' && !quote.isExpired)
-            Card(
-              key: const Key('card_client_decision'),
-              margin: const EdgeInsets.only(bottom: 14),
-              child: Padding(
-                padding: const EdgeInsets.all(18),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Text(
-                      'Aprovar ou solicitar ajuste neste orçamento?',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Sua escolha é enviada automaticamente para o estúdio, sem precisar fazer login.',
-                      style: TextStyle(fontSize: 12.5, color: context.appTextSecondary),
-                    ),
-                    const SizedBox(height: 14),
-                    LayoutBuilder(
-                      builder: (context, constraints) {
-                        final sideBySide = constraints.maxWidth >= 400;
-                        final btnApprove = ElevatedButton.icon(
-                          key: const Key('btn_public_quote_aprovar'),
-                          onPressed: _isSubmitting
-                              ? null
-                              : () => _abrirDialogDecisao(quote, approved: true),
-                          icon: const Icon(Icons.check_circle_rounded, size: 20),
-                          label: const Text('Aprovar Orçamento'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.successDark,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 15),
-                            textStyle: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
-                          ),
-                        );
-                        final btnReject = OutlinedButton.icon(
-                          key: const Key('btn_public_quote_recusar'),
-                          onPressed: _isSubmitting
-                              ? null
-                              : () => _abrirDialogDecisao(quote, approved: false),
-                          icon: const Icon(Icons.cancel_outlined, size: 19, color: AppColors.danger),
-                          label: const Text(
-                            'Recusar / Ajuste',
-                            style: TextStyle(color: AppColors.danger, fontWeight: FontWeight.w800),
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            side: const BorderSide(color: AppColors.danger),
-                            padding: const EdgeInsets.symmetric(vertical: 15),
-                          ),
-                        );
+          // 4. PAINEL INTERATIVO DE DECISÃO DO CLIENTE (APROVAR / RECUSAR VIA FIREBASE)
+          if (quote.isInteractive) ...[
+            if (quote.status == 'PENDENTE')
+              Card(
+                key: const Key('card_client_decision'),
+                margin: const EdgeInsets.only(bottom: 14),
+                child: Padding(
+                  padding: const EdgeInsets.all(18),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Text(
+                        'Aprovar ou solicitar ajuste neste orçamento?',
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Sua escolha é enviada automaticamente para o estúdio, sem precisar fazer login.',
+                        style: TextStyle(fontSize: 12.5, color: context.appTextSecondary),
+                      ),
+                      const SizedBox(height: 14),
+                      LayoutBuilder(
+                        builder: (context, constraints) {
+                          final sideBySide = constraints.maxWidth >= 400;
+                          final btnApprove = ElevatedButton.icon(
+                            key: const Key('btn_public_quote_aprovar'),
+                            onPressed: _isSubmitting
+                                ? null
+                                : () => _abrirDialogDecisao(quote, approved: true),
+                            icon: const Icon(Icons.check_circle_rounded, size: 20),
+                            label: const Text('Aprovar Orçamento'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppColors.successDark,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 15),
+                              textStyle: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
+                            ),
+                          );
+                          final btnReject = OutlinedButton.icon(
+                            key: const Key('btn_public_quote_recusar'),
+                            onPressed: _isSubmitting
+                                ? null
+                                : () => _abrirDialogDecisao(quote, approved: false),
+                            icon: const Icon(Icons.cancel_outlined, size: 19, color: AppColors.danger),
+                            label: const Text(
+                              'Recusar / Ajuste',
+                              style: TextStyle(color: AppColors.danger, fontWeight: FontWeight.w800),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              side: const BorderSide(color: AppColors.danger),
+                              padding: const EdgeInsets.symmetric(vertical: 15),
+                            ),
+                          );
 
-                        if (sideBySide) {
-                          return Row(
+                          if (sideBySide) {
+                            return Row(
+                              children: [
+                                Expanded(flex: 3, child: btnApprove),
+                                const SizedBox(width: 10),
+                                Expanded(flex: 2, child: btnReject),
+                              ],
+                            );
+                          }
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Expanded(flex: 3, child: btnApprove),
-                              const SizedBox(width: 10),
-                              Expanded(flex: 2, child: btnReject),
+                              btnApprove,
+                              const SizedBox(height: 10),
+                              btnReject,
                             ],
                           );
-                        }
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            btnApprove,
-                            const SizedBox(height: 10),
-                            btnReject,
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else if (quote.status == 'APROVADO' || quote.status == 'RECUSADO')
+              Container(
+                key: const Key('card_client_decision_receipt'),
+                margin: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  color: context.appTint(statusColor, lightAlpha: 0.10, darkAlpha: 0.18),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: context.appTintBorder(statusColor)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(statusIcon, color: statusColor, size: 28),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            quote.status == 'APROVADO'
+                                ? 'Orçamento Aprovado com Sucesso!'
+                                : 'Resposta Enviada — Orçamento Recusado',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: context.appTextPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            quote.status == 'APROVADO'
+                                ? 'O estúdio já recebeu sua confirmação automaticamente. Se quiser combinar pagamento ou entrega agora, toque em Falar no WhatsApp abaixo.'
+                                : 'Sua resposta foi registrada e o estúdio já foi avisado. Caso queira um novo orçamento ajustado, chame no WhatsApp.',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: context.appTextSecondary,
+                              height: 1.4,
+                            ),
+                          ),
+                          if ((quote.clientDecisionBy ?? '').trim().isNotEmpty ||
+                              (quote.clientDecisionNote ?? '').trim().isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              [
+                                if ((quote.clientDecisionBy ?? '').trim().isNotEmpty)
+                                  'Por: ${quote.clientDecisionBy}',
+                                if ((quote.clientDecisionNote ?? '').trim().isNotEmpty)
+                                  '"${quote.clientDecisionNote}"',
+                              ].join(' • '),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: context.appTextPrimary,
+                              ),
+                            ),
                           ],
-                        );
-                      },
+                        ],
+                      ),
                     ),
                   ],
                 ),
               ),
-            )
-          else if (quote.status == 'APROVADO' || quote.status == 'RECUSADO')
-            Container(
-              key: const Key('card_client_decision_receipt'),
-              margin: const EdgeInsets.only(bottom: 14),
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: context.appTint(statusColor, lightAlpha: 0.10, darkAlpha: 0.18),
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: context.appTintBorder(statusColor)),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(statusIcon, color: statusColor, size: 28),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          quote.status == 'APROVADO'
-                              ? 'Orçamento Aprovado com Sucesso!'
-                              : 'Resposta Enviada — Orçamento Recusado',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w800,
-                            color: context.appTextPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          quote.status == 'APROVADO'
-                              ? 'O estúdio já recebeu sua confirmação automaticamente. Se quiser combinar pagamento ou entrega agora, toque em Falar no WhatsApp abaixo.'
-                              : 'Sua resposta foi registrada e o estúdio já foi avisado. Caso queira um novo orçamento ajustado, chame no WhatsApp.',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: context.appTextSecondary,
-                            height: 1.4,
-                          ),
-                        ),
-                        if ((quote.clientDecisionBy ?? '').trim().isNotEmpty ||
-                            (quote.clientDecisionNote ?? '').trim().isNotEmpty) ...[
-                          const SizedBox(height: 8),
-                          Text(
-                            [
-                              if ((quote.clientDecisionBy ?? '').trim().isNotEmpty)
-                                'Por: ${quote.clientDecisionBy}',
-                              if ((quote.clientDecisionNote ?? '').trim().isNotEmpty)
-                                '"${quote.clientDecisionNote}"',
-                            ].join(' • '),
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: context.appTextPrimary,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
+          ],
+
+          // 5. AÇÕES COMPLEMENTARES (WHATSAPP + PDF)
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  key: const Key('btn_public_quote_aprovar_whatsapp'),
+                  onPressed: () => _abrirWhatsApp(quote),
+                  icon: const Icon(Icons.chat_rounded),
+                  label: Text(
+                    quote.isInteractive
+                        ? 'Falar no WhatsApp do Estúdio'
+                        : 'Aprovar Orçamento via WhatsApp',
                   ),
-                ],
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF16A34A),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    textStyle: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
+                  ),
+                ),
               ),
-            ),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  key: const Key('btn_public_quote_pdf'),
+                  onPressed: () => _baixarPdf(quote),
+                  icon: const Icon(Icons.picture_as_pdf_outlined, size: 19),
+                  label: const Text('Baixar / Imprimir Proposta (.PDF)'),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ],
 
-        // 5. AÇÕES COMPLEMENTARES (WHATSAPP + PDF)
-        Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          children: [
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                key: const Key('btn_public_quote_aprovar_whatsapp'),
-                onPressed: () => _abrirWhatsApp(quote),
-                icon: const Icon(Icons.chat_rounded),
-                label: Text(
-                  quote.isInteractive
-                      ? 'Falar no WhatsApp do Estúdio'
-                      : 'Aprovar Orçamento via WhatsApp',
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF16A34A),
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  textStyle: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
-                ),
-              ),
-            ),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                key: const Key('btn_public_quote_pdf'),
-                onPressed: () => _baixarPdf(quote),
-                icon: const Icon(Icons.picture_as_pdf_outlined, size: 19),
-                label: const Text('Baixar / Imprimir Proposta (.PDF)'),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 13),
-                ),
-              ),
-            ),
-          ],
-        ),
-
-        // 6. RODAPÉ WHITE-LABEL DO SEU ESTÚDIO (REDES SOCIAIS)
-        if (socials.isNotEmpty) ...[
+        // 6. RODAPÉ WHITE-LABEL DO SEU ESTÚDIO (REDES SOCIAIS CLICÁVEIS)
+        if (socials.isNotEmpty && !isClosed) ...[
           const SizedBox(height: 20),
           Wrap(
             alignment: WrapAlignment.center,
             spacing: 8,
             runSpacing: 8,
             children: socials.map((s) {
-              return Container(
-                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                decoration: BoxDecoration(
-                  color: context.appCardBg,
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: context.appBorder),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(_iconForSocial(s['key'] ?? ''), size: 15, color: context.appPrimary),
-                    const SizedBox(width: 6),
-                    Text(
-                      s['handle'] ?? '',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: context.appTextPrimary,
+              return InkWell(
+                onTap: () => _abrirCanalSocial(s),
+                borderRadius: BorderRadius.circular(999),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: context.appCardBg,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: context.appBorder),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(_iconForSocial(s['key'] ?? ''), size: 15, color: context.appPrimary),
+                      const SizedBox(width: 6),
+                      Text(
+                        s['handle'] ?? '',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: context.appTextPrimary,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               );
             }).toList(),

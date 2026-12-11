@@ -306,7 +306,15 @@ void main() {
     final saveBtn = find.byKey(const Key('btn_salvar_conjunto'));
     await tester.ensureVisible(saveBtn);
     await tester.tap(saveBtn);
-    await _pumpUntilLoaded(tester);
+    for (int i = 0; i < 35; i++) {
+      await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+      if (find.byKey(const Key('chip_filtro_conjuntos')).evaluate().isNotEmpty &&
+          find.byType(CircularProgressIndicator).evaluate().isEmpty) {
+        break;
+      }
+    }
+    await tester.pumpAndSettle();
 
     // Filtra por Conjuntos no Catálogo e verifica o card salvo
     await tester.tap(find.byKey(const Key('chip_filtro_conjuntos')));

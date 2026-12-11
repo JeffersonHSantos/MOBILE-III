@@ -29,6 +29,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
   List<Map<String, dynamic>> _produtos = [];
   String _busca = '';
   String _filtroTipo = 'TODOS'; // TODOS | PECAS | CONJUNTOS
+  int _validadePadraoDias = 15;
   bool _isLoading = true;
 
   @override
@@ -51,9 +52,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
 
   Future<void> _carregarProdutos() async {
     setState(() => _isLoading = true);
+    final validadeDias = await DbHelper.getValidadeOrcamentoPadraoDias();
     final list = await DbHelper.getAll('produtos');
     if (mounted) {
       setState(() {
+        _validadePadraoDias = validadeDias;
         _produtos = list;
         _isLoading = false;
       });
@@ -470,6 +473,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
     }
 
     if (!mounted) return;
+    final validadeDias = _validadePadraoDias;
     final nomeProjeto = (produto['nome'] ?? 'Projeto 3D').toString();
     final tempoMin = (produto['tempoImpressaoMinutos'] as num?)?.toInt() ?? 0;
     final exportData = QuoteExportData(
@@ -483,6 +487,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
       kitItems: kitItems,
       canalNome: (extra['canalNome'] ?? 'Venda Direta').toString(),
       formaPagamento: (extra['formaPagamento'] ?? 'Pix').toString(),
+      validadeDias: validadeDias,
       quantidadePecas: pecas,
       valorUnitario: pecas > 1 ? (valorMesa / pecas) : null,
       alturaMm: tech?.maxHeightMm,
@@ -503,7 +508,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
           'canalVendaId': 'canal_1',
           'formaPagamentoId': 'fp_1',
           'dataCriacao': DateTime.now().toIso8601String(),
-          'dataValidade': DateTime.now().add(const Duration(days: 15)).toIso8601String(),
+          'dataValidade': DateTime.now().add(Duration(days: validadeDias)).toIso8601String(),
           'valorTotal': valorMesa,
           'descontoAplicado': (isKit && valorOriginalSoma != null)
               ? (valorOriginalSoma - valorMesa).clamp(0.0, valorOriginalSoma)

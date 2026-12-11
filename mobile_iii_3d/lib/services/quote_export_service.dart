@@ -168,6 +168,7 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
         'g': double.parse(data.pesoGramas!.toStringAsFixed(2)),
       'fp': data.formaPagamento,
       'val': data.validadeDias,
+      'exp': DateTime.now().add(Duration(days: data.validadeDias.clamp(1, 365))).toIso8601String(),
     };
     final encoded = base64Url.encode(utf8.encode(jsonEncode(payload)));
     return 'https://mobile-iii-3d.web.app/orcamento?q=$encoded';

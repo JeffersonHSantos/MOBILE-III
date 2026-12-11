@@ -163,6 +163,7 @@ service cloud.firestore {
         )
         || (
           resource.data.status == 'PENDENTE'
+          && (!('expiresAt' in resource.data) || resource.data.expiresAt > request.time)
           && request.resource.data.status in ['APROVADO', 'RECUSADO']
           && request.resource.data.diff(resource.data).affectedKeys()
                .hasOnly(['status', 'clientDecisionAt', 'clientDecisionBy', 'clientDecisionNote'])

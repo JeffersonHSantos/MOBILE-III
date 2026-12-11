@@ -27,6 +27,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
   List<Map<String, dynamic>> _canaisVenda = [];
   List<Map<String, dynamic>> _formasPagamento = [];
   String _busca = '';
+  int _validadePadraoDias = 15;
   bool _isLoading = true;
 
   @override
@@ -51,6 +52,11 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
 
   Future<void> _carregarDados() async {
     setState(() => _isLoading = true);
+    final vencidos = await DbHelper.encerrarOrcamentosVencidos();
+    for (final v in vencidos) {
+      await PublicQuoteService.syncStatusFromErp(v['publicQuoteId']?.toString(), 'EXPIRADO');
+    }
+    final validadeDias = await DbHelper.getValidadeOrcamentoPadraoDias();
     final vendas = await DbHelper.getAll('vendas');
     final clientes = await DbHelper.getAll('clientes');
     final canais = await DbHelper.getAll('canais_venda');
@@ -58,6 +64,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
 
     if (!mounted) return;
     setState(() {
+      _validadePadraoDias = validadeDias;
       _vendas = vendas.reversed.toList();
       _clientes = clientes;
       _canaisVenda = canais;
@@ -109,7 +116,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       orElse: () => {'nome': 'Pix'},
     );
 
-    int validadeDias = 15;
+    int validadeDias = _validadePadraoDias;
     final criacao = DateTime.tryParse((orc['dataCriacao'] ?? '').toString());
     final validade = DateTime.tryParse((orc['dataValidade'] ?? '').toString());
     if (criacao != null && validade != null) {
@@ -370,7 +377,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       'canalVendaId': orc['canalVendaId'],
       'formaPagamentoId': orc['formaPagamentoId'],
       'dataCriacao': DateTime.now().toIso8601String(),
-      'dataValidade': DateTime.now().add(const Duration(days: 15)).toIso8601String(),
+      'dataValidade': DateTime.now().add(Duration(days: _validadePadraoDias)).toIso8601String(),
       'valorTotal': orc['valorTotal'],
       'descontoAplicado': orc['descontoAplicado'] ?? 0.0,
       'valorJaPago': 0.0,
@@ -525,12 +532,40 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     }
   }
 
+  Future<void> _renovarOrcamento(Map<String, dynamic> orc) async {
+    final orcId = orc['id'].toString();
+    final novaValidade = DateTime.now().add(Duration(days: _validadePadraoDias));
+    final updated = Map<String, dynamic>.from(orc);
+    updated['statusOrcamento'] = 'PENDENTE';
+    updated['dataValidade'] = novaValidade.toIso8601String();
+    await DbHelper.update('vendas', updated, orcId);
+
+    final pqId = orc['publicQuoteId']?.toString();
+    if (pqId != null && pqId.trim().isNotEmpty) {
+      await PublicQuoteService.renewPublicQuote(pqId, validadeDias: _validadePadraoDias);
+      await CloudSyncService.refreshPublicQuoteListeners();
+    }
+
+    await _carregarDados();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Orçamento "${orc['codigoOrcamento'] ?? ''}" renovado por +$_validadePadraoDias dias'
+            '${(pqId != null && pqId.trim().isNotEmpty) ? ' (link reativado!)' : ''}!',
+          ),
+          backgroundColor: AppColors.success,
+        ),
+      );
+    }
+  }
+
   List<Map<String, dynamic>> _filtrarPorStatus(String statusFiltro) {
     Iterable<Map<String, dynamic>> base = _vendas;
     if (statusFiltro == 'RECUSADO') {
       base = base.where((v) {
         final st = v['statusOrcamento'] ?? 'PENDENTE';
-        return st == 'RECUSADO' || st == 'CANCELADO';
+        return st == 'RECUSADO' || st == 'CANCELADO' || st == 'EXPIRADO';
       });
     } else if (statusFiltro != 'TODOS') {
       base = base.where((v) => (v['statusOrcamento'] ?? 'PENDENTE') == statusFiltro);
@@ -637,11 +672,23 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
         final thumbBytes = ImagePasteService.decodeBase64Safe(orc['thumbnailBase64']);
         final publicQuoteId = (orc['publicQuoteId'] ?? '').toString().trim();
         final clientFeedback = (orc['clientFeedback'] ?? '').toString().trim();
+        final dataValidade = DateTime.tryParse((orc['dataValidade'] ?? '').toString());
+        int? diasAteVencer;
+        if (dataValidade != null) {
+          final now = DateTime.now();
+          final today = DateTime(now.year, now.month, now.day);
+          final valDay = DateTime(dataValidade.year, dataValidade.month, dataValidade.day);
+          diasAteVencer = valDay.difference(today).inDays;
+        }
 
         Color badgeColor = AppColors.warningDark;
+        String badgeStatusText = statusOrc;
         if (statusOrc == 'APROVADO') badgeColor = AppColors.success;
-        if (statusOrc == 'RECUSADO' || statusOrc == 'CANCELADO') {
+        if (statusOrc == 'RECUSADO' || statusOrc == 'CANCELADO' || statusOrc == 'EXPIRADO') {
           badgeColor = AppColors.danger;
+        }
+        if (statusOrc == 'EXPIRADO') {
+          badgeStatusText = 'ENCERRADO';
         }
 
         return Card(
@@ -665,7 +712,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                             ),
                           ),
                           const SizedBox(width: 8),
-                          AppStatusBadge(label: statusOrc, color: badgeColor, compact: true),
+                          AppStatusBadge(label: badgeStatusText, color: badgeColor, compact: true),
                         ],
                       ),
                     ),
@@ -683,7 +730,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                       icon: Icon(Icons.copy_rounded, size: 18, color: context.appTextSecondary),
                       onPressed: () => _duplicarOrcamento(orc),
                     ),
-                    if (statusOrc == 'RECUSADO' || statusOrc == 'CANCELADO')
+                    if (statusOrc == 'RECUSADO' || statusOrc == 'CANCELADO' || statusOrc == 'EXPIRADO')
                       IconButton(
                         key: Key('btn_excluir_orc_${orc['id']}'),
                         tooltip: 'Excluir orçamento',
@@ -767,7 +814,11 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                     ),
                   ),
                 ],
-                if (jaPago > 0 || statusPag == 'PAGO' || publicQuoteId.isNotEmpty) ...[
+                if (jaPago > 0 ||
+                    statusPag == 'PAGO' ||
+                    publicQuoteId.isNotEmpty ||
+                    (statusOrc == 'PENDENTE' && dataValidade != null) ||
+                    (statusOrc == 'EXPIRADO' && dataValidade != null)) ...[
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 6,
@@ -782,11 +833,37 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                           icon: Icons.payments_outlined,
                           compact: true,
                         ),
+                      if (statusOrc == 'PENDENTE' && dataValidade != null && diasAteVencer != null)
+                        AppStatusBadge(
+                          label: diasAteVencer <= 0
+                              ? 'Vence hoje!'
+                              : diasAteVencer == 1
+                                  ? 'Vence amanhã'
+                                  : diasAteVencer <= 3
+                                      ? 'Vence em $diasAteVencer dias'
+                                      : 'Válido até ${DateFormat('dd/MM').format(dataValidade)}',
+                          color: diasAteVencer <= 1
+                              ? AppColors.danger
+                              : diasAteVencer <= 3
+                                  ? AppColors.warningDark
+                                  : AppColors.primary,
+                          icon: Icons.event_available_outlined,
+                          compact: true,
+                        ),
+                      if (statusOrc == 'EXPIRADO' && dataValidade != null)
+                        AppStatusBadge(
+                          label: 'Venceu em ${DateFormat('dd/MM/yyyy').format(dataValidade)}',
+                          color: AppColors.danger,
+                          icon: Icons.event_busy_rounded,
+                          compact: true,
+                        ),
                       if (publicQuoteId.isNotEmpty)
                         AppStatusBadge(
-                          label: 'Link Interativo ($publicQuoteId)',
-                          color: AppColors.cyan,
-                          icon: Icons.bolt_rounded,
+                          label: statusOrc == 'EXPIRADO'
+                              ? 'Link Encerrado ($publicQuoteId)'
+                              : 'Link Interativo ($publicQuoteId)',
+                          color: statusOrc == 'EXPIRADO' ? const Color(0xFF64748B) : AppColors.cyan,
+                          icon: statusOrc == 'EXPIRADO' ? Icons.link_off_rounded : Icons.bolt_rounded,
                           compact: true,
                         ),
                     ],
@@ -836,6 +913,18 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                               label: const Text('Aprovar'),
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: AppColors.success,
+                                foregroundColor: Colors.white,
+                              ),
+                            ),
+                          ],
+                          if (statusOrc == 'EXPIRADO') ...[
+                            ElevatedButton.icon(
+                              key: Key('btn_renovar_orc_${orc['id']}'),
+                              onPressed: () => _renovarOrcamento(orc),
+                              icon: const Icon(Icons.refresh_rounded, size: 17),
+                              label: Text('Renovar (+${_validadePadraoDias}d)'),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppColors.primary,
                                 foregroundColor: Colors.white,
                               ),
                             ),

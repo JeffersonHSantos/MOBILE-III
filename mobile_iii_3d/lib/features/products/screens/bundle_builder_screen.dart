@@ -242,6 +242,8 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
 
       if (!mounted) return;
       if (enviarOrcamentoApos) {
+        final validadeDias = await DbHelper.getValidadeOrcamentoPadraoDias();
+        if (!mounted) return;
         final kitLines = items
             .map((i) => PublicQuoteKitItem(
                   nome: i.nome,
@@ -258,6 +260,7 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
           kitItems: kitLines,
           canalNome: 'Venda Direta',
           formaPagamento: 'Pix',
+          validadeDias: validadeDias,
           quantidadePecas: 1,
           thumbnailBytes: _fotoBytes,
         );
@@ -276,7 +279,7 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
               'canalVendaId': 'canal_1',
               'formaPagamentoId': 'fp_1',
               'dataCriacao': DateTime.now().toIso8601String(),
-              'dataValidade': DateTime.now().add(const Duration(days: 15)).toIso8601String(),
+              'dataValidade': DateTime.now().add(Duration(days: validadeDias)).toIso8601String(),
               'valorTotal': calc.precoFinalConjunto,
               'descontoAplicado': calc.descontoAplicadoValor,
               'valorJaPago': 0.0,

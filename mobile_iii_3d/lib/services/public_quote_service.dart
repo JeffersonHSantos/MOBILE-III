@@ -102,9 +102,21 @@ class PublicQuoteData {
   bool get isInteractive => id != null && id!.isNotEmpty;
 
   bool get isExpired {
+    if (status == 'EXPIRADO') return true;
     if (status != 'PENDENTE') return false;
     if (expiresAt == null) return false;
     return expiresAt!.isBefore(DateTime.now());
+  }
+
+  bool get isClosedOrExpired => status == 'EXPIRADO' || status == 'CANCELADO' || isExpired;
+
+  /// Dias restantes até o vencimento (0 = vence hoje, < 0 = já venceu).
+  int? get diasRestantes {
+    if (expiresAt == null) return null;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final expDay = DateTime(expiresAt!.year, expiresAt!.month, expiresAt!.day);
+    return expDay.difference(today).inDays;
   }
 
   String? get alturaFormatadaCm {
@@ -252,6 +264,7 @@ class PublicQuoteData {
         alturaMm: (map['h'] as num?)?.toDouble(),
         formaPagamento: (map['fp'] ?? 'Pix').toString().trim(),
         validadeDias: ((map['val'] as num?)?.toInt() ?? 15).clamp(1, 365),
+        expiresAt: _parseDate(map['exp']),
       );
     } catch (_) {
       return null;
@@ -496,6 +509,31 @@ class PublicQuoteService {
       });
     } catch (e) {
       debugPrint('Aviso ao sincronizar status ERP → proposta pública: $e');
+    }
+  }
+
+  /// Renova a validade de uma proposta pública vencida, reativando o mesmo link no Firestore.
+  static Future<void> renewPublicQuote(
+    String? publicQuoteId, {
+    required int validadeDias,
+  }) async {
+    if (publicQuoteId == null ||
+        publicQuoteId.trim().isEmpty ||
+        !CloudSyncService.isCloudEnabledForUser ||
+        !CloudSyncService.canEditCurrentWorkspace) {
+      return;
+    }
+    try {
+      final now = DateTime.now();
+      final newExpires = now.add(Duration(days: validadeDias.clamp(1, 365)));
+      await FirebaseFirestore.instance.collection('public_quotes').doc(publicQuoteId.trim()).update({
+        'status': 'PENDENTE',
+        'validadeDias': validadeDias.clamp(1, 365),
+        'expiresAt': Timestamp.fromDate(newExpires),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } catch (e) {
+      debugPrint('Aviso ao renovar proposta pública ($publicQuoteId): $e');
     }
   }
 }

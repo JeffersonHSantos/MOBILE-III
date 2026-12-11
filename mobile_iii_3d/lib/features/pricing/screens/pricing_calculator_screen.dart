@@ -1316,6 +1316,9 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     );
   }
 
+  int get _validadeOrcamentoDias =>
+      ((_configGeral?['validadeOrcamentoDias'] as num?)?.toInt() ?? 15).clamp(1, 365);
+
   QuoteExportData _buildExportData(PricingCalculationResult calc) {
     final canal = _canaisVenda.firstWhere(
       (c) => c['id'] == _canalVendaSelecionadoId,
@@ -1344,6 +1347,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       valorFinal: precoMesa,
       canalNome: (canal['nome'] ?? 'Venda Direta').toString(),
       formaPagamento: (fp['nome'] ?? 'Pix').toString(),
+      validadeDias: _validadeOrcamentoDias,
       quantidadePecas: calc.quantidadePecasNaMesa,
       valorUnitario: precoUnit,
       alturaMm: _fichaTecnica?.maxHeightMm,
@@ -1392,7 +1396,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       'canalVendaId': _canalVendaSelecionadoId,
       'formaPagamentoId': _formaPagamentoSelecionadaId,
       'dataCriacao': DateTime.now().toIso8601String(),
-      'dataValidade': DateTime.now().add(const Duration(days: 15)).toIso8601String(),
+      'dataValidade': DateTime.now().add(Duration(days: _validadeOrcamentoDias)).toIso8601String(),
       'valorTotal': precoMesa,
       'descontoAplicado': 0.0,
       'valorJaPago': 0.0,
@@ -1561,7 +1565,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                       'canalVendaId': _canalVendaSelecionadoId,
                       'formaPagamentoId': _formaPagamentoSelecionadaId,
                       'dataCriacao': DateTime.now().toIso8601String(),
-                      'dataValidade': DateTime.now().add(const Duration(days: 15)).toIso8601String(),
+                      'dataValidade': DateTime.now().add(Duration(days: _validadeOrcamentoDias)).toIso8601String(),
                       'valorTotal': valorFinal,
                       'descontoAplicado': desconto,
                       'valorJaPago': sinal,
