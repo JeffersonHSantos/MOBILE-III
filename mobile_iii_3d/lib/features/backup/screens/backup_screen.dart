@@ -17,6 +17,7 @@ class _BackupScreenState extends State<BackupScreen> {
   bool _isImporting = false;
   String? _ultimoArquivoSalvo;
   String? _ultimoArquivoImportado;
+  String? _ultimoResumoImportacao;
 
   Future<void> _exportarArquivoJson() async {
     setState(() => _isExporting = true);
@@ -72,16 +73,23 @@ class _BackupScreenState extends State<BackupScreen> {
       final file = files.first;
       final bytes = await file.xFile.readAsBytes();
       final content = utf8.decode(bytes);
-      await DbHelper.importarBancoJson(content);
+      final resumo = await DbHelper.importarBancoJson(content);
+      final qtdOrc = resumo['vendas'] ?? 0;
+      final qtdCaixa = resumo['movimentacoes_caixa'] ?? 0;
+      final qtdFil = resumo['filamentos'] ?? 0;
+      final qtdImp = resumo['impressoras'] ?? 0;
+      final resumoTexto =
+          '$qtdOrc orçamento(s) • $qtdCaixa caixa/payback • $qtdFil filamento(s) • $qtdImp impressora(s)';
 
       if (mounted) {
         setState(() {
           _isImporting = false;
           _ultimoArquivoImportado = file.name;
+          _ultimoResumoImportacao = resumoTexto;
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Arquivo "${file.name}" importado e restaurado com sucesso!'),
+            content: Text('Backup "${file.name}" restaurado! $resumoTexto'),
             backgroundColor: const Color(0xFF10B981),
           ),
         );
@@ -139,7 +147,7 @@ class _BackupScreenState extends State<BackupScreen> {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              'Salve um arquivo .json com todo seu estoque, impressoras, clientes, orçamentos e financeiro, ou importe um arquivo para restaurar.',
+                              'Salve um arquivo .json com todo seu estoque, impressoras, clientes, produtos, orçamentos (pendentes, aprovados, recusados e cancelados), produção, caixa/payback, avarias e dados da empresa. Por segurança, login e senha nunca são salvos no backup.',
                               style: TextStyle(color: infoSub, fontSize: 13),
                             ),
                           ],
@@ -235,6 +243,13 @@ class _BackupScreenState extends State<BackupScreen> {
                             'Último arquivo importado: $_ultimoArquivoImportado',
                             style: const TextStyle(color: Color(0xFF10B981), fontSize: 12, fontWeight: FontWeight.w600),
                           ),
+                          if (_ultimoResumoImportacao != null) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              'Restaurado: $_ultimoResumoImportacao (login preservado)',
+                              style: TextStyle(color: infoSub, fontSize: 12),
+                            ),
+                          ],
                         ],
                       ],
                     ),

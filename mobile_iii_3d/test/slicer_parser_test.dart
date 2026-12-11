@@ -68,4 +68,55 @@ M84
     expect(result.filaments[1].colorHex, '#EC008C');
     expect(result.filaments[1].weightGrams, closeTo(5.50, 0.01));
   });
+
+  test('SlicerParserService preserves slot index and color when earlier AMS slot has 0g', () {
+    const gcode = '''
+; model printing time: 1h 0m 0s; total estimated time: 1h 5m 0s
+; total filament weight [g] : 0.00, 150.66, 0.00, 65.95
+; filament_colour = #000000;#FFFFFF;#00FF00;#FF0000
+; filament_type = PLA;PLA;PLA;PETG
+T1
+T3
+''';
+
+    final result = SlicerParserService.parseGcodeString(gcode, 'skip_zero_slots.gcode');
+    expect(result.totalTimeMinutes, 65);
+    expect(result.timeIncludesChanges, isTrue);
+    expect(result.filamentChanges, 0);
+    expect(result.totalWeightGrams, closeTo(216.61, 0.001));
+    expect(result.filaments.length, 2);
+    expect(result.filaments[0].slotIndex, 2);
+    expect(result.filaments[0].colorHex, '#FFFFFF');
+    expect(result.filaments[0].weightGrams, closeTo(150.66, 0.001));
+    expect(result.filaments[1].slotIndex, 4);
+    expect(result.filaments[1].colorHex, '#FF0000');
+    expect(result.filaments[1].material, 'PETG');
+    expect(result.filaments[1].weightGrams, closeTo(65.95, 0.001));
+  });
+
+  test('SlicerParserService detects plateCopies from 3MF single-plate objects (ignoring skipped)', () {
+    const sliceInfoXml = '''<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <plate>
+    <metadata key="prediction" value="7200"/>
+    <object identify_id="1" name="MiniJesus_1" skipped="false"/>
+    <object identify_id="2" name="MiniJesus_2" skipped="false"/>
+    <object identify_id="3" name="MiniJesus_3" skipped="false"/>
+    <object identify_id="4" name="MiniJesus_4" skipped="true"/>
+    <filament id="1" type="PLA" color="#FFFFFF" used_g="45.00"/>
+  </plate>
+</config>''';
+
+    final archive = Archive()
+      ..addFile(ArchiveFile(
+        'Metadata/slice_info.config',
+        sliceInfoXml.length,
+        utf8.encode(sliceInfoXml),
+      ));
+    final zipBytes = Uint8List.fromList(ZipEncoder().encode(archive));
+    final result = SlicerParserService.parse3mfBytes(zipBytes, 'mini_lote.3mf');
+
+    expect(result.plateCopies, 3);
+    expect(result.totalTimeMinutes, 120);
+  });
 }

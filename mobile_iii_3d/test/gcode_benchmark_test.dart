@@ -158,4 +158,104 @@ void main() {
     expect(calc.custoComMargemFalha, closeTo(63.50, 0.01));
     expect(calc.precoVendaDiretaSugerido, closeTo(127.90, 0.01));
   });
+
+  test('Benchmark HHAsthntHr_WnznhtWYnf_PLA_1d14h31m-27.gcode (~200MB) vs ZoomCalc3D (paridade exata)', () {
+    const filePath = r'D:\code\MOBILE-III\testes precificação\HHAsthntHr_WnznhtWYnf_PLA_1d14h31m-27.gcode';
+    final file = File(filePath);
+    if (!file.existsSync()) return;
+
+    final bytes = file.readAsBytesSync();
+    final parsed = SlicerParserService.parseGcodeBytes(
+      bytes,
+      'HHAsthntHr_WnznhtWYnf_PLA_1d14h31m-27.gcode',
+    );
+
+    // Tempo real: 1d 14h 31m 16s = 2311 min (já inclui as 369 trocas AMS) e 27 peças na mesa
+    expect(parsed.totalTimeMinutes, 2311);
+    expect(parsed.timeIncludesChanges, isTrue);
+    expect(parsed.filamentChanges, 0);
+    expect(parsed.plateCopies, 27);
+
+    // Metadados ricos extraídos do cabeçalho/config do Bambu Studio
+    expect(parsed.printerModel, 'Bambu Lab A1');
+    expect(parsed.printProfileName, 'MINI_JESUS');
+    expect(parsed.maxHeightMm, closeTo(54.60, 0.01));
+    expect(parsed.techSheet?.alturaFormatadaCm, '5,5 cm');
+    expect(parsed.techSheet?.nozzleDiameterMm, closeTo(0.4, 0.01));
+    expect(parsed.techSheet?.layerHeightMm, closeTo(0.16, 0.001));
+    expect(parsed.techSheet?.totalLayers, 340);
+    expect(parsed.techSheet?.infillDensity, '15%');
+    expect(parsed.techSheet?.infillPattern, 'gyroid');
+    expect(parsed.techSheet?.wallLoops, 3);
+    expect(parsed.techSheet?.hasSupport, isTrue);
+    expect(parsed.techSheet?.hasBrim, isTrue);
+
+    // 4 filamentos sem arredondamento + custos/perfis vindos do Bambu Studio
+    expect(parsed.totalWeightGrams, closeTo(432.03, 0.001));
+    expect(parsed.filaments.length, 4);
+    expect(parsed.filaments[0].weightGrams, closeTo(150.66, 0.001));
+    expect(parsed.filaments[0].colorHex, '#FFFFFF');
+    expect(parsed.filaments[0].costPerKg, closeTo(115.46, 0.01));
+    expect(parsed.filaments[0].profileName, contains('BRANCO'));
+    expect(parsed.filaments[1].weightGrams, closeTo(92.30, 0.001));
+    expect(parsed.filaments[1].colorHex, '#F5F5DC');
+    expect(parsed.filaments[1].costPerKg, closeTo(123.98, 0.01));
+    expect(parsed.filaments[2].weightGrams, closeTo(123.12, 0.001));
+    expect(parsed.filaments[2].colorHex, '#8B4513');
+    expect(parsed.filaments[2].costPerKg, closeTo(99.00, 0.01));
+    expect(parsed.filaments[3].weightGrams, closeTo(65.95, 0.001));
+    expect(parsed.filaments[3].colorHex, '#FF0000');
+    expect(parsed.filaments[3].costPerKg, closeTo(129.90, 0.01));
+    expect(parsed.filaments[3].vendor, 'Masterprint');
+
+    // Paridade exata com zoomcalc3d_backup_2026-12-10.json e CSV (125% margem)
+    const precosZoomPorHex = {
+      '#FFFFFF': 115.46,
+      '#F5F5DC': 123.98,
+      '#8B4513': 99.00,
+      '#FF0000': 129.90,
+    };
+
+    final slotsZoom = parsed.filaments
+        .map((pf) => FilamentCostItem(
+              nomeCor: '${pf.material} ${pf.colorHex}',
+              material: pf.material,
+              precoPorQuilo: precosZoomPorHex[pf.colorHex.toUpperCase()] ?? 100.0,
+              pesoGramas: pf.weightGrams,
+              slotAms: pf.slotIndex,
+              colorHex: pf.colorHex,
+            ))
+        .toList();
+
+    final calcZoom = PricingCalculatorService.calculate(
+      filamentos: slotsZoom,
+      pesoPurgaSuporteGramas: 0.0,
+      quantidadeTrocasFilamento: parsed.timeIncludesChanges ? 0 : parsed.filamentChanges,
+      insumos: [],
+      tempoImpressaoFatiadorMinutos: parsed.totalTimeMinutes,
+      potenciaWatts: 160,
+      valorKwh: 1.3,
+      valorAquisicaoImpressora: 3570.0,
+      vidaUtilHoras: 4000,
+      custoManutencaoHora: 1.7,
+      tempoMaoDeObraMinutos: 0,
+      valorHoraMaoDeObra: 25.0,
+      taxaFalhaPercentual: 10.0,
+      margemLucroPercentual: 125.0,
+      lucroMinimoProjeto: 15.0,
+      taxaImpostoPercentual: 0.0,
+      quantidadePecasNaMesa: parsed.plateCopies,
+    );
+
+    expect(calcZoom.tempoTotalEfetivoMinutos, 2311);
+    expect(calcZoom.quantidadePecasNaMesa, 27);
+    expect(calcZoom.custoTotalFilamentos, closeTo(49.5943, 0.001));
+    expect(calcZoom.custoEnergia, closeTo(8.0115, 0.001));
+    expect(calcZoom.custoDepreciacaoManutencao, closeTo(99.8544, 0.001));
+    expect(calcZoom.custoComMargemFalha, closeTo(173.2063, 0.001));
+    expect(calcZoom.lucroLiquidoEstimado, closeTo(216.5079, 0.001));
+    expect(calcZoom.precoVendaDiretaSugerido, closeTo(389.7142, 0.001));
+    expect(calcZoom.custoUnitarioComFalha, closeTo(173.2063 / 27, 0.001));
+    expect(calcZoom.precoVendaDiretaUnitario, closeTo(389.7142 / 27, 0.001));
+  });
 }

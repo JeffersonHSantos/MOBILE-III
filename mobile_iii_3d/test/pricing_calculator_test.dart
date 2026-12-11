@@ -155,4 +155,75 @@ void main() {
     expect(vasoAms.custoComMargemFalha, closeTo(56.25, 0.01));
     expect(vasoAms.precoVendaDiretaSugerido, closeTo(112.50, 0.02));
   });
+
+  test('applyCommercialRounding formats psychological commercial prices (,90 and ,99) without losing margin', () {
+    expect(PricingCalculatorService.applyCommercialRounding(49.12, CommercialRoundingMode.none), 49.12);
+    expect(PricingCalculatorService.applyCommercialRounding(49.12, CommercialRoundingMode.ending90), closeTo(49.90, 0.001));
+    expect(PricingCalculatorService.applyCommercialRounding(49.90, CommercialRoundingMode.ending90), closeTo(49.90, 0.001));
+    expect(PricingCalculatorService.applyCommercialRounding(49.91, CommercialRoundingMode.ending90), closeTo(50.90, 0.001));
+    expect(PricingCalculatorService.applyCommercialRounding(389.7142, CommercialRoundingMode.ending90), closeTo(389.90, 0.001));
+
+    expect(PricingCalculatorService.applyCommercialRounding(49.12, CommercialRoundingMode.ending99), closeTo(49.99, 0.001));
+    expect(PricingCalculatorService.applyCommercialRounding(49.99, CommercialRoundingMode.ending99), closeTo(49.99, 0.001));
+    expect(PricingCalculatorService.applyCommercialRounding(50.00, CommercialRoundingMode.ending99), closeTo(50.99, 0.001));
+    expect(PricingCalculatorService.applyCommercialRounding(389.7142, CommercialRoundingMode.ending99), closeTo(389.99, 0.001));
+  });
+
+  test('PricingCalculatorService computes unit and batch prices correctly with quantidadePecasNaMesa', () {
+    final result = PricingCalculatorService.calculate(
+      filamentos: [
+        FilamentCostItem(
+          nomeCor: 'Branco',
+          material: 'PLA',
+          precoPorQuilo: 115.46,
+          pesoGramas: 150.66,
+        ),
+        FilamentCostItem(
+          nomeCor: 'Bege',
+          material: 'PLA',
+          precoPorQuilo: 123.98,
+          pesoGramas: 92.30,
+        ),
+        FilamentCostItem(
+          nomeCor: 'Marrom',
+          material: 'PLA',
+          precoPorQuilo: 93.98,
+          pesoGramas: 123.12,
+        ),
+        FilamentCostItem(
+          nomeCor: 'Vermelho',
+          material: 'PLA',
+          precoPorQuilo: 113.01,
+          pesoGramas: 65.95,
+        ),
+      ],
+      pesoPurgaSuporteGramas: 0.0,
+      quantidadeTrocasFilamento: 0,
+      insumos: [],
+      tempoImpressaoFatiadorMinutos: 2311,
+      potenciaWatts: 160,
+      valorKwh: 1.3,
+      valorAquisicaoImpressora: 3570.0,
+      vidaUtilHoras: 4000,
+      custoManutencaoHora: 1.7,
+      tempoMaoDeObraMinutos: 0,
+      valorHoraMaoDeObra: 25.0,
+      taxaFalhaPercentual: 10.0,
+      margemLucroPercentual: 100.0,
+      lucroMinimoProjeto: 15.0,
+      comissaoMarketplacePercentual: 14.0,
+      taxaFixaMarketplace: 4.0,
+      taxaImpostoPercentual: 0.0,
+      quantidadePecasNaMesa: 27,
+    );
+
+    expect(result.quantidadePecasNaMesa, 27);
+    expect(result.custoComMargemFalha, closeTo(171.30, 0.01));
+    expect(result.custoUnitarioComFalha, closeTo(6.34, 0.01));
+    expect(result.precoVendaDiretaSugerido, closeTo(342.60, 0.01));
+    expect(result.precoVendaDiretaUnitario, closeTo(12.69, 0.01));
+    // Shopee 14% + R$4 fixo: lote completo vs unitário avulso
+    expect(result.precoMarketplaceSugerido, closeTo((342.6023 + 4.0) / 0.86, 0.02));
+    expect(result.precoMarketplaceUnitarioAvulso, closeTo((12.6890 + 4.0) / 0.86, 0.02));
+  });
 }

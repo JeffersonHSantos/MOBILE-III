@@ -1,3 +1,9 @@
+enum CommercialRoundingMode {
+  none,
+  ending90,
+  ending99,
+}
+
 class FilamentCostItem {
   final String? filamentoId;
   final String nomeCor;
@@ -53,9 +59,11 @@ class PricingCalculationResult {
   final double custoComMargemFalha;
   final double precoVendaDiretaSugerido;
   final double precoMarketplaceSugerido;
+  final double precoMarketplaceUnitarioAvulso;
   final double lucroLiquidoEstimado;
   final int tempoTotalEfetivoMinutos;
   final int tempoAdicionalTrocasMinutos;
+  final int quantidadePecasNaMesa;
 
   PricingCalculationResult({
     required this.custoFilamentosImpressos,
@@ -69,13 +77,37 @@ class PricingCalculationResult {
     required this.custoComMargemFalha,
     required this.precoVendaDiretaSugerido,
     required this.precoMarketplaceSugerido,
+    required this.precoMarketplaceUnitarioAvulso,
     required this.lucroLiquidoEstimado,
     required this.tempoTotalEfetivoMinutos,
     required this.tempoAdicionalTrocasMinutos,
+    this.quantidadePecasNaMesa = 1,
   });
+
+  int get _divisor => quantidadePecasNaMesa > 0 ? quantidadePecasNaMesa : 1;
+  double get custoBaseUnitario => custoBaseTotal / _divisor;
+  double get custoUnitarioComFalha => custoComMargemFalha / _divisor;
+  double get precoVendaDiretaUnitario => precoVendaDiretaSugerido / _divisor;
+  double get precoMarketplaceUnitarioLote => precoMarketplaceSugerido / _divisor;
+  double get lucroLiquidoUnitario => lucroLiquidoEstimado / _divisor;
+  double get tempoUnitarioMinutos => tempoTotalEfetivoMinutos / _divisor;
 }
 
 class PricingCalculatorService {
+  /// Aplica preço comercial (psicológico) terminando em ,90 ou ,99 sem nunca reduzir o preço calculado.
+  static double applyCommercialRounding(
+    double value,
+    CommercialRoundingMode mode,
+  ) {
+    if (mode == CommercialRoundingMode.none || value <= 0) return value;
+    final targetCents = mode == CommercialRoundingMode.ending90 ? 90 : 99;
+    final totalCents = (value * 100).round();
+    final reais = totalCents ~/ 100;
+    final remCents = totalCents % 100;
+    final finalReais = remCents <= targetCents ? reais : reais + 1;
+    return finalReais + (targetCents / 100.0);
+  }
+
   /// Calcula a precificação completa blindada contra prejuízos
   static PricingCalculationResult calculate({
     // Filamentos e Multicor / AMS
@@ -108,7 +140,9 @@ class PricingCalculatorService {
     double taxaFixaMarketplace = 0.0,
     double taxaPagamentoPercentual = 0.0,
     double taxaImpostoPercentual = 0.0,
+    int quantidadePecasNaMesa = 1,
   }) {
+    final pecas = quantidadePecasNaMesa < 1 ? 1 : quantidadePecasNaMesa;
     // 1. Tempo adicional de trocas no AMS
     final tempoAdicionalTrocasMinutos = ((quantidadeTrocasFilamento * segundosPorTroca) / 60.0).round();
     final tempoTotalEfetivoMinutos = tempoImpressaoFatiadorMinutos + tempoAdicionalTrocasMinutos;
@@ -166,11 +200,14 @@ class PricingCalculatorService {
     final precoVendaDiretaSugerido =
         custoComMargemFalha + lucroAplicado + lucroInsumosExtra;
 
-    // 10. Preço com Margem de Marketplace
+    // 10. Preço com Margem de Marketplace (lote completo e unitário avulso protegendo taxa fixa)
     final totalDeducoesTaxas = (comissaoMarketplacePercentual + taxaPagamentoPercentual + taxaImpostoPercentual) / 100.0;
     double precoMarketplaceSugerido = precoVendaDiretaSugerido;
+    final precoDiretoUnitario = precoVendaDiretaSugerido / pecas;
+    double precoMarketplaceUnitarioAvulso = precoDiretoUnitario;
     if (totalDeducoesTaxas < 1.0) {
       precoMarketplaceSugerido = (precoVendaDiretaSugerido + taxaFixaMarketplace) / (1.0 - totalDeducoesTaxas);
+      precoMarketplaceUnitarioAvulso = (precoDiretoUnitario + taxaFixaMarketplace) / (1.0 - totalDeducoesTaxas);
     }
 
     final lucroLiquidoEstimado = precoVendaDiretaSugerido - custoComMargemFalha;
@@ -187,9 +224,11 @@ class PricingCalculatorService {
       custoComMargemFalha: custoComMargemFalha,
       precoVendaDiretaSugerido: precoVendaDiretaSugerido,
       precoMarketplaceSugerido: precoMarketplaceSugerido,
+      precoMarketplaceUnitarioAvulso: precoMarketplaceUnitarioAvulso,
       lucroLiquidoEstimado: lucroLiquidoEstimado,
       tempoTotalEfetivoMinutos: tempoTotalEfetivoMinutos,
       tempoAdicionalTrocasMinutos: tempoAdicionalTrocasMinutos,
+      quantidadePecasNaMesa: pecas,
     );
   }
 }

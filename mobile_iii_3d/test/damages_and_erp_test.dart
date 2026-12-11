@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_iii_3d/database/db_helper.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -184,12 +186,98 @@ void main() {
     expect((prodAtual!['estoqueProntoUnidades'] as num).toInt(), 2);
   });
 
-  test('DbHelper exportar e importar JSON', () async {
+  test('DbHelper exportar e importar JSON exclui login/senha e preserva todos orçamentos e payback', () async {
+    // Garante usuário local + usuário com senha única para confirmar que nunca vaza nem é sobrescrito
+    await DbHelper.ensureDemoUser();
+    try {
+      await DbHelper.registerUser(
+        email: 'sigilo_backup@teste.com',
+        password: 'SENHA_SUPER_SECRETA_XYZ',
+        name: 'Usuário Sigilo',
+      );
+    } catch (_) {}
+
+    // Cria orçamentos em TODOS os status + produção + lançamento de caixa (payback) + impressora
+    await DbHelper.insert('impressoras', {
+      'id': 'imp_bkp_1',
+      'nome': 'Bambu Lab A1 Backup',
+      'potenciaWatts': 160,
+      'valorAquisicao': 3570.0,
+      'vidaUtilHoras': 4000,
+      'custoManutencaoHora': 1.7,
+    });
+    for (final st in ['PENDENTE', 'APROVADO', 'RECUSADO', 'CANCELADO']) {
+      await DbHelper.insert('vendas', {
+        'id': 'orc_bkp_$st',
+        'codigoOrcamento': 'ORC-$st',
+        'valorTotal': 100.0,
+        'statusOrcamento': st,
+        'statusProducao': st == 'APROVADO' ? 'CONCLUIDO' : 'ORCAMENTO',
+        'statusPagamento': st == 'APROVADO' ? 'PAGO' : 'PENDENTE',
+        'observacoes': 'Orçamento teste $st',
+      });
+    }
+    await DbHelper.insert('movimentacoes_caixa', {
+      'id': 'cx_bkp_1',
+      'tipo': 'ENTRADA',
+      'categoria': 'VENDA',
+      'referenciaId': 'orc_bkp_APROVADO',
+      'descricao': 'Recebimento Payback Teste',
+      'valor': 357.0,
+      'dataMovimentacao': DateTime.now().toIso8601String(),
+      'status': 'PAGO',
+    });
+
     final jsonStr = await DbHelper.exportarBancoJson();
     expect(jsonStr, isNotEmpty);
-    expect(jsonStr, contains('filamentos'));
-    expect(jsonStr, contains('impressoras'));
 
-    expect(() async => await DbHelper.importarBancoJson(jsonStr), returnsNormally);
+    // 1. NUNCA pode conter tabela usuarios, campo senha, e-mail de login ou senha
+    final decoded = jsonDecode(jsonStr) as Map<String, dynamic>;
+    expect(decoded.containsKey('usuarios'), isFalse);
+    expect(jsonStr, isNot(contains('"usuarios"')));
+    expect(jsonStr, isNot(contains('"senha"')));
+    expect(jsonStr, isNot(contains('admin@teste.com')));
+    expect(jsonStr, isNot(contains('sigilo_backup@teste.com')));
+    expect(jsonStr, isNot(contains('SENHA_SUPER_SECRETA_XYZ')));
+    expect(decoded['backup_meta']?['incluiCredenciais'], isFalse);
+
+    // 2. Limpa tudo e restaura do JSON: orçamentos (todos status) e payback devem voltar intactos
+    await DbHelper.limparTodosDados();
+    expect(await DbHelper.getAll('vendas'), isEmpty);
+    expect(await DbHelper.getAll('movimentacoes_caixa'), isEmpty);
+
+    final resumo = await DbHelper.importarBancoJson(jsonStr);
+    expect(resumo['vendas'], greaterThanOrEqualTo(4));
+    expect(resumo['movimentacoes_caixa'], greaterThanOrEqualTo(1));
+
+    final vendasRestauradas = await DbHelper.getAll('vendas');
+    for (final st in ['PENDENTE', 'APROVADO', 'RECUSADO', 'CANCELADO']) {
+      expect(
+        vendasRestauradas.any((v) => v['id'] == 'orc_bkp_$st' && v['statusOrcamento'] == st),
+        isTrue,
+        reason: 'Orçamento com status $st deve ser restaurado',
+      );
+    }
+
+    final caixaRestaurado = await DbHelper.getAll('movimentacoes_caixa');
+    expect(
+      caixaRestaurado.any((m) => m['id'] == 'cx_bkp_1' && (m['valor'] as num).toDouble() == 357.0),
+      isTrue,
+    );
+
+    // 3. Importar backup antigo que ainda continha 'usuarios' deve ignorar 'usuarios' sem quebrar
+    final legacyFile = File(r'D:\code\MOBILE-III\testes precificação\backup_3d_erp_2026-12-10_1919.json');
+    if (legacyFile.existsSync()) {
+      final usuariosAntes = await DbHelper.getAll('usuarios');
+      final legacyResumo = await DbHelper.importarBancoJson(legacyFile.readAsStringSync());
+      expect(legacyResumo['vendas'], 3);
+      expect(legacyResumo['movimentacoes_caixa'], 1);
+      expect(legacyResumo['historico_producao'], 1);
+      expect(legacyResumo['filamentos'], 18);
+
+      final usuariosDepois = await DbHelper.getAll('usuarios');
+      expect(usuariosDepois.length, usuariosAntes.length);
+      expect(usuariosDepois.any((u) => u['email'] == 'jefff.jhs@gmail.com'), isFalse);
+    }
   });
 }

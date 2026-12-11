@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
 import '../../../utils/number_parser.dart';
 import '../../../widgets/barcode_scanner_modal.dart';
+import '../../../widgets/filament_color_picker.dart';
 
 class FilamentsScreen extends StatefulWidget {
   final int initialTabIndex;
@@ -64,76 +65,92 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     final pesoInicialCtrl = TextEditingController(text: '1000');
     final precoCtrl = TextEditingController(text: '120.00');
     final codigoBarrasCtrl = TextEditingController();
+    String selectedCorHex = '#111827';
+    String lastAutoCorNome = 'Preto';
 
     await showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Cadastrar Novo Carretel'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextFormField(controller: marcaCtrl, decoration: const InputDecoration(labelText: 'Marca')),
-              const SizedBox(height: 8),
-              TextFormField(controller: matCtrl, decoration: const InputDecoration(labelText: 'Material (PLA, PETG, TPU...)')),
-              const SizedBox(height: 8),
-              TextFormField(controller: corCtrl, decoration: const InputDecoration(labelText: 'Nome da Cor')),
-              const SizedBox(height: 8),
-              TextFormField(
-                controller: pesoInicialCtrl,
-                decoration: const InputDecoration(labelText: 'Peso Inicial (g)'),
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              ),
-              const SizedBox(height: 8),
-              TextFormField(
-                controller: precoCtrl,
-                decoration: const InputDecoration(labelText: 'Preço Pago (R\$)'),
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              ),
-              const SizedBox(height: 8),
-              TextFormField(
-                controller: codigoBarrasCtrl,
-                decoration: InputDecoration(
-                  labelText: 'Código de Barras / EAN (Opcional)',
-                  suffixIcon: IconButton(
-                    tooltip: 'Bipar código',
-                    icon: const Icon(Icons.qr_code_scanner_rounded),
-                    onPressed: () async {
-                      final code = await showBarcodeScannerModal(ctx);
-                      if (code != null && code.isNotEmpty) {
-                        codigoBarrasCtrl.text = code;
-                      }
-                    },
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) => AlertDialog(
+          title: const Text('Cadastrar Novo Carretel'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextFormField(controller: marcaCtrl, decoration: const InputDecoration(labelText: 'Marca')),
+                const SizedBox(height: 8),
+                TextFormField(controller: matCtrl, decoration: const InputDecoration(labelText: 'Material (PLA, PETG, TPU...)')),
+                const SizedBox(height: 8),
+                TextFormField(controller: corCtrl, decoration: const InputDecoration(labelText: 'Nome da Cor')),
+                const SizedBox(height: 10),
+                FilamentColorField(
+                  selectedHex: selectedCorHex,
+                  onColorChanged: (hex) => setDlgState(() => selectedCorHex = hex),
+                  onSuggestedName: (suggested) {
+                    final current = corCtrl.text.trim();
+                    if (current.isEmpty || current == lastAutoCorNome) {
+                      corCtrl.text = suggested;
+                      lastAutoCorNome = suggested;
+                    }
+                  },
+                ),
+                const SizedBox(height: 8),
+                TextFormField(
+                  controller: pesoInicialCtrl,
+                  decoration: const InputDecoration(labelText: 'Peso Inicial (g)'),
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                ),
+                const SizedBox(height: 8),
+                TextFormField(
+                  controller: precoCtrl,
+                  decoration: const InputDecoration(labelText: 'Preço Pago (R\$)'),
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                ),
+                const SizedBox(height: 8),
+                TextFormField(
+                  controller: codigoBarrasCtrl,
+                  decoration: InputDecoration(
+                    labelText: 'Código de Barras / EAN (Opcional)',
+                    suffixIcon: IconButton(
+                      tooltip: 'Bipar código',
+                      icon: const Icon(Icons.qr_code_scanner_rounded),
+                      onPressed: () async {
+                        final code = await showBarcodeScannerModal(ctx);
+                        if (code != null && code.isNotEmpty) {
+                          codigoBarrasCtrl.text = code;
+                        }
+                      },
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            ElevatedButton(
+              onPressed: () async {
+                final peso = NumberParser.parseDouble(pesoInicialCtrl.text, 1000.0);
+                final preco = NumberParser.parseDouble(precoCtrl.text, 100.0);
+                await DbHelper.insert('filamentos', {
+                  'marca': marcaCtrl.text.trim(),
+                  'material': matCtrl.text.trim(),
+                  'corNome': corCtrl.text.trim(),
+                  'corHex': selectedCorHex,
+                  'pesoInicialGramas': peso,
+                  'pesoAtualGramas': peso,
+                  'precoPago': preco,
+                  'codigoBarrasEan': codigoBarrasCtrl.text.trim(),
+                  'alertaEstoqueMinimoGramas': 150.0,
+                });
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+                await _carregarDados();
+              },
+              child: const Text('Salvar Carretel'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-          ElevatedButton(
-            onPressed: () async {
-              final peso = NumberParser.parseDouble(pesoInicialCtrl.text, 1000.0);
-              final preco = NumberParser.parseDouble(precoCtrl.text, 100.0);
-              await DbHelper.insert('filamentos', {
-                'marca': marcaCtrl.text.trim(),
-                'material': matCtrl.text.trim(),
-                'corNome': corCtrl.text.trim(),
-                'corHex': '#111827',
-                'pesoInicialGramas': peso,
-                'pesoAtualGramas': peso,
-                'precoPago': preco,
-                'codigoBarrasEan': codigoBarrasCtrl.text.trim(),
-                'alertaEstoqueMinimoGramas': 150.0,
-              });
-              if (!ctx.mounted) return;
-              Navigator.pop(ctx);
-              await _carregarDados();
-            },
-            child: const Text('Salvar Carretel'),
-          ),
-        ],
       ),
     );
   }
@@ -233,7 +250,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
       text: ((filamento['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0).toStringAsFixed(0),
     );
     final pesoAtualCtrl = TextEditingController(
-      text: ((filamento['pesoAtualGramas'] as num?)?.toDouble() ?? 1000.0).toStringAsFixed(1),
+      text: ((filamento['pesoAtualGramas'] as num?)?.toDouble() ?? 1000.0).toStringAsFixed(2),
     );
     final precoCtrl = TextEditingController(
       text: ((filamento['precoPago'] as num?)?.toDouble() ?? 100.0).toStringAsFixed(2),
@@ -244,106 +261,117 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     final codigoBarrasCtrl = TextEditingController(
       text: (filamento['codigoBarrasEan'] ?? '').toString(),
     );
+    String selectedCorHex = FilamentColorUtils.toHex(
+      FilamentColorUtils.parseHex(filamento['corHex']?.toString()),
+    );
 
     await showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Editar Filamento'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextFormField(controller: marcaCtrl, decoration: const InputDecoration(labelText: 'Marca')),
-              const SizedBox(height: 8),
-              TextFormField(controller: matCtrl, decoration: const InputDecoration(labelText: 'Material (PLA, PETG, TPU...)')),
-              const SizedBox(height: 8),
-              TextFormField(controller: corCtrl, decoration: const InputDecoration(labelText: 'Nome da Cor')),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextFormField(
-                      controller: pesoInicialCtrl,
-                      decoration: const InputDecoration(labelText: 'Peso Inicial (g)'),
-                      keyboardType: TextInputType.number,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) => AlertDialog(
+          title: const Text('Editar Filamento'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextFormField(controller: marcaCtrl, decoration: const InputDecoration(labelText: 'Marca')),
+                const SizedBox(height: 8),
+                TextFormField(controller: matCtrl, decoration: const InputDecoration(labelText: 'Material (PLA, PETG, TPU...)')),
+                const SizedBox(height: 8),
+                TextFormField(controller: corCtrl, decoration: const InputDecoration(labelText: 'Nome da Cor')),
+                const SizedBox(height: 10),
+                FilamentColorField(
+                  selectedHex: selectedCorHex,
+                  onColorChanged: (hex) => setDlgState(() => selectedCorHex = hex),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextFormField(
+                        controller: pesoInicialCtrl,
+                        decoration: const InputDecoration(labelText: 'Peso Inicial (g)'),
+                        keyboardType: TextInputType.number,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextFormField(
-                      controller: pesoAtualCtrl,
-                      decoration: const InputDecoration(labelText: 'Saldo Atual (g)'),
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextFormField(
+                        controller: pesoAtualCtrl,
+                        decoration: const InputDecoration(labelText: 'Saldo Atual (g)'),
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      ),
                     ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextFormField(
-                      controller: precoCtrl,
-                      decoration: const InputDecoration(labelText: 'Preço Pago (R\$)'),
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextFormField(
+                        controller: precoCtrl,
+                        decoration: const InputDecoration(labelText: 'Preço Pago (R\$)'),
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextFormField(
-                      controller: alertaCtrl,
-                      decoration: const InputDecoration(labelText: 'Alerta Mín. (g)'),
-                      keyboardType: TextInputType.number,
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextFormField(
+                        controller: alertaCtrl,
+                        decoration: const InputDecoration(labelText: 'Alerta Mín. (g)'),
+                        keyboardType: TextInputType.number,
+                      ),
                     ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              TextFormField(
-                controller: codigoBarrasCtrl,
-                decoration: InputDecoration(
-                  labelText: 'Código de Barras / EAN (Opcional)',
-                  suffixIcon: IconButton(
-                    tooltip: 'Bipar código',
-                    icon: const Icon(Icons.qr_code_scanner_rounded),
-                    onPressed: () async {
-                      final code = await showBarcodeScannerModal(ctx);
-                      if (code != null && code.isNotEmpty) {
-                        codigoBarrasCtrl.text = code;
-                      }
-                    },
+                  ],
+                ),
+                const SizedBox(height: 8),
+                TextFormField(
+                  controller: codigoBarrasCtrl,
+                  decoration: InputDecoration(
+                    labelText: 'Código de Barras / EAN (Opcional)',
+                    suffixIcon: IconButton(
+                      tooltip: 'Bipar código',
+                      icon: const Icon(Icons.qr_code_scanner_rounded),
+                      onPressed: () async {
+                        final code = await showBarcodeScannerModal(ctx);
+                        if (code != null && code.isNotEmpty) {
+                          codigoBarrasCtrl.text = code;
+                        }
+                      },
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-          ElevatedButton(
-            onPressed: () async {
-              final updated = Map<String, dynamic>.from(filamento);
-              updated['marca'] = marcaCtrl.text.trim();
-              updated['material'] = matCtrl.text.trim();
-              updated['corNome'] = corCtrl.text.trim();
-              updated['pesoInicialGramas'] =
-                  NumberParser.parseDouble(pesoInicialCtrl.text, 1000.0);
-              updated['pesoAtualGramas'] =
-                  NumberParser.parseDouble(pesoAtualCtrl.text, 0.0);
-              updated['precoPago'] =
-                  NumberParser.parseDouble(precoCtrl.text, 100.0);
-              updated['alertaEstoqueMinimoGramas'] =
-                  NumberParser.parseDouble(alertaCtrl.text, 150.0);
-              updated['codigoBarrasEan'] = codigoBarrasCtrl.text.trim();
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            ElevatedButton(
+              onPressed: () async {
+                final updated = Map<String, dynamic>.from(filamento);
+                updated['marca'] = marcaCtrl.text.trim();
+                updated['material'] = matCtrl.text.trim();
+                updated['corNome'] = corCtrl.text.trim();
+                updated['corHex'] = selectedCorHex;
+                updated['pesoInicialGramas'] =
+                    NumberParser.parseDouble(pesoInicialCtrl.text, 1000.0);
+                updated['pesoAtualGramas'] =
+                    NumberParser.parseDouble(pesoAtualCtrl.text, 0.0);
+                updated['precoPago'] =
+                    NumberParser.parseDouble(precoCtrl.text, 100.0);
+                updated['alertaEstoqueMinimoGramas'] =
+                    NumberParser.parseDouble(alertaCtrl.text, 150.0);
+                updated['codigoBarrasEan'] = codigoBarrasCtrl.text.trim();
 
-              await DbHelper.update('filamentos', updated, filamento['id']);
-              if (!ctx.mounted) return;
-              Navigator.pop(ctx);
-              await _carregarDados();
-            },
-            child: const Text('Salvar Alterações'),
-          ),
-        ],
+                await DbHelper.update('filamentos', updated, filamento['id']);
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+                await _carregarDados();
+              },
+              child: const Text('Salvar Alterações'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -959,6 +987,11 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
+                    FilamentColorDot(
+                      hex: f['corHex']?.toString(),
+                      size: 24,
+                    ),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: Text(
                         '${f['corNome']} • ${f['material']}',
@@ -987,7 +1020,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                   ],
                 ),
                 Text(
-                  '${f['marca']} | Custo: ${_currencyFormat.format(custoGrama)} / grama'
+                  '${f['marca']} | ${FilamentColorUtils.toHex(FilamentColorUtils.parseHex(f['corHex']?.toString()))} | Custo: ${_currencyFormat.format(custoGrama)} / grama'
                   '${(f['codigoBarrasEan'] ?? '').toString().isNotEmpty ? ' | Cód: ${f['codigoBarrasEan']}' : ''}',
                   style: const TextStyle(color: Colors.grey, fontSize: 13),
                 ),
@@ -1003,7 +1036,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text('Saldo: ${pesoAtual.toStringAsFixed(1)}g / ${pesoInicial.toInt()}g', style: const TextStyle(fontWeight: FontWeight.w600)),
+                    Text('Saldo: ${pesoAtual.toStringAsFixed(2)}g / ${pesoInicial.toInt()}g', style: const TextStyle(fontWeight: FontWeight.w600)),
                     Text('${(percent * 100).toInt()}% restante', style: TextStyle(color: Colors.grey[600], fontSize: 12)),
                   ],
                 ),

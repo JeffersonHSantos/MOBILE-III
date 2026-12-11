@@ -64,7 +64,7 @@ Future<bool> handleScannedInventoryCode(
     final pesoInicial = (item['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0;
     titulo = '${item['marca'] ?? ''} • ${item['corNome'] ?? 'Filamento'}'.trim();
     subtitulo = 'Material: ${item['material'] ?? 'PLA'}';
-    saldoTexto = 'Saldo atual: ${pesoAtual.toStringAsFixed(1)}g / ${pesoInicial.toInt()}g';
+    saldoTexto = 'Saldo atual: ${pesoAtual.toStringAsFixed(2)}g / ${pesoInicial.toInt()}g';
   }
 
   final acao = await showDialog<String>(
@@ -192,7 +192,7 @@ Future<bool> _abrirModalEntradaItem(
             Text(nome, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
             const SizedBox(height: 4),
             Text(
-              'Saldo atual: ${pesoAtual.toStringAsFixed(1)}g',
+              'Saldo atual: ${pesoAtual.toStringAsFixed(2)}g',
               style: const TextStyle(color: Colors.grey, fontSize: 13),
             ),
             const SizedBox(height: 12),

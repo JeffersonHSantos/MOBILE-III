@@ -1,7 +1,10 @@
+import 'dart:convert';
 import 'package:barcode_widget/barcode_widget.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
+import '../../../services/quote_export_service.dart';
+import '../../../services/slicer_parser_service.dart';
 import '../../../widgets/barcode_scanner_modal.dart';
 import '../../pricing/screens/pricing_calculator_screen.dart';
 
@@ -300,6 +303,72 @@ class _ProductsScreenState extends State<ProductsScreen> {
     );
   }
 
+  Map<String, dynamic> _parseFichaExtra(Map<String, dynamic> produto) {
+    final raw = produto['fichaTecnicaJson']?.toString();
+    if (raw == null || raw.trim().isEmpty) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+    } catch (_) {}
+    return {};
+  }
+
+  Future<void> _reabrirNaPrecificacao(Map<String, dynamic> produto) async {
+    await PricingDraftState.loadFromCatalogProduct(produto);
+    if (!mounted) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const PricingCalculatorScreen()),
+    );
+    await _carregarProdutos();
+  }
+
+  Future<void> _enviarOrcamentoDoCatalogo(Map<String, dynamic> produto) async {
+    final extra = _parseFichaExtra(produto);
+    final SlicerTechnicalSheet? tech = extra['techSheet'] is Map
+        ? SlicerTechnicalSheet.fromMap(Map<String, dynamic>.from(extra['techSheet'] as Map))
+        : null;
+    final pecas = ((produto['quantidadePecasNaMesa'] as num?)?.toInt() ?? 1).clamp(1, 9999);
+    final precoUnit = (produto['precoVendaSugerido'] as num?)?.toDouble() ?? 0.0;
+    final valorMesa = (extra['valorMesaTotal'] as num?)?.toDouble() ??
+        (pecas > 1 ? precoUnit * pecas : precoUnit);
+
+    String materiaisResumo = (extra['resumoMateriais'] ?? '').toString().trim();
+    if (materiaisResumo.isEmpty) {
+      final prodId = produto['id']?.toString();
+      final prodFils = (await DbHelper.getAll('produto_filamentos'))
+          .where((pf) => pf['produtoId']?.toString() == prodId)
+          .toList();
+      if (prodFils.isNotEmpty) {
+        final allFils = await DbHelper.getAll('filamentos');
+        final parts = <String>[];
+        for (final pf in prodFils) {
+          final match = allFils.where((f) => f['id']?.toString() == pf['filamentoId']?.toString());
+          if (match.isNotEmpty) {
+            final f = match.first;
+            final g = (pf['pesoUtilizadoGramas'] as num?)?.toDouble() ?? 0.0;
+            parts.add('${f['marca']} - ${f['corNome']} (${f['material']}) ${g.toStringAsFixed(2)}g');
+          }
+        }
+        materiaisResumo = parts.join(', ');
+      }
+    }
+
+    if (!mounted) return;
+    final exportData = QuoteExportData(
+      projeto: (produto['nome'] ?? 'Projeto 3D').toString(),
+      materiaisResumo: materiaisResumo,
+      tempoMinutos: (produto['tempoImpressaoMinutos'] as num?)?.toInt() ?? 0,
+      valorFinal: valorMesa,
+      canalNome: (extra['canalNome'] ?? 'Venda Direta').toString(),
+      formaPagamento: (extra['formaPagamento'] ?? 'Pix').toString(),
+      quantidadePecas: pecas,
+      valorUnitario: pecas > 1 ? (valorMesa / pecas) : null,
+      alturaMm: tech?.maxHeightMm,
+    );
+    await QuoteExportService.showExportBottomSheet(context, exportData);
+  }
+
   Future<void> _abrirScanner() async {
     final codigo = await showBarcodeScannerModal(context);
     if (codigo != null && codigo.isNotEmpty && mounted) {
@@ -382,13 +451,19 @@ class _ProductsScreenState extends State<ProductsScreen> {
                           ),
                         )
                       : ListView.builder(
-                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 88),
                           itemCount: filtrados.length,
                           itemBuilder: (context, index) {
                             final p = filtrados[index];
                             final preco = (p['precoVendaSugerido'] as num?)?.toDouble() ?? 0.0;
                             final estoque = (p['estoqueProntoUnidades'] as num?)?.toInt() ?? 0;
                             final tempo = (p['tempoImpressaoMinutos'] as num?)?.toInt() ?? 0;
+                            final pecasMesa = ((p['quantidadePecasNaMesa'] as num?)?.toInt() ?? 1).clamp(1, 9999);
+                            final arquivoNome = (p['arquivoFatiadoNome'] ?? '').toString().trim();
+                            final extra = _parseFichaExtra(p);
+                            final SlicerTechnicalSheet? tech = extra['techSheet'] is Map
+                                ? SlicerTechnicalSheet.fromMap(Map<String, dynamic>.from(extra['techSheet'] as Map))
+                                : null;
 
                             return Card(
                               margin: const EdgeInsets.only(bottom: 12),
@@ -411,7 +486,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                           ),
                                         ),
                                         Text(
-                                          _currencyFormat.format(preco),
+                                          pecasMesa > 1
+                                              ? '${_currencyFormat.format(preco)}/un'
+                                              : _currencyFormat.format(preco),
                                           style: const TextStyle(
                                             fontWeight: FontWeight.w800,
                                             fontSize: 18,
@@ -422,9 +499,55 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                     ),
                                     const SizedBox(height: 4),
                                     Text(
-                                      'Tempo: $tempo min | Cód: ${p['codigoBarrasProduto'] ?? '-'}',
+                                      'Tempo: $tempo min${pecasMesa > 1 ? " ($pecasMesa un/mesa)" : ""} | Cód: ${p['codigoBarrasProduto'] ?? '-'}',
                                       style: const TextStyle(color: Colors.grey, fontSize: 12),
                                     ),
+                                    if (arquivoNome.isNotEmpty) ...[
+                                      const SizedBox(height: 4),
+                                      Row(
+                                        children: [
+                                          const Icon(Icons.insert_drive_file_outlined, size: 13, color: Color(0xFF64748B)),
+                                          const SizedBox(width: 4),
+                                          Expanded(
+                                            child: Text(
+                                              arquivoNome,
+                                              style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                    if (tech != null && tech.hasAnyInfo) ...[
+                                      const SizedBox(height: 8),
+                                      Wrap(
+                                        spacing: 6,
+                                        runSpacing: 6,
+                                        children: [
+                                          if (tech.alturaFormatadaCm != null)
+                                            _CatalogTechChip(label: 'Altura ${tech.alturaFormatadaCm}', highlight: true),
+                                          if (tech.nozzleDiameterMm != null)
+                                            _CatalogTechChip(label: 'Bico ${tech.nozzleDiameterMm}mm'),
+                                          if (tech.layerHeightMm != null)
+                                            _CatalogTechChip(
+                                              label: 'Camada ${tech.layerHeightMm}mm'
+                                                  '${tech.totalLayers != null ? " (${tech.totalLayers}x)" : ""}',
+                                            ),
+                                          if (tech.infillDensity != null)
+                                            _CatalogTechChip(
+                                              label: 'Infill ${tech.infillDensity}'
+                                                  '${tech.infillPattern != null ? " ${tech.infillPattern}" : ""}',
+                                            ),
+                                          if (tech.wallLoops != null)
+                                            _CatalogTechChip(label: '${tech.wallLoops} paredes'),
+                                          if (tech.hasSupport)
+                                            const _CatalogTechChip(label: 'Suporte', warning: true),
+                                          if (tech.hasBrim)
+                                            const _CatalogTechChip(label: 'Brim', warning: true),
+                                        ],
+                                      ),
+                                    ],
                                     const SizedBox(height: 10),
                                     Wrap(
                                       alignment: WrapAlignment.spaceBetween,
@@ -472,6 +595,18 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                               ),
                                             ),
                                             OutlinedButton.icon(
+                                              key: Key('btn_enviar_orcamento_${p['id']}'),
+                                              onPressed: () => _enviarOrcamentoDoCatalogo(p),
+                                              icon: const Icon(Icons.share_rounded, size: 17),
+                                              label: const Text('Enviar Orçamento'),
+                                            ),
+                                            OutlinedButton.icon(
+                                              key: Key('btn_reabrir_precificacao_${p['id']}'),
+                                              onPressed: () => _reabrirNaPrecificacao(p),
+                                              icon: const Icon(Icons.calculate_outlined, size: 17),
+                                              label: const Text('Precificar'),
+                                            ),
+                                            OutlinedButton.icon(
                                               onPressed: () => _mostrarEtiquetaCodigoBarras(p),
                                               icon: const Icon(Icons.qr_code_2_rounded, size: 18),
                                               label: const Text('Etiqueta'),
@@ -496,6 +631,43 @@ class _ProductsScreenState extends State<ProductsScreen> {
                 ),
               ],
             ),
+    );
+  }
+}
+
+class _CatalogTechChip extends StatelessWidget {
+  final String label;
+  final bool highlight;
+  final bool warning;
+
+  const _CatalogTechChip({
+    required this.label,
+    this.highlight = false,
+    this.warning = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final Color color = warning
+        ? const Color(0xFFD97706)
+        : highlight
+            ? const Color(0xFF0284C7)
+            : const Color(0xFF4F46E5);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: color,
+        ),
+      ),
     );
   }
 }

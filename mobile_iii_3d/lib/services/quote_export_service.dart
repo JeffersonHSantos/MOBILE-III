@@ -16,6 +16,9 @@ class QuoteExportData {
   final String canalNome;
   final String formaPagamento;
   final int validadeDias;
+  final int quantidadePecas;
+  final double? valorUnitario;
+  final double? alturaMm;
 
   const QuoteExportData({
     required this.projeto,
@@ -25,7 +28,16 @@ class QuoteExportData {
     required this.canalNome,
     required this.formaPagamento,
     this.validadeDias = 15,
+    this.quantidadePecas = 1,
+    this.valorUnitario,
+    this.alturaMm,
   });
+
+  String? get alturaFormatadaCm {
+    if (alturaMm == null || alturaMm! <= 0) return null;
+    final cm = alturaMm! / 10.0;
+    return '${cm.toStringAsFixed(1).replaceAll('.', ',')} cm';
+  }
 }
 
 class QuoteExportService {
@@ -43,9 +55,15 @@ class QuoteExportService {
   static String buildWhatsAppMessage(QuoteExportData data) {
     final tempo = _formatTempo(data.tempoMinutos);
     final valor = _currency.format(data.valorFinal);
+    final linhaQtd = data.quantidadePecas > 1
+        ? '\n*Quantidade:* ${data.quantidadePecas} unidades'
+            '${data.valorUnitario != null ? " (${_currency.format(data.valorUnitario!)} / un)" : ""}'
+        : '';
+    final alturaCm = data.alturaFormatadaCm;
+    final linhaTamanho = alturaCm != null ? '\n*Tamanho aproximado (altura):* $alturaCm' : '';
     return '''*ORÇAMENTO DE IMPRESSÃO 3D*
 ━━━━━━━━━━━━━━━━━━━━
-*Projeto:* ${data.projeto}
+*Projeto:* ${data.projeto}$linhaQtd$linhaTamanho
 *Material/Cores:* ${data.materiaisResumo.isEmpty ? 'Conforme especificação' : data.materiaisResumo}
 *Tempo estimado de produção:* $tempo
 *Forma de pagamento:* ${data.formaPagamento} (${data.canalNome})
@@ -85,6 +103,11 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
       'm': data.materiaisResumo,
       't': data.tempoMinutos,
       'v': double.parse(data.valorFinal.toStringAsFixed(2)),
+      if (data.quantidadePecas > 1) 'q': data.quantidadePecas,
+      if (data.valorUnitario != null && data.quantidadePecas > 1)
+        'vu': double.parse(data.valorUnitario!.toStringAsFixed(2)),
+      if (data.alturaMm != null && data.alturaMm! > 0)
+        'h': double.parse(data.alturaMm!.toStringAsFixed(1)),
       'fp': data.formaPagamento,
       'val': data.validadeDias,
     };
@@ -302,6 +325,18 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
                       crossAxisAlignment: pw.CrossAxisAlignment.start,
                       children: [
                         _pdfRow('Projeto / Peça:', data.projeto),
+                        if (data.quantidadePecas > 1) ...[
+                          pw.SizedBox(height: 8),
+                          _pdfRow(
+                            'Quantidade / Unitário:',
+                            '${data.quantidadePecas} unidades'
+                                '${data.valorUnitario != null ? " • ${_currency.format(data.valorUnitario!)} / un" : ""}',
+                          ),
+                        ],
+                        if (data.alturaFormatadaCm != null) ...[
+                          pw.SizedBox(height: 8),
+                          _pdfRow('Tamanho (altura):', data.alturaFormatadaCm!),
+                        ],
                         pw.SizedBox(height: 8),
                         _pdfRow(
                           'Material / Cores:',

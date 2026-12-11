@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_iii_3d/database/db_helper.dart';
@@ -5,9 +6,13 @@ import 'package:mobile_iii_3d/features/filaments/screens/filaments_screen.dart';
 import 'package:mobile_iii_3d/features/manual/screens/manual_screen.dart';
 import 'package:mobile_iii_3d/features/pricing/screens/pricing_calculator_screen.dart';
 import 'package:mobile_iii_3d/features/production/screens/production_queue_screen.dart';
+import 'package:mobile_iii_3d/features/products/screens/products_screen.dart';
 import 'package:mobile_iii_3d/features/quotes/screens/quotes_screen.dart';
 import 'package:mobile_iii_3d/features/settings/screens/settings_screen.dart';
 import 'package:mobile_iii_3d/services/company_settings_service.dart';
+import 'package:mobile_iii_3d/services/pricing_calculator_service.dart';
+import 'package:mobile_iii_3d/services/quote_export_service.dart';
+import 'package:mobile_iii_3d/services/slicer_parser_service.dart';
 import 'package:mobile_iii_3d/utils/number_parser.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -443,6 +448,256 @@ void main() {
     expect(find.text('Novo Projeto 3D'), findsOneWidget);
     expect(find.text('Projeto GTA VI'), findsNothing);
     expect(PricingDraftState.hasDraft, isFalse);
+    PricingDraftState.reset();
+  });
+
+  testWidgets('PricingCalculatorScreen preserva 2 casas nas gramas, permite digitar % de lucro/risco e aplica preço comercial ,90/,99', (tester) async {
+    await tester.runAsync(() async {
+      await DbHelper.database;
+      for (final v in await DbHelper.getAll('vendas')) {
+        await DbHelper.delete('vendas', v['id']);
+      }
+    });
+
+    PricingDraftState.reset();
+    PricingDraftState.hasDraft = true;
+    PricingDraftState.nomeItem = 'Peça Precisão';
+    PricingDraftState.tempoImpressao = '1:00';
+    PricingDraftState.tempoMaoDeObra = '0';
+    PricingDraftState.filamentosSlots = [
+      FilamentCostItem(
+        filamentoId: 'manual_precisao',
+        nomeCor: 'PLA Branco',
+        material: 'PLA',
+        precoPorQuilo: 115.46,
+        pesoGramas: 150.66,
+        slotAms: 1,
+        colorHex: '#FFFFFF',
+      ),
+    ];
+
+    await tester.pumpWidget(const MaterialApp(home: PricingCalculatorScreen()));
+    await _pumpUntilLoaded(tester);
+
+    // 1. Editar o slot de 150.66g NÃO pode arredondar para 150.7
+    final slotTile = find.text('150.66g');
+    expect(slotTile, findsOneWidget);
+    await tester.ensureVisible(slotTile);
+    await tester.tap(slotTile);
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(TextFormField, '150.66'), findsOneWidget);
+    await tester.tap(find.text('Atualizar'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('150.66g'), findsOneWidget);
+    expect(PricingDraftState.filamentosSlots.first.pesoGramas, closeTo(150.66, 0.0001));
+
+    // 2. Alterar Margem de Lucro para 125% e Taxa de Risco/Falha para 7,5% digitando direto no campo %
+    final margemField = find.byKey(const Key('input_margem_lucro'));
+    await tester.ensureVisible(margemField);
+    await tester.enterText(margemField, '125');
+    await tester.pump();
+    expect(PricingDraftState.margemLucro, closeTo(125.0, 0.001));
+
+    final falhaField = find.byKey(const Key('input_taxa_falha'));
+    await tester.ensureVisible(falhaField);
+    await tester.enterText(falhaField, '7,5');
+    await tester.pump();
+    expect(PricingDraftState.taxaFalha, closeTo(7.5, 0.001));
+
+    // 3. Selecionar Preço Comercial (,90) e depois (,99) e confirmar que o valor salvo no orçamento segue o preço comercial
+    final chip90 = find.byKey(const Key('chip_preco_90'));
+    await tester.ensureVisible(chip90);
+    await tester.tap(chip90);
+    await tester.pumpAndSettle();
+    expect(PricingDraftState.modoArredondamento, CommercialRoundingMode.ending90);
+
+    final chip99 = find.byKey(const Key('chip_preco_99'));
+    await tester.ensureVisible(chip99);
+    await tester.tap(chip99);
+    await tester.pumpAndSettle();
+    expect(PricingDraftState.modoArredondamento, CommercialRoundingMode.ending99);
+
+    final btnOrc = find.text('Salvar como Orçamento');
+    await tester.ensureVisible(btnOrc);
+    await tester.tap(btnOrc);
+    await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 200)));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Confirmar Orçamento'));
+    await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 250)));
+    await tester.pumpAndSettle();
+
+    final vendas = await tester.runAsync(() => DbHelper.getAll('vendas'));
+    expect(vendas, isNotEmpty);
+    final valorSalvo = (vendas!.last['valorTotal'] as num).toDouble();
+    final centavos = ((valorSalvo * 100).round()) % 100;
+    expect(centavos, 99);
+
+    PricingDraftState.reset();
+  });
+
+  testWidgets('PricingCalculatorScreen calcula preço unitário e da mesa ao informar Peças na Mesa', (tester) async {
+    await tester.runAsync(() async => await DbHelper.database);
+    PricingDraftState.reset();
+
+    await tester.pumpWidget(const MaterialApp(home: PricingCalculatorScreen()));
+    await _pumpUntilLoaded(tester);
+
+    final pecasField = find.byKey(const Key('input_pecas_na_mesa'));
+    expect(pecasField, findsOneWidget);
+    await tester.ensureVisible(pecasField);
+    await tester.enterText(pecasField, '27');
+    await tester.pumpAndSettle();
+
+    expect(PricingDraftState.pecasNaMesa, '27');
+    expect(find.text('PREÇO UNITÁRIO (1 DE 27 NA MESA)'), findsOneWidget);
+    expect(find.textContaining('Mesa completa (27 un):'), findsOneWidget);
+    expect(find.text('LUCRO / UN'), findsOneWidget);
+    expect(find.text('CUSTO / UN'), findsOneWidget);
+
+    PricingDraftState.reset();
+  });
+
+  testWidgets('Alerta de estoque insuficiente, tamanho no orçamento ao cliente e Catálogo com ficha técnica/reuso', (tester) async {
+    await tester.runAsync(() async {
+      await DbHelper.database;
+      await DbHelper.insert('filamentos', {
+        'id': 'fil_saldo_baixo',
+        'marca': 'ELEGOO',
+        'material': 'PLA MATTE',
+        'corNome': 'BRANCO',
+        'corHex': '#FFFFFF',
+        'pesoInicialGramas': 1000.0,
+        'pesoAtualGramas': 80.0,
+        'precoPago': 115.46,
+      });
+    });
+
+    // 1. Mensagem ao cliente inclui tamanho (altura) e NÃO expõe qualidade técnica interna
+    final msgCliente = QuoteExportService.buildWhatsAppMessage(
+      const QuoteExportData(
+        projeto: 'MINI_JESUS',
+        materiaisResumo: 'ELEGOO - BRANCO (PLA MATTE) 150.66g',
+        tempoMinutos: 2311,
+        valorFinal: 348.30,
+        canalNome: 'Venda Direta / Pix',
+        formaPagamento: 'Pix',
+        quantidadePecas: 27,
+        valorUnitario: 12.90,
+        alturaMm: 54.60,
+      ),
+    );
+    expect(msgCliente, contains('5,5 cm'));
+    expect(msgCliente, contains('27 unidades'));
+    expect(msgCliente, isNot(contains('gyroid')));
+    expect(msgCliente, isNot(contains('0.16')));
+
+    // 2. Precificação alerta quando o slot exige mais gramas (150.66g) do que há em estoque (80g)
+    PricingDraftState.reset();
+    PricingDraftState.hasDraft = true;
+    PricingDraftState.nomeItem = 'MINI_JESUS';
+    PricingDraftState.pecasNaMesa = '27';
+    PricingDraftState.fichaTecnica = const SlicerTechnicalSheet(
+      maxHeightMm: 54.60,
+      nozzleDiameterMm: 0.4,
+      layerHeightMm: 0.16,
+      totalLayers: 340,
+      infillDensity: '15%',
+      infillPattern: 'gyroid',
+      wallLoops: 3,
+      hasSupport: true,
+      hasBrim: true,
+      printerModel: 'Bambu Lab A1',
+      printProfileName: 'MINI_JESUS',
+    );
+    PricingDraftState.filamentosSlots = [
+      FilamentCostItem(
+        filamentoId: 'fil_saldo_baixo',
+        nomeCor: 'ELEGOO - BRANCO',
+        material: 'PLA MATTE',
+        precoPorQuilo: 115.46,
+        pesoGramas: 150.66,
+        slotAms: 1,
+        colorHex: '#FFFFFF',
+      ),
+    ];
+
+    await tester.pumpWidget(const MaterialApp(home: PricingCalculatorScreen()));
+    await _pumpUntilLoaded(tester);
+
+    expect(find.byKey(const Key('banner_estoque_insuficiente')), findsOneWidget);
+    expect(find.textContaining('Altura: 5,5 cm'), findsOneWidget);
+    expect(find.textContaining('Infill 15% gyroid'), findsOneWidget);
+
+    // 3. Catálogo exibe ficha técnica interna, permite reenviar orçamento e reabrir na precificação
+    await tester.runAsync(() async {
+      await DbHelper.insert('produtos', {
+        'id': 'prod_ficha_test',
+        'nome': 'MINI_JESUS Catálogo',
+        'tempoImpressaoMinutos': 2311,
+        'tempoMaoDeObraMinutos': 10,
+        'pesoPurgaSuporteGramas': 0.0,
+        'quantidadeTrocasFilamento': 0,
+        'estoqueProntoUnidades': 27,
+        'precoVendaSugerido': 12.90,
+        'codigoBarrasProduto': '7893D55555',
+        'arquivoFatiadoNome': 'HHAsthntHr_WnznhtWYnf_PLA_1d14h31m-27.gcode',
+        'quantidadePecasNaMesa': 27,
+        'fichaTecnicaJson': jsonEncode({
+          'techSheet': PricingDraftState.fichaTecnica!.toMap(),
+          'resumoMateriais': 'ELEGOO - BRANCO (PLA MATTE) 150.66g',
+          'valorMesaTotal': 348.30,
+          'filamentosSnapshot': [
+            {
+              'filamentoId': 'fil_saldo_baixo',
+              'nomeCor': 'ELEGOO - BRANCO',
+              'material': 'PLA MATTE',
+              'precoPorQuilo': 115.46,
+              'pesoGramas': 150.66,
+              'slotAms': 1,
+              'colorHex': '#FFFFFF',
+            },
+          ],
+        }),
+      });
+    });
+
+    await tester.pumpWidget(const MaterialApp(home: ProductsScreen()));
+    await _pumpUntilLoaded(tester);
+
+    expect(find.text('MINI_JESUS Catálogo'), findsOneWidget);
+    expect(find.text('Altura 5,5 cm'), findsOneWidget);
+    expect(find.text('Bico 0.4mm'), findsOneWidget);
+    expect(find.text('Infill 15% gyroid'), findsOneWidget);
+
+    // Botão Enviar Orçamento direto do Catálogo
+    final btnEnviar = find.byKey(const Key('btn_enviar_orcamento_prod_ficha_test'));
+    await tester.ensureVisible(btnEnviar);
+    await tester.tap(btnEnviar);
+    await tester.pumpAndSettle();
+    expect(find.text('Exportar Orçamento ao Cliente'), findsOneWidget);
+    Navigator.of(tester.element(find.text('Exportar Orçamento ao Cliente'))).pop();
+    await tester.pumpAndSettle();
+
+    // Reabrir na Precificação carrega receita e ficha técnica de volta
+    PricingDraftState.reset();
+    final btnPrecificar = find.byKey(const Key('btn_reabrir_precificacao_prod_ficha_test'));
+    await tester.ensureVisible(btnPrecificar);
+    await tester.tap(btnPrecificar);
+    for (int i = 0; i < 20; i++) {
+      await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+      if (PricingDraftState.nomeItem == 'MINI_JESUS Catálogo') break;
+    }
+    await _pumpUntilLoaded(tester);
+
+    expect(PricingDraftState.nomeItem, 'MINI_JESUS Catálogo');
+    expect(PricingDraftState.pecasNaMesa, '27');
+    expect(PricingDraftState.fichaTecnica?.maxHeightMm, closeTo(54.60, 0.01));
+    expect(PricingDraftState.filamentosSlots.first.pesoGramas, closeTo(150.66, 0.01));
+
     PricingDraftState.reset();
   });
 }

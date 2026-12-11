@@ -6,42 +6,169 @@ import '../../../database/db_helper.dart';
 import '../../../services/pricing_calculator_service.dart';
 import '../../../services/quote_export_service.dart';
 import '../../../services/slicer_parser_service.dart';
+import '../../../utils/number_parser.dart';
+import '../../../widgets/filament_color_picker.dart';
 
 class PricingDraftState {
   static bool hasDraft = false;
   static String nomeItem = 'Novo Projeto 3D';
+  static String pecasNaMesa = '1';
   static String? impressoraSelecionadaId;
   static String? canalVendaSelecionadoId;
   static String? formaPagamentoSelecionadaId;
   static String tempoImpressao = '2:00';
   static String tempoMaoDeObra = '15';
   static String trocasFilamento = '0';
-  static String pesoPurga = '0.0';
+  static String pesoPurga = '0.00';
   static String segundosPorTroca = '75';
   static List<FilamentCostItem> filamentosSlots = [];
   static List<InsumoCostItem> insumosAdicionados = [];
   static double margemLucro = 100.0;
   static double margemLucroInsumos = 0.0;
   static double taxaFalha = 10.0;
+  static CommercialRoundingMode modoArredondamento = CommercialRoundingMode.none;
+  static bool tempoFatiadorIncluiTrocas = false;
   static String? arquivoImportadoNome;
+  static SlicerTechnicalSheet? fichaTecnica;
 
   static void reset() {
     hasDraft = false;
     nomeItem = 'Novo Projeto 3D';
+    pecasNaMesa = '1';
     impressoraSelecionadaId = null;
     canalVendaSelecionadoId = null;
     formaPagamentoSelecionadaId = null;
     tempoImpressao = '2:00';
     tempoMaoDeObra = '15';
     trocasFilamento = '0';
-    pesoPurga = '0.0';
+    pesoPurga = '0.00';
     segundosPorTroca = '75';
     filamentosSlots = [];
     insumosAdicionados = [];
     margemLucro = 100.0;
     margemLucroInsumos = 0.0;
     taxaFalha = 10.0;
+    modoArredondamento = CommercialRoundingMode.none;
+    tempoFatiadorIncluiTrocas = false;
     arquivoImportadoNome = null;
+    fichaTecnica = null;
+  }
+
+  /// Carrega um produto salvo no Catálogo de Produtos de volta para a Calculadora de Precificação.
+  static Future<void> loadFromCatalogProduct(Map<String, dynamic> produto) async {
+    final prodId = produto['id']?.toString();
+    final allFils = await DbHelper.getAll('filamentos');
+    final allIns = await DbHelper.getAll('insumos');
+    final prodFils = (await DbHelper.getAll('produto_filamentos'))
+        .where((pf) => pf['produtoId']?.toString() == prodId)
+        .toList();
+    final prodIns = (await DbHelper.getAll('produto_insumos'))
+        .where((pi) => pi['produtoId']?.toString() == prodId)
+        .toList();
+
+    reset();
+
+    Map<String, dynamic> extra = {};
+    final rawFicha = produto['fichaTecnicaJson']?.toString();
+    if (rawFicha != null && rawFicha.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawFicha);
+        if (decoded is Map) extra = Map<String, dynamic>.from(decoded);
+      } catch (_) {}
+    }
+
+    hasDraft = true;
+    nomeItem = (produto['nome'] ?? 'Projeto 3D').toString();
+    pecasNaMesa = ((produto['quantidadePecasNaMesa'] as num?)?.toInt() ?? 1).clamp(1, 9999).toString();
+    impressoraSelecionadaId = produto['impressoraPadraoId']?.toString();
+    arquivoImportadoNome = (produto['arquivoFatiadoNome']?.toString().trim().isNotEmpty == true)
+        ? produto['arquivoFatiadoNome'].toString()
+        : null;
+
+    final totalMin = (produto['tempoImpressaoMinutos'] as num?)?.toInt() ?? 0;
+    final trocas = (produto['quantidadeTrocasFilamento'] as num?)?.toInt() ?? 0;
+    final h = totalMin ~/ 60;
+    final m = totalMin % 60;
+    tempoImpressao = '$h:${m.toString().padLeft(2, '0')}';
+    tempoMaoDeObra = ((produto['tempoMaoDeObraMinutos'] as num?)?.toInt() ?? 0).toString();
+    trocasFilamento = trocas.toString();
+    pesoPurga = ((produto['pesoPurgaSuporteGramas'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2);
+    tempoFatiadorIncluiTrocas = trocas == 0 && arquivoImportadoNome != null;
+
+    if (extra['margemLucro'] is num) {
+      margemLucro = (extra['margemLucro'] as num).toDouble();
+    }
+    if (extra['taxaFalha'] is num) {
+      taxaFalha = (extra['taxaFalha'] as num).toDouble();
+    }
+    if (extra['modoArredondamento'] is String) {
+      final modeName = extra['modoArredondamento'].toString();
+      modoArredondamento = CommercialRoundingMode.values.firstWhere(
+        (m) => m.name == modeName,
+        orElse: () => CommercialRoundingMode.none,
+      );
+    }
+    if (extra['techSheet'] is Map) {
+      fichaTecnica = SlicerTechnicalSheet.fromMap(
+        Map<String, dynamic>.from(extra['techSheet'] as Map),
+      );
+    }
+
+    final restoredSlots = <FilamentCostItem>[];
+    if (extra['filamentosSnapshot'] is List) {
+      for (final raw in (extra['filamentosSnapshot'] as List)) {
+        if (raw is! Map) continue;
+        final m = Map<String, dynamic>.from(raw);
+        restoredSlots.add(FilamentCostItem(
+          filamentoId: m['filamentoId']?.toString(),
+          nomeCor: (m['nomeCor'] ?? 'Filamento').toString(),
+          material: (m['material'] ?? 'PLA').toString(),
+          precoPorQuilo: (m['precoPorQuilo'] as num?)?.toDouble() ?? 120.0,
+          pesoGramas: (m['pesoGramas'] as num?)?.toDouble() ?? 0.0,
+          slotAms: (m['slotAms'] as num?)?.toInt() ?? 1,
+          colorHex: m['colorHex']?.toString(),
+        ));
+      }
+    }
+    if (restoredSlots.isEmpty && prodFils.isNotEmpty) {
+      for (final pf in prodFils) {
+        final filId = pf['filamentoId']?.toString();
+        final match = allFils.where((f) => f['id']?.toString() == filId);
+        if (match.isEmpty) continue;
+        final f = match.first;
+        final pesoInicial = (f['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0;
+        final precoPago = (f['precoPago'] as num?)?.toDouble() ?? 120.0;
+        final precoKg = pesoInicial > 0 ? (precoPago / pesoInicial) * 1000.0 : precoPago;
+        restoredSlots.add(FilamentCostItem(
+          filamentoId: filId,
+          nomeCor: '${f['marca']} - ${f['corNome']}',
+          material: (f['material'] ?? 'PLA').toString(),
+          precoPorQuilo: precoKg,
+          pesoGramas: (pf['pesoUtilizadoGramas'] as num?)?.toDouble() ?? 0.0,
+          slotAms: (pf['slotAms'] as num?)?.toInt() ?? 1,
+          colorHex: f['corHex']?.toString(),
+        ));
+      }
+    }
+    filamentosSlots = restoredSlots;
+
+    final restoredIns = <InsumoCostItem>[];
+    for (final pi in prodIns) {
+      final insId = pi['insumoId']?.toString();
+      final match = allIns.where((i) => i['id']?.toString() == insId);
+      if (match.isEmpty) continue;
+      final ins = match.first;
+      final precoPacote = (ins['precoPacotePago'] as num?)?.toDouble() ?? 0.0;
+      final qtdComp = (ins['quantidadeComprada'] as num?)?.toInt() ?? 1;
+      final custoUnit = qtdComp > 0 ? (precoPacote / qtdComp) : 0.0;
+      restoredIns.add(InsumoCostItem(
+        insumoId: insId,
+        nome: (ins['nome'] ?? 'Insumo').toString(),
+        custoUnitario: custoUnit,
+        quantidade: (pi['quantidadeUtilizada'] as num?)?.toInt() ?? 1,
+      ));
+    }
+    insumosAdicionados = restoredIns;
   }
 }
 
@@ -65,6 +192,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
 
   // Estado do formulário
   final _nomeItemController = TextEditingController(text: 'Novo Projeto 3D');
+  final _pecasNaMesaController = TextEditingController(text: '1');
   String? _impressoraSelecionadaId;
   String? _canalVendaSelecionadoId;
   String? _formaPagamentoSelecionadaId;
@@ -72,8 +200,11 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
   final _tempoImpressaoController = TextEditingController(text: '2:00');
   final _tempoMaoDeObraController = TextEditingController(text: '15');
   final _trocasFilamentoController = TextEditingController(text: '0');
-  final _pesoPurgaController = TextEditingController(text: '0.0');
+  final _pesoPurgaController = TextEditingController(text: '0.00');
   final _segundosPorTrocaController = TextEditingController(text: '75');
+  final _margemLucroController = TextEditingController(text: '100');
+  final _taxaFalhaController = TextEditingController(text: '10');
+  final _margemLucroInsumosController = TextEditingController(text: '0');
 
   // Filamentos adicionados (Slots do AMS ou monocolor)
   final List<FilamentCostItem> _filamentosSlots = [];
@@ -81,20 +212,95 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
   // Insumos adicionados
   final List<InsumoCostItem> _insumosAdicionados = [];
 
-  // Margens
+  // Margens e Preço Comercial
   double _margemLucro = 100.0;
   double _margemLucroInsumos = 0.0;
   double _taxaFalha = 10.0;
-  bool _arredondarPreco = false;
+  CommercialRoundingMode _modoArredondamento = CommercialRoundingMode.none;
+  bool _tempoFatiadorIncluiTrocas = false;
   bool _isLoading = true;
   String? _arquivoImportadoNome;
+  SlicerTechnicalSheet? _fichaTecnica;
 
   bool _restoringDraft = false;
+
+  /// Formata gramas preservando ao menos 2 casas decimais (evita arredondar 150.66 para 150.7).
+  String _formatGramsForInput(double grams) {
+    final rounded2 = double.parse(grams.toStringAsFixed(2));
+    if ((grams - rounded2).abs() < 0.0001) {
+      return grams.toStringAsFixed(2);
+    }
+    return grams
+        .toStringAsFixed(4)
+        .replaceFirst(RegExp(r'0+$'), '')
+        .replaceFirst(RegExp(r'\.$'), '');
+  }
+
+  /// Formata percentuais de forma limpa (ex: 100 -> "100", 12.5 -> "12,5", 101.43 -> "101,43").
+  String _formatPercentForInput(double val) {
+    if ((val - val.roundToDouble()).abs() < 0.0001) {
+      return val.round().toString();
+    }
+    return val
+        .toStringAsFixed(2)
+        .replaceFirst(RegExp(r'0+$'), '')
+        .replaceFirst(RegExp(r'\.$'), '')
+        .replaceAll('.', ',');
+  }
+
+  void _syncPercentControllers() {
+    _margemLucroController.text = _formatPercentForInput(_margemLucro);
+    _taxaFalhaController.text = _formatPercentForInput(_taxaFalha);
+    _margemLucroInsumosController.text = _formatPercentForInput(_margemLucroInsumos);
+  }
+
+  double _aplicarPrecoComercial(double valor) {
+    return PricingCalculatorService.applyCommercialRounding(valor, _modoArredondamento);
+  }
+
+  int get _quantidadePecasNaMesa {
+    final parsed = int.tryParse(_pecasNaMesaController.text.trim()) ?? 1;
+    return parsed < 1 ? 1 : parsed.clamp(1, 9999);
+  }
+
+  double _precoBaseUnitarioExibido(PricingCalculationResult calc) {
+    return _aplicarPrecoComercial(calc.precoVendaDiretaUnitario);
+  }
+
+  double _precoBaseMesaExibido(PricingCalculationResult calc) {
+    if (calc.quantidadePecasNaMesa > 1 && _modoArredondamento != CommercialRoundingMode.none) {
+      return _precoBaseUnitarioExibido(calc) * calc.quantidadePecasNaMesa;
+    }
+    return _aplicarPrecoComercial(calc.precoVendaDiretaSugerido);
+  }
+
+  double _precoCanalUnitarioExibido(PricingCalculationResult calc) {
+    return _aplicarPrecoComercial(calc.precoMarketplaceUnitarioAvulso);
+  }
+
+  double _precoCanalMesaExibido(PricingCalculationResult calc) {
+    final semTaxasCanal =
+        (calc.precoMarketplaceSugerido - calc.precoVendaDiretaSugerido).abs() < 0.0001;
+    if (semTaxasCanal) {
+      return _precoBaseMesaExibido(calc);
+    }
+    return _aplicarPrecoComercial(calc.precoMarketplaceSugerido);
+  }
+
+  String _formatTempoMinutosCurto(double minutos) {
+    final total = minutos.round();
+    final h = total ~/ 60;
+    final m = total % 60;
+    if (h == 0) return '${m}min';
+    if (m == 0) return '${h}h';
+    return '${h}h${m.toString().padLeft(2, '0')}m';
+  }
 
   @override
   void initState() {
     super.initState();
     _nomeItemController.addListener(_salvarRascunho);
+    _pecasNaMesaController.addListener(_salvarRascunho);
     _tempoImpressaoController.addListener(_salvarRascunho);
     _tempoMaoDeObraController.addListener(_salvarRascunho);
     _trocasFilamentoController.addListener(_salvarRascunho);
@@ -107,6 +313,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     if (_isLoading || _restoringDraft) return;
     PricingDraftState.hasDraft = true;
     PricingDraftState.nomeItem = _nomeItemController.text;
+    PricingDraftState.pecasNaMesa = _pecasNaMesaController.text;
     PricingDraftState.impressoraSelecionadaId = _impressoraSelecionadaId;
     PricingDraftState.canalVendaSelecionadoId = _canalVendaSelecionadoId;
     PricingDraftState.formaPagamentoSelecionadaId = _formaPagamentoSelecionadaId;
@@ -120,24 +327,32 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     PricingDraftState.margemLucro = _margemLucro;
     PricingDraftState.margemLucroInsumos = _margemLucroInsumos;
     PricingDraftState.taxaFalha = _taxaFalha;
+    PricingDraftState.modoArredondamento = _modoArredondamento;
+    PricingDraftState.tempoFatiadorIncluiTrocas = _tempoFatiadorIncluiTrocas;
     PricingDraftState.arquivoImportadoNome = _arquivoImportadoNome;
+    PricingDraftState.fichaTecnica = _fichaTecnica;
   }
 
   @override
   void dispose() {
     _salvarRascunho();
     _nomeItemController.removeListener(_salvarRascunho);
+    _pecasNaMesaController.removeListener(_salvarRascunho);
     _tempoImpressaoController.removeListener(_salvarRascunho);
     _tempoMaoDeObraController.removeListener(_salvarRascunho);
     _trocasFilamentoController.removeListener(_salvarRascunho);
     _pesoPurgaController.removeListener(_salvarRascunho);
     _segundosPorTrocaController.removeListener(_salvarRascunho);
     _nomeItemController.dispose();
+    _pecasNaMesaController.dispose();
     _tempoImpressaoController.dispose();
     _tempoMaoDeObraController.dispose();
     _trocasFilamentoController.dispose();
     _pesoPurgaController.dispose();
     _segundosPorTrocaController.dispose();
+    _margemLucroController.dispose();
+    _taxaFalhaController.dispose();
+    _margemLucroInsumosController.dispose();
     super.dispose();
   }
 
@@ -172,6 +387,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     if (PricingDraftState.hasDraft) {
       _restoringDraft = true;
       _nomeItemController.text = PricingDraftState.nomeItem;
+      _pecasNaMesaController.text = PricingDraftState.pecasNaMesa;
       _tempoImpressaoController.text = PricingDraftState.tempoImpressao;
       _tempoMaoDeObraController.text = PricingDraftState.tempoMaoDeObra;
       _trocasFilamentoController.text = PricingDraftState.trocasFilamento;
@@ -180,7 +396,11 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       _margemLucro = PricingDraftState.margemLucro;
       _margemLucroInsumos = PricingDraftState.margemLucroInsumos;
       _taxaFalha = PricingDraftState.taxaFalha;
+      _modoArredondamento = PricingDraftState.modoArredondamento;
+      _tempoFatiadorIncluiTrocas = PricingDraftState.tempoFatiadorIncluiTrocas;
       _arquivoImportadoNome = PricingDraftState.arquivoImportadoNome;
+      _fichaTecnica = PricingDraftState.fichaTecnica;
+      _syncPercentControllers();
 
       if (_impressoras.any((i) => i['id'] == PricingDraftState.impressoraSelecionadaId)) {
         _impressoraSelecionadaId = PricingDraftState.impressoraSelecionadaId;
@@ -250,6 +470,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
         _margemLucro = (_configGeral!['margemLucroPadraoPercentual'] as num?)?.toDouble() ?? 100.0;
         _taxaFalha = (_configGeral!['taxaFalhaPadraoPercentual'] as num?)?.toDouble() ?? 10.0;
       }
+      _syncPercentControllers();
 
       if (_impressoras.isNotEmpty && _impressoraSelecionadaId == null) {
         _impressoraSelecionadaId = _impressoras.first['id'];
@@ -297,6 +518,9 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     }
 
     bool isManual = _filamentosEstoque.isEmpty || (existing?.filamentoId?.startsWith('manual_') == true);
+    String manualColorHex = FilamentColorUtils.toHex(
+      FilamentColorUtils.parseHex(existing?.colorHex, fallback: const Color(0xFF4F46E5)),
+    );
     final nomeManualCtrl = TextEditingController(
       text: (existing != null && isManual) ? existing.nomeCor : 'Filamento Avulso',
     );
@@ -304,7 +528,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       text: (existing != null && isManual) ? existing.precoPorQuilo.toStringAsFixed(2) : '120.00',
     );
     final pesoCtrl = TextEditingController(
-      text: existing != null ? existing.pesoGramas.toStringAsFixed(1) : '35.0',
+      text: existing != null ? _formatGramsForInput(existing.pesoGramas) : '35.00',
     );
     final slotCtrl = TextEditingController(
       text: (existing?.slotAms ?? (_filamentosSlots.length + 1)).toString(),
@@ -350,9 +574,17 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                         final pesoAtual = (f['pesoAtualGramas'] as num?)?.toDouble() ?? 0.0;
                         return DropdownMenuItem<String>(
                           value: f['id'],
-                          child: Text(
-                            '${f['marca']} • ${f['corNome']} (${f['material']}) - ${pesoAtual.toStringAsFixed(0)}g',
-                            overflow: TextOverflow.ellipsis,
+                          child: Row(
+                            children: [
+                              FilamentColorDot(hex: f['corHex']?.toString(), size: 16),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  '${f['marca']} • ${f['corNome']} (${f['material']}) - ${pesoAtual.toStringAsFixed(2)}g',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
                           ),
                         );
                       }).toList(),
@@ -377,6 +609,11 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                         border: OutlineInputBorder(),
                         prefixText: 'R\$ ',
                       ),
+                    ),
+                    const SizedBox(height: 10),
+                    FilamentColorField(
+                      selectedHex: manualColorHex,
+                      onColorChanged: (hex) => setDlgState(() => manualColorHex = hex),
                     ),
                   ],
                   const SizedBox(height: 12),
@@ -413,12 +650,15 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
               TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
               ElevatedButton(
                 onPressed: () {
-                  final pesoG = double.tryParse(pesoCtrl.text.replaceAll(',', '.')) ?? 30.0;
+                  final pesoG = NumberParser.parseDouble(
+                    pesoCtrl.text,
+                    existing?.pesoGramas ?? 30.0,
+                  );
                   final slot = int.tryParse(slotCtrl.text) ?? 1;
                   late final FilamentCostItem novoItem;
 
                   if (isManual) {
-                    final precoKg = double.tryParse(precoKgManualCtrl.text.replaceAll(',', '.')) ?? 120.0;
+                    final precoKg = NumberParser.parseDouble(precoKgManualCtrl.text, 120.0);
                     novoItem = FilamentCostItem(
                       filamentoId: existing?.filamentoId?.startsWith('manual_') == true
                           ? existing!.filamentoId
@@ -428,7 +668,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                       precoPorQuilo: precoKg,
                       pesoGramas: pesoG,
                       slotAms: slot,
-                      colorHex: existing?.colorHex,
+                      colorHex: manualColorHex,
                     );
                   } else {
                     final fil = _filamentosEstoque.firstWhere((f) => f['id'] == selectedId);
@@ -628,10 +868,11 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     setState(() {
       _arquivoImportadoNome = null;
       _nomeItemController.text = 'Novo Projeto 3D';
+      _pecasNaMesaController.text = '1';
       _tempoImpressaoController.text = '0:00';
       _tempoMaoDeObraController.text = '0';
       _trocasFilamentoController.text = '0';
-      _pesoPurgaController.text = '0.0';
+      _pesoPurgaController.text = '0.00';
       _segundosPorTrocaController.text = '75';
       _filamentosSlots.clear();
       _insumosAdicionados.clear();
@@ -640,7 +881,10 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       _margemLucroInsumos = 0.0;
       _taxaFalha =
           (_configGeral?['taxaFalhaPadraoPercentual'] as num?)?.toDouble() ?? 10.0;
-      _arredondarPreco = false;
+      _modoArredondamento = CommercialRoundingMode.none;
+      _tempoFatiadorIncluiTrocas = false;
+      _fichaTecnica = null;
+      _syncPercentControllers();
       if (_impressoras.isNotEmpty) {
         _impressoraSelecionadaId = _impressoras.first['id']?.toString();
       }
@@ -687,12 +931,11 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     if (name.toLowerCase().endsWith('.3mf')) {
       parseResult = SlicerParserService.parse3mfBytes(bytes, name);
     } else {
-      final content = utf8.decode(bytes, allowMalformed: true);
-      parseResult = SlicerParserService.parseGcodeString(content, name);
+      parseResult = SlicerParserService.parseGcodeBytes(bytes, name);
     }
 
     if (!mounted) return;
-    _aplicarParseResult(
+    final impressoraAutoNome = _aplicarParseResult(
       parseResult,
       impressorasAtualizadas: impsAtualizadas,
       filamentosAtualizados: filsAtualizados,
@@ -702,6 +945,8 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       SnackBar(
         content: Text(
           'Arquivo "$name" importado! '
+          '${impressoraAutoNome != null ? "Impressora: $impressoraAutoNome • " : ""}'
+          '${parseResult.plateCopies > 1 ? "${parseResult.plateCopies} peças na mesa • " : ""}'
           '${parseResult.filaments.length} filamento(s) • '
           '${parseResult.totalWeightGrams.toStringAsFixed(2)}g totais.',
         ),
@@ -710,7 +955,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     );
   }
 
-  void _aplicarParseResult(
+  String? _aplicarParseResult(
     SlicerParseResult parseResult, {
     List<Map<String, dynamic>>? impressorasAtualizadas,
     List<Map<String, dynamic>>? filamentosAtualizados,
@@ -720,6 +965,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
         .replaceAll(RegExp(r'\.gcode\.3mf$', caseSensitive: false), '')
         .replaceAll(RegExp(r'\.3mf$', caseSensitive: false), '')
         .replaceAll(RegExp(r'\.gcode$', caseSensitive: false), '');
+    String? impressoraAutoDetectadaNome;
 
     setState(() {
       if (impressorasAtualizadas != null) {
@@ -736,60 +982,70 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
         _filamentosEstoque = filamentosAtualizados;
       }
 
+      // 1. Auto-seleciona a impressora correspondente ao modelo do G-code / 3MF
+      final matchedPrinter = FilamentColorUtils.matchPrinter(
+        _impressoras,
+        parseResult.printerModel,
+      );
+      if (matchedPrinter != null) {
+        _impressoraSelecionadaId = matchedPrinter['id']?.toString();
+        impressoraAutoDetectadaNome = matchedPrinter['nome']?.toString();
+      }
+
       _arquivoImportadoNome = name;
       _nomeItemController.text = cleanName;
+      _pecasNaMesaController.text = parseResult.plateCopies.toString();
+      _fichaTecnica = parseResult.techSheet;
       if (parseResult.totalTimeMinutes > 0) {
         final h = parseResult.totalTimeMinutes ~/ 60;
         final m = parseResult.totalTimeMinutes % 60;
         _tempoImpressaoController.text = '$h:${m.toString().padLeft(2, '0')}';
       }
+      _tempoFatiadorIncluiTrocas = parseResult.timeIncludesChanges;
       _trocasFilamentoController.text =
           parseResult.timeIncludesChanges ? '0' : parseResult.filamentChanges.toString();
-      _pesoPurgaController.text = parseResult.purgeWeightGrams.toStringAsFixed(1);
+      _pesoPurgaController.text = _formatGramsForInput(parseResult.purgeWeightGrams);
 
       if (parseResult.filaments.isNotEmpty) {
         _filamentosSlots.clear();
         for (final pf in parseResult.filaments) {
-          final pfHex = pf.colorHex.trim().toUpperCase();
-          final pfMat = pf.material.trim().toLowerCase();
+          final pfHex = FilamentColorUtils.toHex(
+            FilamentColorUtils.parseHex(pf.colorHex),
+          );
 
-          // 1. Tenta casar por material + cor exata no estoque
-          Map<String, dynamic>? exactMatch;
-          for (final f in _filamentosEstoque) {
-            final fMat = (f['material'] ?? '').toString().trim().toLowerCase();
-            final fHex = (f['corHex'] ?? '').toString().trim().toUpperCase();
-            if (fMat == pfMat && fHex.isNotEmpty && fHex == pfHex) {
-              exactMatch = f;
-              break;
-            }
+          final matchResult = FilamentColorUtils.matchStockFilament(
+            _filamentosEstoque,
+            pf.material,
+            pfHex,
+            slicerVendor: pf.vendor,
+            slicerProfileName: pf.profileName,
+            slicerCostPerKg: pf.costPerKg,
+          );
+          final matchedFil = matchResult.filament;
+
+          if (matchedFil == null) {
+            final precoFatiador = (pf.costPerKg != null && pf.costPerKg! > 0) ? pf.costPerKg! : 120.0;
+            final labelPerfil = (pf.profileName != null && pf.profileName!.trim().isNotEmpty)
+                ? pf.profileName!.trim()
+                : '${pf.material} $pfHex';
+            _filamentosSlots.add(FilamentCostItem(
+              filamentoId: 'manual_slicer_${pf.slotIndex}_${DateTime.now().millisecondsSinceEpoch}',
+              nomeCor: '$labelPerfil (fatiador)',
+              material: pf.material,
+              precoPorQuilo: precoFatiador,
+              pesoGramas: pf.weightGrams,
+              slotAms: pf.slotIndex,
+              colorHex: pfHex,
+            ));
+            continue;
           }
-
-          // 2. Fallback: casa por material ou primeiro filamento do estoque
-          final matchedFil = exactMatch ??
-              _filamentosEstoque.firstWhere(
-                (f) =>
-                    f['material'].toString().toLowerCase() == pfMat ||
-                    f['corNome'].toString().toLowerCase().contains(pfMat),
-                orElse: () => _filamentosEstoque.isNotEmpty
-                    ? _filamentosEstoque.first
-                    : {
-                        'id': null,
-                        'precoPago': 120.0,
-                        'pesoInicialGramas': 1000.0,
-                        'corNome': pfHex,
-                        'marca': pf.material,
-                        'material': pf.material,
-                      },
-              );
 
           final pesoInicial = (matchedFil['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0;
           final precoPago = (matchedFil['precoPago'] as num?)?.toDouble() ?? 120.0;
           final precoKg = pesoInicial > 0 ? (precoPago / pesoInicial) * 1000.0 : precoPago;
 
           final String displayName;
-          if (matchedFil['id'] == null) {
-            displayName = '${pf.material} $pfHex';
-          } else if (exactMatch != null) {
+          if (matchResult.colorMatched) {
             displayName = '${matchedFil['marca']} - ${matchedFil['corNome']}';
           } else {
             displayName = '${matchedFil['marca']} - ${matchedFil['corNome']} (${pf.material} $pfHex)';
@@ -798,7 +1054,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
           _filamentosSlots.add(FilamentCostItem(
             filamentoId: matchedFil['id']?.toString(),
             nomeCor: displayName,
-            material: pf.material,
+            material: matchedFil['material']?.toString() ?? pf.material,
             precoPorQuilo: precoKg,
             pesoGramas: pf.weightGrams,
             slotAms: pf.slotIndex,
@@ -808,6 +1064,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       }
     });
     _salvarRascunho();
+    return impressoraAutoDetectadaNome;
   }
 
   /// Consolida os filamentos somando a gramatura total de cada um para exibição em cotações.
@@ -868,7 +1125,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
 
     return PricingCalculatorService.calculate(
       filamentos: _filamentosSlots,
-      pesoPurgaSuporteGramas: double.tryParse(_pesoPurgaController.text.replaceAll(',', '.')) ?? 0.0,
+      pesoPurgaSuporteGramas: NumberParser.parseDouble(_pesoPurgaController.text, 0.0),
       quantidadeTrocasFilamento: int.tryParse(_trocasFilamentoController.text) ?? 0,
       segundosPorTroca: int.tryParse(_segundosPorTrocaController.text) ?? 75,
       insumos: _insumosAdicionados,
@@ -888,6 +1145,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       taxaFixaMarketplace: taxaFixa,
       taxaPagamentoPercentual: taxaPag,
       taxaImpostoPercentual: (_configGeral?['taxaImpostoPercentual'] as num?)?.toDouble() ?? 6.0,
+      quantidadePecasNaMesa: _quantidadePecasNaMesa,
     );
   }
 
@@ -898,6 +1156,10 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     final prodId = 'prod_${DateTime.now().millisecondsSinceEpoch}';
     final eanCtrl = TextEditingController(text: '7893D${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}');
     final estoqueProntoCtrl = TextEditingController(text: '0');
+    final isLote = calc.quantidadePecasNaMesa > 1;
+    final precoEfetivo = isLote
+        ? _precoCanalUnitarioExibido(calc)
+        : _precoCanalMesaExibido(calc);
 
     await showDialog(
       context: context,
@@ -909,7 +1171,11 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
           children: [
             Text('Produto: ${_nomeItemController.text}', style: const TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
-            Text('Preço Sugerido: ${_currencyFormat.format(calc.precoMarketplaceSugerido)}'),
+            Text(
+              isLote
+                  ? 'Preço Unitário Sugerido (${calc.quantidadePecasNaMesa} na mesa): ${_currencyFormat.format(precoEfetivo)}'
+                  : 'Preço Sugerido: ${_currencyFormat.format(precoEfetivo)}',
+            ),
             const SizedBox(height: 12),
             TextFormField(
               controller: eanCtrl,
@@ -933,22 +1199,54 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
           ElevatedButton(
             onPressed: () async {
+              final canal = _canaisVenda.firstWhere(
+                (c) => c['id'] == _canalVendaSelecionadoId,
+                orElse: () => {'nome': 'Venda Direta'},
+              );
+              final fp = _formasPagamento.firstWhere(
+                (f) => f['id'] == _formaPagamentoSelecionadaId,
+                orElse: () => {'nome': 'Pix'},
+              );
+              final fichaPayload = {
+                if (_fichaTecnica != null) 'techSheet': _fichaTecnica!.toMap(),
+                'resumoMateriais': _buildResumoMateriaisConsolidado(),
+                'canalNome': (canal['nome'] ?? 'Venda Direta').toString(),
+                'formaPagamento': (fp['nome'] ?? 'Pix').toString(),
+                'valorMesaTotal': _precoCanalMesaExibido(calc),
+                'margemLucro': _margemLucro,
+                'taxaFalha': _taxaFalha,
+                'modoArredondamento': _modoArredondamento.name,
+                'filamentosSnapshot': _filamentosSlots
+                    .map((f) => {
+                          'filamentoId': f.filamentoId,
+                          'nomeCor': f.nomeCor,
+                          'material': f.material,
+                          'precoPorQuilo': f.precoPorQuilo,
+                          'pesoGramas': f.pesoGramas,
+                          'slotAms': f.slotAms,
+                          'colorHex': f.colorHex,
+                        })
+                    .toList(),
+              };
+
               await DbHelper.insert('produtos', {
                 'id': prodId,
                 'nome': _nomeItemController.text.trim(),
                 'impressoraPadraoId': _impressoraSelecionadaId,
                 'tempoImpressaoMinutos': calc.tempoTotalEfetivoMinutos,
                 'tempoMaoDeObraMinutos': int.tryParse(_tempoMaoDeObraController.text) ?? 15,
-                'pesoPurgaSuporteGramas': double.tryParse(_pesoPurgaController.text) ?? 0.0,
+                'pesoPurgaSuporteGramas': NumberParser.parseDouble(_pesoPurgaController.text, 0.0),
                 'quantidadeTrocasFilamento': int.tryParse(_trocasFilamentoController.text) ?? 0,
                 'estoqueProntoUnidades': int.tryParse(estoqueProntoCtrl.text) ?? 0,
-                'precoVendaSugerido': calc.precoMarketplaceSugerido,
+                'precoVendaSugerido': precoEfetivo,
                 'codigoBarrasProduto': eanCtrl.text.trim(),
                 'arquivoFatiadoNome': _arquivoImportadoNome ?? '',
+                'quantidadePecasNaMesa': calc.quantidadePecasNaMesa,
+                'fichaTecnicaJson': jsonEncode(fichaPayload),
               });
 
               for (final f in _filamentosSlots) {
-                if (f.filamentoId != null) {
+                if (f.filamentoId != null && !f.filamentoId!.startsWith('manual_')) {
                   await DbHelper.insert('produto_filamentos', {
                     'produtoId': prodId,
                     'filamentoId': f.filamentoId,
@@ -1001,15 +1299,23 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     );
     final materiais = _buildResumoMateriaisConsolidado();
 
+    final precoMesa = _precoCanalMesaExibido(calc);
+    final precoUnit = calc.quantidadePecasNaMesa > 1
+        ? precoMesa / calc.quantidadePecasNaMesa
+        : null;
+
     return QuoteExportData(
       projeto: _nomeItemController.text.trim().isEmpty
           ? 'Projeto 3D'
           : _nomeItemController.text.trim(),
       materiaisResumo: materiais,
       tempoMinutos: calc.tempoTotalEfetivoMinutos,
-      valorFinal: calc.precoMarketplaceSugerido,
+      valorFinal: precoMesa,
       canalNome: (canal['nome'] ?? 'Venda Direta').toString(),
       formaPagamento: (fp['nome'] ?? 'Pix').toString(),
+      quantidadePecas: calc.quantidadePecasNaMesa,
+      valorUnitario: precoUnit,
+      alturaMm: _fichaTecnica?.maxHeightMm,
     );
   }
 
@@ -1034,8 +1340,12 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       builder: (ctx) {
         return StatefulBuilder(
           builder: (context, setDlgState) {
-            final desconto = double.tryParse(descontoCtrl.text.replaceAll(',', '.')) ?? 0.0;
-            final valorFinal = (calc.precoMarketplaceSugerido - desconto).clamp(0.0, 999999.0);
+            final precoEfetivo = _precoCanalMesaExibido(calc);
+            final desconto = NumberParser.parseDouble(descontoCtrl.text, 0.0);
+            final valorFinal = (precoEfetivo - desconto).clamp(0.0, 999999.0);
+            final unitarioFinal = calc.quantidadePecasNaMesa > 1
+                ? valorFinal / calc.quantidadePecasNaMesa
+                : valorFinal;
 
             return AlertDialog(
               title: const Text('Salvar como Orçamento'),
@@ -1090,6 +1400,13 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                       'Valor Final do Orçamento: ${_currencyFormat.format(valorFinal)}',
                       style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF4F46E5), fontSize: 16),
                     ),
+                    if (calc.quantidadePecasNaMesa > 1) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Lote com ${calc.quantidadePecasNaMesa} peças na mesa • ${_currencyFormat.format(unitarioFinal)} / un',
+                        style: const TextStyle(fontSize: 12.5, color: Color(0xFF64748B), fontWeight: FontWeight.w600),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1108,8 +1425,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                             ? 'PARCIAL'
                             : 'PENDENTE';
 
-                    final pesoPurga =
-                        double.tryParse(_pesoPurgaController.text.replaceAll(',', '.')) ?? 0.0;
+                    final pesoPurga = NumberParser.parseDouble(_pesoPurgaController.text, 0.0);
                     final filamentosPayload = <Map<String, dynamic>>[];
                     bool purgaAplicada = false;
                     for (final f in _filamentosSlots) {
@@ -1150,6 +1466,8 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                       'statusProducao': 'ORCAMENTO',
                       'statusPagamento': statusPag,
                       'observacoes': 'Item: ${_nomeItemController.text} | '
+                          '${calc.quantidadePecasNaMesa > 1 ? "Qtd: ${calc.quantidadePecasNaMesa} un (${_currencyFormat.format(unitarioFinal)}/un) | " : ""}'
+                          '${_fichaTecnica?.alturaFormatadaCm != null ? "Altura: ${_fichaTecnica!.alturaFormatadaCm} | " : ""}'
                           'Tempo: ${calc.tempoTotalEfetivoMinutos} min | '
                           'Filamentos: ${_buildResumoMateriaisConsolidado()}'
                           '${_insumosAdicionados.isNotEmpty ? " | Insumos: ${_insumosAdicionados.map((i) => "${i.quantidade}x ${i.nome}").join(", ")}" : ""}',
@@ -1287,18 +1605,134 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                 ),
               ),
               const SizedBox(height: 14),
-              TextFormField(
-                controller: _nomeItemController,
-                decoration: InputDecoration(
-                  labelText: 'Nome do Projeto / Peça',
-                  prefixIcon: const Icon(Icons.view_in_ar_outlined),
-                  filled: true,
-                  fillColor: Theme.of(context).inputDecorationTheme.fillColor ?? Theme.of(context).colorScheme.surfaceContainerHighest,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
+              _ResponsivePair(
+                isCompact: isCompact,
+                firstFlex: 3,
+                secondFlex: 1,
+                first: TextFormField(
+                  controller: _nomeItemController,
+                  decoration: InputDecoration(
+                    labelText: 'Nome do Projeto / Peça',
+                    prefixIcon: const Icon(Icons.view_in_ar_outlined),
+                    filled: true,
+                    fillColor: Theme.of(context).inputDecorationTheme.fillColor ?? Theme.of(context).colorScheme.surfaceContainerHighest,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                   ),
                 ),
+                second: TextFormField(
+                  key: const Key('input_pecas_na_mesa'),
+                  controller: _pecasNaMesaController,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: 'Peças na Mesa',
+                    hintText: '1',
+                    suffixText: 'un',
+                    filled: true,
+                    fillColor: Theme.of(context).inputDecorationTheme.fillColor ?? Theme.of(context).colorScheme.surfaceContainerHighest,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
               ),
+              if (_fichaTecnica?.printProfileName != null &&
+                  _fichaTecnica!.printProfileName!.trim().isNotEmpty &&
+                  _nomeItemController.text.trim() != _fichaTecnica!.printProfileName!.trim()) ...[
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: ActionChip(
+                    key: const Key('chip_usar_nome_perfil'),
+                    avatar: const Icon(Icons.auto_fix_high_rounded, size: 15, color: Color(0xFF4F46E5)),
+                    label: Text(
+                      'Usar nome do perfil: "${_fichaTecnica!.printProfileName}"',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                    onPressed: () {
+                      setState(() => _nomeItemController.text = _fichaTecnica!.printProfileName!.trim());
+                      _salvarRascunho();
+                    },
+                  ),
+                ),
+              ],
+              if (_fichaTecnica != null && _fichaTecnica!.hasAnyInfo) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Theme.of(context).dividerColor),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(Icons.description_outlined, size: 15, color: Color(0xFF4F46E5)),
+                          SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Ficha Técnica do Fatiamento (uso interno • só o tamanho vai ao cliente)',
+                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF64748B)),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          if (_fichaTecnica!.alturaFormatadaCm != null)
+                            _TechBadge(
+                              icon: Icons.height_rounded,
+                              label: 'Altura: ${_fichaTecnica!.alturaFormatadaCm}',
+                              highlight: true,
+                            ),
+                          if (_fichaTecnica!.nozzleDiameterMm != null)
+                            _TechBadge(
+                              icon: Icons.radio_button_checked_rounded,
+                              label: 'Bico ${_fichaTecnica!.nozzleDiameterMm}mm',
+                            ),
+                          if (_fichaTecnica!.layerHeightMm != null)
+                            _TechBadge(
+                              icon: Icons.layers_outlined,
+                              label: 'Camada ${_fichaTecnica!.layerHeightMm}mm'
+                                  '${_fichaTecnica!.totalLayers != null ? " (${_fichaTecnica!.totalLayers}x)" : ""}',
+                            ),
+                          if (_fichaTecnica!.infillDensity != null)
+                            _TechBadge(
+                              icon: Icons.grid_4x4_rounded,
+                              label: 'Infill ${_fichaTecnica!.infillDensity}'
+                                  '${_fichaTecnica!.infillPattern != null ? " ${_fichaTecnica!.infillPattern}" : ""}',
+                            ),
+                          if (_fichaTecnica!.wallLoops != null)
+                            _TechBadge(
+                              icon: Icons.border_outer_rounded,
+                              label: '${_fichaTecnica!.wallLoops} paredes',
+                            ),
+                          if (_fichaTecnica!.hasSupport)
+                            _TechBadge(
+                              icon: Icons.account_tree_outlined,
+                              label: 'Suporte${_fichaTecnica!.supportType != null ? ": ${_fichaTecnica!.supportType}" : ""}',
+                              warning: true,
+                            ),
+                          if (_fichaTecnica!.hasBrim)
+                            const _TechBadge(
+                              icon: Icons.rounded_corner_rounded,
+                              label: 'Com Brim',
+                              warning: true,
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -1435,120 +1869,276 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
             label: const Text('Adicionar'),
             onPressed: () => _abrirModalAdicionarFilamento(),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (_filamentosSlots.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 8),
-                  child: Text(
-                    'Nenhum filamento adicionado. Toque em "+ Adicionar".',
-                    style: TextStyle(color: Color(0xFF64748B)),
-                  ),
-                ),
-              ..._filamentosSlots.asMap().entries.map((entry) {
-                final index = entry.key;
-                final item = entry.value;
-                final slotColor = _parseColorHex(item.colorHex);
-                final slotTextColor =
-                    slotColor.computeLuminance() > 0.55 ? const Color(0xFF0F172A) : Colors.white;
+          child: Builder(
+            builder: (context) {
+              // Calcula consumo acumulado por carretel do estoque para alertar saldo insuficiente
+              final Map<String, double> consumoPorFilId = {};
+              final pesoPurgaAtual = NumberParser.parseDouble(_pesoPurgaController.text, 0.0);
+              bool purgaContada = false;
+              for (final s in _filamentosSlots) {
+                final fId = s.filamentoId;
+                if (fId != null && !fId.startsWith('manual_')) {
+                  double g = s.pesoGramas;
+                  if (!purgaContada && pesoPurgaAtual > 0) {
+                    g += pesoPurgaAtual;
+                    purgaContada = true;
+                  }
+                  consumoPorFilId[fId] = (consumoPorFilId[fId] ?? 0.0) + g;
+                }
+              }
 
-                final isDark = Theme.of(context).brightness == Brightness.dark;
-                final slotCardBg = isDark
-                    ? Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45)
-                    : const Color(0xFFF8FAFC);
-                final slotCardBorder =
-                    isDark ? Theme.of(context).dividerColor : const Color(0xFFE2E8F0);
-                final slotTitleColor = Theme.of(context).colorScheme.onSurface;
-                final slotSubtitleColor =
-                    Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.65);
+              final List<String> alertasEstoque = [];
+              final Map<String, ({double saldo, double faltando})> faltasPorFilId = {};
+              for (final entry in consumoPorFilId.entries) {
+                final match = _filamentosEstoque.where((f) => f['id']?.toString() == entry.key);
+                if (match.isEmpty) continue;
+                final f = match.first;
+                final saldo = (f['pesoAtualGramas'] as num?)?.toDouble() ?? 0.0;
+                if (entry.value > saldo + 0.01) {
+                  final faltando = entry.value - saldo;
+                  faltasPorFilId[entry.key] = (saldo: saldo, faltando: faltando);
+                  alertasEstoque.add(
+                    '${f['marca']} - ${f['corNome']}: precisa ${entry.value.toStringAsFixed(2)}g, saldo ${saldo.toStringAsFixed(2)}g (faltam ${faltando.toStringAsFixed(2)}g)',
+                  );
+                }
+              }
 
-                return Container(
-                  margin: const EdgeInsets.only(bottom: 8),
-                  decoration: BoxDecoration(
-                    color: slotCardBg,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: slotCardBorder),
-                  ),
-                  child: InkWell(
-                    onTap: () => _abrirModalAdicionarFilamento(editIndex: index),
-                    borderRadius: BorderRadius.circular(12),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (alertasEstoque.isNotEmpty) ...[
+                    Container(
+                      key: const Key('banner_estoque_insuficiente'),
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEF4444).withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFEF4444).withValues(alpha: 0.55)),
+                      ),
                       child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Container(
-                            width: 28,
-                            height: 28,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: slotColor,
-                              shape: BoxShape.circle,
-                              border: Border.all(color: const Color(0xFFCBD5E1)),
-                            ),
-                            child: Text(
-                              '${item.slotAms}',
-                              style: TextStyle(
-                                color: slotTextColor,
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
+                          const Icon(Icons.error_outline_rounded, color: Color(0xFFDC2626), size: 18),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  item.nomeCor,
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    color: slotTitleColor,
+                                  'Estoque insuficiente em ${alertasEstoque.length} carretel(is):',
+                                  style: const TextStyle(
+                                    color: Color(0xFFDC2626),
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 12,
                                   ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
                                 ),
-                                Text(
-                                  '${item.material} • ${_currencyFormat.format(item.precoPorQuilo)}/kg',
-                                  style: TextStyle(fontSize: 11, color: slotSubtitleColor),
-                                ),
+                                const SizedBox(height: 3),
+                                ...alertasEstoque.map((msg) => Text(
+                                      '• $msg',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: Theme.of(context).colorScheme.onSurface,
+                                      ),
+                                    )),
                               ],
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              Text(
-                                _currencyFormat.format(item.custoTotal),
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  color: slotTitleColor,
-                                ),
-                              ),
-                              Text(
-                                '${item.pesoGramas.toStringAsFixed(2)}g',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: isDark ? const Color(0xFF818CF8) : const Color(0xFF4F46E5),
-                                ),
-                              ),
-                            ],
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
-                            onPressed: () {
-                              setState(() => _filamentosSlots.removeAt(index));
-                              _salvarRascunho();
-                            },
                           ),
                         ],
                       ),
                     ),
-                  ),
-                );
-              }),
+                  ],
+                  if (_filamentosSlots.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: Text(
+                        'Nenhum filamento adicionado. Toque em "+ Adicionar".',
+                        style: TextStyle(color: Color(0xFF64748B)),
+                      ),
+                    ),
+                  ..._filamentosSlots.asMap().entries.map((entry) {
+                    final index = entry.key;
+                    final item = entry.value;
+                    final slotColor = _parseColorHex(item.colorHex);
+                    final slotTextColor =
+                        slotColor.computeLuminance() > 0.55 ? const Color(0xFF0F172A) : Colors.white;
+                    final faltaSlot = item.filamentoId != null ? faltasPorFilId[item.filamentoId!] : null;
+
+                    final isDark = Theme.of(context).brightness == Brightness.dark;
+                    final slotCardBg = isDark
+                        ? Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45)
+                        : const Color(0xFFF8FAFC);
+                    final slotCardBorder = faltaSlot != null
+                        ? const Color(0xFFEF4444)
+                        : (isDark ? Theme.of(context).dividerColor : const Color(0xFFE2E8F0));
+                    final slotTitleColor = Theme.of(context).colorScheme.onSurface;
+                    final slotSubtitleColor =
+                        Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.65);
+
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      decoration: BoxDecoration(
+                        color: slotCardBg,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: slotCardBorder,
+                          width: faltaSlot != null ? 1.5 : 1.0,
+                        ),
+                      ),
+                      child: InkWell(
+                        onTap: () => _abrirModalAdicionarFilamento(editIndex: index),
+                        borderRadius: BorderRadius.circular(12),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 28,
+                                height: 28,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: slotColor,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: const Color(0xFFCBD5E1)),
+                                ),
+                                child: Text(
+                                  '${item.slotAms}',
+                                  style: TextStyle(
+                                    color: slotTextColor,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      item.nomeCor,
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        color: slotTitleColor,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    Text(
+                                      '${item.material} • ${_currencyFormat.format(item.precoPorQuilo)}/kg',
+                                      style: TextStyle(fontSize: 11, color: slotSubtitleColor),
+                                    ),
+                                    if (faltaSlot != null)
+                                      Text(
+                                        'Saldo: ${faltaSlot.saldo.toStringAsFixed(2)}g • Faltam ${faltaSlot.faltando.toStringAsFixed(2)}g',
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          color: Color(0xFFDC2626),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Text(
+                                    _currencyFormat.format(item.custoTotal),
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: slotTitleColor,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${item.pesoGramas.toStringAsFixed(2)}g',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: isDark ? const Color(0xFF818CF8) : const Color(0xFF4F46E5),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
+                                onPressed: () {
+                                  setState(() => _filamentosSlots.removeAt(index));
+                                  _salvarRascunho();
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+              if (_tempoFatiadorIncluiTrocas) ...[
+                const SizedBox(height: 6),
+                Builder(
+                  builder: (context) {
+                    final trocasInformadas =
+                        int.tryParse(_trocasFilamentoController.text.trim()) ?? 0;
+                    final temDuplaContagem = trocasInformadas > 0;
+                    final accentColor = temDuplaContagem
+                        ? const Color(0xFFD97706)
+                        : const Color(0xFF0284C7);
+                    return Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: accentColor.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: accentColor.withValues(alpha: 0.45)),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            temDuplaContagem
+                                ? Icons.warning_amber_rounded
+                                : Icons.info_outline_rounded,
+                            size: 18,
+                            color: accentColor,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              temDuplaContagem
+                                  ? 'Atenção: o arquivo importado já inclui as trocas AMS no tempo total. Manter $trocasInformadas trocas aqui soma +${calc.tempoAdicionalTrocasMinutos} min em duplicidade.'
+                                  : 'O tempo e o peso importados do fatiador já incluem as trocas do AMS e a purga. Mantenha "Trocas" e "Purga" em 0 (preencha apenas para extras).',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight:
+                                    temDuplaContagem ? FontWeight.w600 : FontWeight.w500,
+                                color: Theme.of(context).colorScheme.onSurface,
+                              ),
+                            ),
+                          ),
+                          if (temDuplaContagem) ...[
+                            const SizedBox(width: 8),
+                            TextButton(
+                              onPressed: () {
+                                setState(() => _trocasFilamentoController.text = '0');
+                                _salvarRascunho();
+                              },
+                              style: TextButton.styleFrom(
+                                foregroundColor: accentColor,
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              child: const Text(
+                                'Zerar',
+                                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ],
               const SizedBox(height: 8),
               if (isCompact) ...[
                 Row(
@@ -1660,6 +2250,8 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                   ],
                 ),
             ],
+          );
+            },
           ),
         ),
         const SizedBox(height: 14),
@@ -1769,6 +2361,33 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                 );
               }),
               const SizedBox(height: 6),
+              if (_fichaTecnica != null && (_fichaTecnica!.hasSupport || _fichaTecnica!.hasBrim)) ...[
+                Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF59E0B).withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.45)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.handyman_outlined, size: 16, color: Color(0xFFD97706)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '${_fichaTecnica!.hasSupport && _fichaTecnica!.hasBrim ? "Suporte e Brim detectados" : _fichaTecnica!.hasSupport ? "Suporte detectado" : "Brim detectado"}'
+                          '${_quantidadePecasNaMesa > 1 ? " em $_quantidadePecasNaMesa peças" : ""} — considere incluir tempo de limpeza/acabamento abaixo.',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: Theme.of(context).colorScheme.onSurface,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               _ResponsivePair(
                 isCompact: isCompact,
                 first: TextFormField(
@@ -1785,94 +2404,79 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                   ),
                   onChanged: (_) => setState(() {}),
                 ),
-                second: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Theme.of(context).dividerColor),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            'Margem de Lucro',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7),
-                            ),
-                          ),
-                          Text(
-                            '${_margemLucro.toInt()}%',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF10B981),
-                            ),
-                          ),
-                        ],
-                      ),
-                      Slider(
-                        value: _margemLucro,
-                        min: 10,
-                        max: 400,
-                        divisions: 39,
-                        activeColor: const Color(0xFF10B981),
-                        onChanged: (val) {
-                          setState(() => _margemLucro = val);
-                          _salvarRascunho();
-                        },
-                      ),
-                    ],
-                  ),
+                second: _PercentSliderField(
+                  key: const Key('field_margem_lucro'),
+                  inputKey: const Key('input_margem_lucro'),
+                  label: 'Margem de Lucro',
+                  value: _margemLucro,
+                  controller: _margemLucroController,
+                  sliderMin: 0,
+                  sliderMax: 400,
+                  sliderDivisions: 400,
+                  maxManualValue: 9999,
+                  accentColor: const Color(0xFF10B981),
+                  onChangedFromSlider: (val) {
+                    setState(() {
+                      _margemLucro = val;
+                      _margemLucroController.text = _formatPercentForInput(val);
+                    });
+                    _salvarRascunho();
+                  },
+                  onChangedFromText: (val) {
+                    setState(() => _margemLucro = val);
+                    _salvarRascunho();
+                  },
                 ),
               ),
               const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Theme.of(context).dividerColor),
+              _ResponsivePair(
+                isCompact: isCompact,
+                first: _PercentSliderField(
+                  key: const Key('field_taxa_falha'),
+                  inputKey: const Key('input_taxa_falha'),
+                  label: 'Taxa de Risco / Falha',
+                  value: _taxaFalha,
+                  controller: _taxaFalhaController,
+                  sliderMin: 0,
+                  sliderMax: 50,
+                  sliderDivisions: 50,
+                  maxManualValue: 100,
+                  accentColor: const Color(0xFFEF4444),
+                  onChangedFromSlider: (val) {
+                    setState(() {
+                      _taxaFalha = val;
+                      _taxaFalhaController.text = _formatPercentForInput(val);
+                    });
+                    _salvarRascunho();
+                  },
+                  onChangedFromText: (val) {
+                    setState(() => _taxaFalha = val);
+                    _salvarRascunho();
+                  },
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Lucro Adicional nos Insumos (ex: velas, ímãs)',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7),
-                            ),
-                          ),
-                        ),
-                        Text(
-                          '+${_margemLucroInsumos.toInt()}%',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w800,
-                            color: Color(0xFF059669),
-                          ),
-                        ),
-                      ],
-                    ),
-                    Slider(
-                      value: _margemLucroInsumos,
-                      min: 0,
-                      max: 300,
-                      divisions: 30,
-                      activeColor: const Color(0xFF059669),
-                      onChanged: (val) {
-                        setState(() => _margemLucroInsumos = val);
-                        _salvarRascunho();
-                      },
-                    ),
-                  ],
+                second: _PercentSliderField(
+                  key: const Key('field_margem_insumos'),
+                  inputKey: const Key('input_margem_insumos'),
+                  label: 'Lucro Extra nos Insumos',
+                  prefixSign: '+',
+                  value: _margemLucroInsumos,
+                  controller: _margemLucroInsumosController,
+                  sliderMin: 0,
+                  sliderMax: 300,
+                  sliderDivisions: 300,
+                  maxManualValue: 9999,
+                  accentColor: const Color(0xFF059669),
+                  onChangedFromSlider: (val) {
+                    setState(() {
+                      _margemLucroInsumos = val;
+                      _margemLucroInsumosController.text = _formatPercentForInput(val);
+                    });
+                    _salvarRascunho();
+                  },
+                  onChangedFromText: (val) {
+                    setState(() => _margemLucroInsumos = val);
+                    _salvarRascunho();
+                  },
                 ),
               ),
             ],
@@ -1896,14 +2500,20 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     final lucroPercentualPuro = calc.custoComMargemFalha * (_margemLucro / 100.0);
     final lucroMinAplicado = lucroMinConfig > 0 && lucroMinConfig > lucroPercentualPuro;
 
-    final precoBaseExibido = _arredondarPreco
-        ? calc.precoVendaDiretaSugerido.ceilToDouble()
-        : calc.precoVendaDiretaSugerido;
-    final precoCanalExibido = _arredondarPreco
-        ? calc.precoMarketplaceSugerido.ceilToDouble()
-        : calc.precoMarketplaceSugerido;
+    final isLoteMesa = calc.quantidadePecasNaMesa > 1;
+    final precoBaseUnitarioExibido = _precoBaseUnitarioExibido(calc);
+    final precoBaseExibido = _precoBaseMesaExibido(calc);
+    final precoCanalUnitarioExibido = _precoCanalUnitarioExibido(calc);
+    final precoCanalExibido = _precoCanalMesaExibido(calc);
     final lucroExibido = precoBaseExibido - calc.custoComMargemFalha;
-    final paybackUnidades = lucroExibido > 0 ? (valorAqImp / lucroExibido).ceil() : 0;
+    final lucroUnitarioExibido = precoBaseUnitarioExibido - calc.custoUnitarioComFalha;
+    final paybackUnidades = isLoteMesa
+        ? (lucroUnitarioExibido > 0 ? (valorAqImp / lucroUnitarioExibido).ceil() : 0)
+        : (lucroExibido > 0 ? (valorAqImp / lucroExibido).ceil() : 0);
+    final paybackMesas = (isLoteMesa && lucroExibido > 0) ? (valorAqImp / lucroExibido).ceil() : 0;
+    final gramasPorUnidade =
+        (totalGramasFilamentos + NumberParser.parseDouble(_pesoPurgaController.text, 0.0)) /
+            calc.quantidadePecasNaMesa;
 
     final summaryContent = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1942,9 +2552,12 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                 ),
                 child: Column(
                   children: [
-                    const Text(
-                      'PROJETO TOTAL',
-                      style: TextStyle(
+                    Text(
+                      isLoteMesa
+                          ? 'PREÇO UNITÁRIO (1 DE ${calc.quantidadePecasNaMesa} NA MESA)'
+                          : 'PROJETO TOTAL',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
                         color: Color(0xFF22D3EE),
                         fontSize: 11,
                         fontWeight: FontWeight.w800,
@@ -1953,7 +2566,9 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      _currencyFormat.format(precoBaseExibido),
+                      isLoteMesa
+                          ? '${_currencyFormat.format(precoBaseUnitarioExibido)} / un'
+                          : _currencyFormat.format(precoBaseExibido),
                       style: const TextStyle(
                         fontSize: 34,
                         fontWeight: FontWeight.w900,
@@ -1961,6 +2576,27 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                         letterSpacing: -0.5,
                       ),
                     ),
+                    if (isLoteMesa) ...[
+                      const SizedBox(height: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF22D3EE).withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: const Color(0xFF22D3EE).withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: Text(
+                          'Mesa completa (${calc.quantidadePecasNaMesa} un): ${_currencyFormat.format(precoBaseExibido)}',
+                          style: const TextStyle(
+                            color: Color(0xFF67E8F9),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
                     if (lucroMinAplicado) ...[
                       const SizedBox(height: 6),
                       Text(
@@ -1987,25 +2623,44 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                                 color: const Color(0xFF10B981).withValues(alpha: 0.4),
                               ),
                             ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                const Text(
-                                  'LUCRO',
-                                  style: TextStyle(
-                                    color: Color(0xFF10B981),
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w800,
-                                  ),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      isLoteMesa ? 'LUCRO / UN' : 'LUCRO',
+                                      style: const TextStyle(
+                                        color: Color(0xFF10B981),
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    Text(
+                                      _currencyFormat.format(
+                                        isLoteMesa ? lucroUnitarioExibido : lucroExibido,
+                                      ),
+                                      style: const TextStyle(
+                                        color: Color(0xFF34D399),
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                Text(
-                                  _currencyFormat.format(lucroExibido),
-                                  style: const TextStyle(
-                                    color: Color(0xFF34D399),
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w800,
+                                if (isLoteMesa) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Mesa: ${_currencyFormat.format(lucroExibido)}',
+                                    textAlign: TextAlign.right,
+                                    style: const TextStyle(
+                                      color: Color(0xFF6EE7B7),
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
                                   ),
-                                ),
+                                ],
                               ],
                             ),
                           ),
@@ -2019,25 +2674,46 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                               borderRadius: BorderRadius.circular(10),
                               border: Border.all(color: const Color(0xFF334155)),
                             ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                const Text(
-                                  'CUSTO',
-                                  style: TextStyle(
-                                    color: Color(0xFF94A3B8),
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w800,
-                                  ),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      isLoteMesa ? 'CUSTO / UN' : 'CUSTO',
+                                      style: const TextStyle(
+                                        color: Color(0xFF94A3B8),
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    Text(
+                                      _currencyFormat.format(
+                                        isLoteMesa
+                                            ? calc.custoUnitarioComFalha
+                                            : calc.custoComMargemFalha,
+                                      ),
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                Text(
-                                  _currencyFormat.format(calc.custoComMargemFalha),
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w800,
+                                if (isLoteMesa) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Mesa: ${_currencyFormat.format(calc.custoComMargemFalha)}',
+                                    textAlign: TextAlign.right,
+                                    style: const TextStyle(
+                                      color: Color(0xFF94A3B8),
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
                                   ),
-                                ),
+                                ],
                               ],
                             ),
                           ),
@@ -2045,35 +2721,66 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                       ],
                     ),
                     const SizedBox(height: 10),
-                    InkWell(
-                      onTap: () => setState(() => _arredondarPreco = !_arredondarPreco),
-                      borderRadius: BorderRadius.circular(20),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: _arredondarPreco
-                              ? const Color(0xFFA855F7).withValues(alpha: 0.25)
-                              : const Color(0xFFA855F7).withValues(alpha: 0.08),
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(
-                            color: const Color(0xFFA855F7).withValues(alpha: _arredondarPreco ? 0.9 : 0.45),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFA855F7).withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: const Color(0xFFA855F7).withValues(
+                            alpha: _modoArredondamento != CommercialRoundingMode.none ? 0.75 : 0.35,
                           ),
                         ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.bolt_rounded, size: 14, color: Color(0xFFD8B4FE)),
-                            const SizedBox(width: 4),
-                            Text(
-                              _arredondarPreco ? 'Preço Arredondado' : 'Arredondar Preço',
-                              style: const TextStyle(
-                                color: Color(0xFFD8B4FE),
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
+                      ),
+                      child: Wrap(
+                        alignment: WrapAlignment.center,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.local_offer_rounded, size: 13, color: Color(0xFFD8B4FE)),
+                              SizedBox(width: 4),
+                              Text(
+                                'Preço Comercial:',
+                                style: TextStyle(
+                                  color: Color(0xFFD8B4FE),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
-                            ),
-                          ],
-                        ),
+                            ],
+                          ),
+                          _CommercialPriceChip(
+                            key: const Key('chip_preco_exato'),
+                            label: 'Exato',
+                            selected: _modoArredondamento == CommercialRoundingMode.none,
+                            onTap: () {
+                              setState(() => _modoArredondamento = CommercialRoundingMode.none);
+                              _salvarRascunho();
+                            },
+                          ),
+                          _CommercialPriceChip(
+                            key: const Key('chip_preco_90'),
+                            label: ',90',
+                            selected: _modoArredondamento == CommercialRoundingMode.ending90,
+                            onTap: () {
+                              setState(() => _modoArredondamento = CommercialRoundingMode.ending90);
+                              _salvarRascunho();
+                            },
+                          ),
+                          _CommercialPriceChip(
+                            key: const Key('chip_preco_99'),
+                            label: ',99',
+                            selected: _modoArredondamento == CommercialRoundingMode.ending99,
+                            onTap: () {
+                              setState(() => _modoArredondamento = CommercialRoundingMode.ending99);
+                              _salvarRascunho();
+                            },
+                          ),
+                        ],
                       ),
                     ),
                   ],
@@ -2145,16 +2852,16 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                     if (_taxaFalha > 0)
                       _ZoomCompRow(
                         dotColor: const Color(0xFFEF4444),
-                        label: 'Risco / Falha (${_taxaFalha.toInt()}%)',
+                        label: 'Risco / Falha (${_formatPercentForInput(_taxaFalha)}%)',
                         value: _currencyFormat.format(calc.custoComMargemFalha - calc.custoBaseTotal),
                       ),
                     const Divider(color: Color(0xFF1E293B), height: 20),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text(
-                          'CUSTO FINAL',
-                          style: TextStyle(
+                        Text(
+                          isLoteMesa ? 'CUSTO DA MESA (${calc.quantidadePecasNaMesa} UN)' : 'CUSTO FINAL',
+                          style: const TextStyle(
                             color: Colors.white,
                             fontWeight: FontWeight.w800,
                             fontSize: 13,
@@ -2170,6 +2877,30 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                         ),
                       ],
                     ),
+                    if (isLoteMesa) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'Custo por peça (${gramasPorUnidade.toStringAsFixed(2)}g • ${_formatTempoMinutosCurto(calc.tempoUnitarioMinutos)}/un)',
+                            style: const TextStyle(
+                              color: Color(0xFF67E8F9),
+                              fontWeight: FontWeight.w700,
+                              fontSize: 12,
+                            ),
+                          ),
+                          Text(
+                            '${_currencyFormat.format(calc.custoUnitarioComFalha)}/un',
+                            style: const TextStyle(
+                              color: Color(0xFF22D3EE),
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                     if (calc.tempoAdicionalTrocasMinutos > 0) ...[
                       const SizedBox(height: 6),
                       Text(
@@ -2217,13 +2948,27 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                         ),
                       ],
                     ),
-                    Text(
-                      paybackUnidades > 0 ? '$paybackUnidades UNID.' : '-',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 17,
-                        fontWeight: FontWeight.w900,
-                      ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          paybackUnidades > 0 ? '$paybackUnidades UNID.' : '-',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        if (isLoteMesa && paybackMesas > 0)
+                          Text(
+                            '($paybackMesas ${paybackMesas == 1 ? "mesa" : "mesas"})',
+                            style: const TextStyle(
+                              color: Color(0xFFF59E0B),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                      ],
                     ),
                   ],
                 ),
@@ -2359,9 +3104,9 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      'ANUNCIE POR',
-                      style: TextStyle(
+                    Text(
+                      isLoteMesa ? 'ANUNCIE POR (UNITÁRIO AVULSO)' : 'ANUNCIE POR',
+                      style: const TextStyle(
                         color: Color(0xFF64748B),
                         fontSize: 10,
                         fontWeight: FontWeight.w800,
@@ -2370,7 +3115,9 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      _currencyFormat.format(precoCanalExibido),
+                      isLoteMesa
+                          ? '${_currencyFormat.format(precoCanalUnitarioExibido)} / un'
+                          : _currencyFormat.format(precoCanalExibido),
                       style: const TextStyle(
                         fontSize: 26,
                         fontWeight: FontWeight.w900,
@@ -2378,15 +3125,37 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                       ),
                     ),
                     const SizedBox(height: 6),
+                    if (isLoteMesa) ...[
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'Lote completo (${calc.quantidadePecasNaMesa} un)',
+                            style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                          ),
+                          Text(
+                            _currencyFormat.format(precoCanalExibido),
+                            style: const TextStyle(
+                              color: Color(0xFF38BDF8),
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                    ],
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text(
-                          'Você recebe líquido',
-                          style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                        Text(
+                          isLoteMesa ? 'Você recebe líquido (un / mesa)' : 'Você recebe líquido',
+                          style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
                         ),
                         Text(
-                          _currencyFormat.format(precoBaseExibido),
+                          isLoteMesa
+                              ? '${_currencyFormat.format(precoBaseUnitarioExibido)} • ${_currencyFormat.format(precoBaseExibido)}'
+                              : _currencyFormat.format(precoBaseExibido),
                           style: const TextStyle(
                             color: Color(0xFF34D399),
                             fontWeight: FontWeight.w800,
@@ -2482,16 +3251,21 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
-                            'Preço Canal',
-                            style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                          Text(
+                            isLoteMesa
+                                ? 'Unitário (${calc.quantidadePecasNaMesa} un: ${_currencyFormat.format(precoCanalExibido)})'
+                                : 'Preço Canal',
+                            style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                            overflow: TextOverflow.ellipsis,
                           ),
                           Text(
-                            _currencyFormat.format(calc.precoMarketplaceSugerido),
-                            style: const TextStyle(
+                            isLoteMesa
+                                ? '${_currencyFormat.format(precoCanalUnitarioExibido)} / un'
+                                : _currencyFormat.format(precoCanalExibido),
+                            style: TextStyle(
                               fontSize: 18,
                               fontWeight: FontWeight.w800,
-                              color: Color(0xFF1E1B4B),
+                              color: Theme.of(context).colorScheme.onSurface,
                             ),
                           ),
                         ],
@@ -2848,6 +3622,223 @@ class _VisualBarItem extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _PercentSliderField extends StatelessWidget {
+  final Key? inputKey;
+  final String label;
+  final String prefixSign;
+  final double value;
+  final TextEditingController controller;
+  final double sliderMin;
+  final double sliderMax;
+  final int sliderDivisions;
+  final double maxManualValue;
+  final Color accentColor;
+  final ValueChanged<double> onChangedFromSlider;
+  final ValueChanged<double> onChangedFromText;
+
+  const _PercentSliderField({
+    super.key,
+    this.inputKey,
+    required this.label,
+    this.prefixSign = '',
+    required this.value,
+    required this.controller,
+    required this.sliderMin,
+    required this.sliderMax,
+    required this.sliderDivisions,
+    required this.maxManualValue,
+    required this.accentColor,
+    required this.onChangedFromSlider,
+    required this.onChangedFromText,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final sliderValue = value.clamp(sliderMin, sliderMax).toDouble();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Theme.of(context).dividerColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.75),
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 84,
+                child: TextField(
+                  key: inputKey,
+                  controller: controller,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  textAlign: TextAlign.right,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13.5,
+                    color: accentColor,
+                  ),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    prefixText: prefixSign.isEmpty ? null : prefixSign,
+                    prefixStyle: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13,
+                      color: accentColor,
+                    ),
+                    suffixText: '%',
+                    suffixStyle: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13,
+                      color: accentColor,
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                    filled: true,
+                    fillColor: isDark
+                        ? Colors.black.withValues(alpha: 0.25)
+                        : Colors.white.withValues(alpha: 0.9),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide(color: accentColor.withValues(alpha: 0.45)),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide(color: accentColor, width: 1.6),
+                    ),
+                  ),
+                  onChanged: (raw) {
+                    final parsed = NumberParser.tryParseDouble(raw);
+                    if (parsed != null) {
+                      onChangedFromText(parsed.clamp(0.0, maxManualValue).toDouble());
+                    } else if (raw.trim().isEmpty) {
+                      onChangedFromText(0.0);
+                    }
+                  },
+                ),
+              ),
+            ],
+          ),
+          Slider(
+            value: sliderValue,
+            min: sliderMin,
+            max: sliderMax,
+            divisions: sliderDivisions,
+            activeColor: accentColor,
+            onChanged: onChangedFromSlider,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CommercialPriceChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _CommercialPriceChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: selected
+              ? const Color(0xFFA855F7).withValues(alpha: 0.35)
+              : Colors.white.withValues(alpha: 0.05),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected
+                ? const Color(0xFFD8B4FE)
+                : const Color(0xFF475569),
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? Colors.white : const Color(0xFFCBD5E1),
+            fontSize: 11.5,
+            fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TechBadge extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool highlight;
+  final bool warning;
+
+  const _TechBadge({
+    required this.icon,
+    required this.label,
+    this.highlight = false,
+    this.warning = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final Color color;
+    if (warning) {
+      color = const Color(0xFFD97706);
+    } else if (highlight) {
+      color = const Color(0xFF0284C7);
+    } else {
+      color = const Color(0xFF4F46E5);
+    }
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13, color: color),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: Theme.of(context).colorScheme.onSurface,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

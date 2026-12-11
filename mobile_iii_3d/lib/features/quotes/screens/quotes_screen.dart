@@ -71,6 +71,19 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       materiaisResumo = filMatch.group(1)!.trim();
     }
 
+    int quantidadePecas = 1;
+    final qtdMatch = RegExp(r'Qtd:\s*(\d+)\s*un', caseSensitive: false).firstMatch(obs);
+    if (qtdMatch != null) {
+      quantidadePecas = (int.tryParse(qtdMatch.group(1)!) ?? 1).clamp(1, 9999);
+    }
+
+    double? alturaMm;
+    final alturaCmMatch = RegExp(r'Altura:\s*([\d,\.]+)\s*cm', caseSensitive: false).firstMatch(obs);
+    if (alturaCmMatch != null) {
+      final cm = double.tryParse(alturaCmMatch.group(1)!.replaceAll(',', '.'));
+      if (cm != null && cm > 0) alturaMm = cm * 10.0;
+    }
+
     final canal = _canaisVenda.firstWhere(
       (c) => c['id'] == orc['canalVendaId'],
       orElse: () => {'nome': 'Venda Direta'},
@@ -88,14 +101,18 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       if (diff > 0) validadeDias = diff;
     }
 
+    final valorFinal = (orc['valorTotal'] as num?)?.toDouble() ?? 0.0;
     return QuoteExportData(
       projeto: projeto,
       materiaisResumo: materiaisResumo,
       tempoMinutos: tempoMinutos,
-      valorFinal: (orc['valorTotal'] as num?)?.toDouble() ?? 0.0,
+      valorFinal: valorFinal,
       canalNome: (canal['nome'] ?? 'Venda Direta').toString(),
       formaPagamento: (fp['nome'] ?? 'Pix').toString(),
       validadeDias: validadeDias,
+      quantidadePecas: quantidadePecas,
+      valorUnitario: quantidadePecas > 1 ? (valorFinal / quantidadePecas) : null,
+      alturaMm: alturaMm,
     );
   }
 

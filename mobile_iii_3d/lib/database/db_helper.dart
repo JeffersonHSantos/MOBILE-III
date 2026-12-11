@@ -4,6 +4,7 @@ import 'package:path/path.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
+import '../services/company_settings_service.dart';
 
 class DbHelper {
   static Database? _db;
@@ -93,7 +94,7 @@ class DbHelper {
 
     _db = await openDatabase(
       path,
-      version: 5,
+      version: 6,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -234,7 +235,9 @@ class DbHelper {
         licencaComercial TEXT,
         arquivoFatiadoNome TEXT,
         arquivoFatiadoPathLocal TEXT,
-        thumbnailPath TEXT
+        thumbnailPath TEXT,
+        quantidadePecasNaMesa INTEGER DEFAULT 1,
+        fichaTecnicaJson TEXT
       )
     ''');
 
@@ -361,6 +364,16 @@ class DbHelper {
       } catch (_) {}
       try {
         await db.execute('ALTER TABLE vendas ADD COLUMN insumosJson TEXT');
+      } catch (_) {}
+    }
+    if (oldVersion < 6) {
+      try {
+        await db.execute(
+          'ALTER TABLE produtos ADD COLUMN quantidadePecasNaMesa INTEGER DEFAULT 1',
+        );
+      } catch (_) {}
+      try {
+        await db.execute('ALTER TABLE produtos ADD COLUMN fichaTecnicaJson TEXT');
       } catch (_) {}
     }
   }
@@ -920,27 +933,133 @@ class DbHelper {
   // ==========================================
   // EXPORTAÇÃO E BACKUP DE DADOS (JSON)
   // ==========================================
-  static Future<String> exportarBancoJson() async {
-    final Map<String, dynamic> exportMap = {};
+  /// Tabelas incluídas no backup JSON.
+  /// A tabela 'usuarios' é EXCLUÍDA intencionalmente por segurança (nunca exporta login/senha).
+  static const List<String> backupTables = [
+    'configuracoes_gerais',
+    'impressoras',
+    'filamentos',
+    'insumos',
+    'canais_venda',
+    'formas_pagamento',
+    'clientes',
+    'produtos',
+    'produto_filamentos',
+    'produto_insumos',
+    'vendas',
+    'venda_itens',
+    'historico_producao',
+    'movimentacoes_caixa',
+    'avarias',
+  ];
 
-    for (final table in _webStore.keys) {
+  static Future<String> exportarBancoJson() async {
+    final Map<String, dynamic> exportMap = {
+      'backup_meta': {
+        'versao': 2,
+        'dataExportacao': DateTime.now().toIso8601String(),
+        'incluiCredenciais': false,
+      },
+    };
+
+    for (final table in backupTables) {
       exportMap[table] = await getAll(table);
     }
+
+    try {
+      exportMap['empresa_config'] = await CompanySettingsService.exportMap();
+    } catch (_) {}
 
     return const JsonEncoder.withIndent('  ').convert(exportMap);
   }
 
-  static Future<void> importarBancoJson(String jsonString) async {
-    final Map<String, dynamic> data = jsonDecode(jsonString);
-
-    for (final table in data.keys) {
-      final list = (data[table] as List?)?.cast<Map<String, dynamic>>() ?? [];
-      for (final item in list) {
-        if (item.containsKey('id') && item['id'] != null) {
-          await insert(table, item);
-        }
-      }
+  /// Restaura todos os dados operacionais do JSON (orçamentos de todos os status, produção,
+  /// movimentações de caixa/payback, estoque, impressoras, clientes, produtos, configurações e empresa).
+  /// Ignora sempre a tabela 'usuarios' para nunca sobrescrever nem falhar por credenciais/login.
+  static Future<Map<String, int>> importarBancoJson(String jsonString) async {
+    final decoded = jsonDecode(jsonString);
+    if (decoded is! Map) {
+      throw const FormatException('Formato de backup JSON inválido.');
     }
+    final data = Map<String, dynamic>.from(decoded);
+    final Map<String, int> resumoContagens = {};
+
+    if (kIsWeb) {
+      await _ensureWebInit();
+      for (final table in backupTables) {
+        if (!data.containsKey(table) || data[table] is! List) continue;
+        final rawList = data[table] as List;
+        final restored = <Map<String, dynamic>>[];
+        for (final entry in rawList) {
+          if (entry is! Map) continue;
+          final row = Map<String, dynamic>.from(entry);
+          if (!row.containsKey('id') || row['id'] == null || row['id'].toString().isEmpty) {
+            row['id'] = _uuid.v4();
+          }
+          restored.add(row);
+        }
+        _webStore[table] = restored;
+        resumoContagens[table] = restored.length;
+      }
+      await _persistWebStore();
+    } else {
+      final db = await database;
+      await db.transaction((txn) async {
+        for (final table in backupTables) {
+          if (!data.containsKey(table) || data[table] is! List) continue;
+          final rawList = data[table] as List;
+
+          // Descobre as colunas reais da tabela no SQLite atual para nunca falhar por coluna extra/legada
+          final tableInfo = await txn.rawQuery('PRAGMA table_info($table)');
+          final validCols = tableInfo
+              .map((col) => (col['name'] ?? '').toString())
+              .where((name) => name.isNotEmpty)
+              .toSet();
+          if (validCols.isEmpty) continue;
+
+          // Limpa a tabela operacional antes de restaurar o snapshot do backup (sem tocar em 'usuarios')
+          await txn.delete(table);
+
+          int count = 0;
+          for (final entry in rawList) {
+            if (entry is! Map) continue;
+            final rawRow = Map<String, dynamic>.from(entry);
+            if (!rawRow.containsKey('id') ||
+                rawRow['id'] == null ||
+                rawRow['id'].toString().isEmpty) {
+              rawRow['id'] = _uuid.v4();
+            }
+
+            final filteredRow = <String, dynamic>{};
+            for (final kv in rawRow.entries) {
+              if (validCols.contains(kv.key)) {
+                filteredRow[kv.key] = kv.value;
+              }
+            }
+            if (filteredRow.isEmpty) continue;
+
+            await txn.insert(
+              table,
+              filteredRow,
+              conflictAlgorithm: ConflictAlgorithm.replace,
+            );
+            count++;
+          }
+          resumoContagens[table] = count;
+        }
+      });
+    }
+
+    // Restaura identidade da empresa (nome, logo e redes sociais para PDF) se presente no backup
+    if (data['empresa_config'] is Map) {
+      try {
+        await CompanySettingsService.importMap(
+          Map<String, dynamic>.from(data['empresa_config'] as Map),
+        );
+      } catch (_) {}
+    }
+
+    return resumoContagens;
   }
 
   // ==========================================

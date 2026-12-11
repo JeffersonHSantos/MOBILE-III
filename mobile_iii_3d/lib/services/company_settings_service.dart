@@ -155,4 +155,49 @@ class CompanySettingsService {
       await prefs.setString(_socialsKey, jsonEncode(serialized));
     }
   }
+
+  static Future<Map<String, dynamic>> exportMap() async {
+    final settings = await load();
+    final serializedSocials = <String, dynamic>{};
+    for (final entry in settings.socials.entries) {
+      serializedSocials[entry.key] = entry.value.toJson();
+    }
+    return {
+      'empresaNome': settings.empresaNome,
+      'logoBase64': settings.logoBytes != null ? base64Encode(settings.logoBytes!) : null,
+      'socials': serializedSocials,
+    };
+  }
+
+  static Future<void> importMap(Map<String, dynamic> map) async {
+    final nome = (map['empresaNome'] ?? defaultCompanyName).toString();
+    final logoB64 = map['logoBase64']?.toString();
+    Uint8List? logoBytes;
+    if (logoB64 != null && logoB64.isNotEmpty) {
+      try {
+        logoBytes = base64Decode(logoB64);
+      } catch (_) {}
+    }
+
+    final socials = defaultSocials();
+    if (map['socials'] is Map) {
+      final rawSocials = Map<String, dynamic>.from(map['socials'] as Map);
+      for (final entry in rawSocials.entries) {
+        if (socials.containsKey(entry.key) && entry.value is Map) {
+          final sMap = Map<String, dynamic>.from(entry.value as Map);
+          socials[entry.key] = socials[entry.key]!.copyWith(
+            handle: (sMap['handle'] ?? '').toString(),
+            enabled: sMap['enabled'] == true,
+          );
+        }
+      }
+    }
+
+    await save(
+      empresaNome: nome,
+      logoBytes: logoBytes,
+      clearLogo: logoBytes == null,
+      socials: socials,
+    );
+  }
 }
