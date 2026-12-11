@@ -227,6 +227,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
   double _margemLucro = 100.0;
   double _margemLucroInsumos = 0.0;
   double _taxaFalha = 10.0;
+  double _descontoSimuladoPct = 0.0;
   CommercialRoundingMode _modoArredondamento = CommercialRoundingMode.none;
   bool _tempoFatiadorIncluiTrocas = false;
   bool _isLoading = true;
@@ -895,6 +896,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       _margemLucroInsumos = 0.0;
       _taxaFalha =
           (_configGeral?['taxaFalhaPadraoPercentual'] as num?)?.toDouble() ?? 10.0;
+      _descontoSimuladoPct = 0.0;
       _modoArredondamento = CommercialRoundingMode.none;
       _tempoFatiadorIncluiTrocas = false;
       _fichaTecnica = null;
@@ -1109,7 +1111,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
   // ==========================================
   // CÁLCULO ATUALIZADO
   // ==========================================
-  PricingCalculationResult _calcularResultado() {
+  PricingCalculationResult _calcularResultadoParaCanal(Map<String, dynamic> canal) {
     final imp = _impressoras.firstWhere(
       (i) => i['id'] == _impressoraSelecionadaId,
       orElse: () => {
@@ -1117,15 +1119,6 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
         'valorAquisicao': 2500.0,
         'vidaUtilHoras': 3000,
         'custoManutencaoHora': 0.80,
-      },
-    );
-
-    final canal = _canaisVenda.firstWhere(
-      (c) => c['id'] == _canalVendaSelecionadoId,
-      orElse: () => {
-        'comissaoPercentual': 0.0,
-        'taxaFixaPorVenda': 0.0,
-        'taxaAntecipacaoPercentual': 0.0,
       },
     );
 
@@ -1163,6 +1156,18 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       taxaImpostoPercentual: (_configGeral?['taxaImpostoPercentual'] as num?)?.toDouble() ?? 6.0,
       quantidadePecasNaMesa: _quantidadePecasNaMesa,
     );
+  }
+
+  PricingCalculationResult _calcularResultado() {
+    final canal = _canaisVenda.firstWhere(
+      (c) => c['id'] == _canalVendaSelecionadoId,
+      orElse: () => {
+        'comissaoPercentual': 0.0,
+        'taxaFixaPorVenda': 0.0,
+        'taxaAntecipacaoPercentual': 0.0,
+      },
+    );
+    return _calcularResultadoParaCanal(canal);
   }
 
   // ==========================================
@@ -1346,10 +1351,13 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
   // ==========================================
   // SALVAR COMO ORÇAMENTO
   // ==========================================
-  Future<void> _salvarComoOrcamento(PricingCalculationResult calc) async {
+  Future<void> _salvarComoOrcamento(
+    PricingCalculationResult calc, {
+    double descontoInicial = 0.0,
+  }) async {
     final clientes = await DbHelper.getAll('clientes');
     String? clienteIdSelecionado = clientes.isNotEmpty ? clientes.first['id'] : null;
-    final descontoCtrl = TextEditingController(text: '0.00');
+    final descontoCtrl = TextEditingController(text: descontoInicial.toStringAsFixed(2));
     final sinalCtrl = TextEditingController(text: '0.00');
 
     if (!mounted) return;
@@ -3252,14 +3260,27 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
           lucro: lucroExibido,
           currencyFormat: _currencyFormat,
         ),
+        const SizedBox(height: 14),
+
+        // SIMULADOR RÁPIDO DE DESCONTO (IMPACTO NO LUCRO LÍQUIDO)
+        _buildSimuladorDescontoCard(
+          calc: calc,
+          precoReferencia: precoCanalExibido,
+          precoBaseSemDesconto: precoBaseExibido,
+          lucroMinConfig: lucroMinConfig,
+        ),
+
+        // COMPARADOR MULTI-CANAL (MESMO LUCRO LÍQUIDO EM CADA PLATAFORMA)
+        if (_canaisVenda.length > 1) ...[
+          const SizedBox(height: 14),
+          _buildComparadorCanaisCard(isLoteMesa: isLoteMesa),
+        ],
       ],
     );
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Precificação & AMS Multicor'),
-        backgroundColor: Theme.of(context).colorScheme.primary,
-        foregroundColor: Colors.white,
         actions: [
           IconButton(
             tooltip: 'Recarregar dados do estoque',
@@ -3344,7 +3365,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                     IconButton(
                       tooltip: 'Exportar WhatsApp / PDF / Link',
                       onPressed: () => _abrirMenuExportacaoCliente(calc),
-                      icon: const Icon(Icons.share_rounded, color: Color(0xFF4F46E5)),
+                      icon: Icon(Icons.share_rounded, color: context.appPrimary),
                     ),
                     ElevatedButton.icon(
                       onPressed: () => _salvarComoOrcamento(calc),
@@ -3363,6 +3384,279 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                 ),
               ),
             ),
+    );
+  }
+
+  Widget _buildSimuladorDescontoCard({
+    required PricingCalculationResult calc,
+    required double precoReferencia,
+    required double precoBaseSemDesconto,
+    required double lucroMinConfig,
+  }) {
+    const opcoes = [0.0, 5.0, 10.0, 15.0, 20.0];
+    final descontoReais = precoReferencia * (_descontoSimuladoPct / 100.0);
+    final precoComDesconto = (precoReferencia - descontoReais).clamp(0.0, 9999999.0);
+    final liquidoComDesconto = (precoBaseSemDesconto - descontoReais);
+    final novoLucro = liquidoComDesconto - calc.custoComMargemFalha;
+    final prejuizo = novoLucro < 0;
+    final abaixoMinimo = !prejuizo && lucroMinConfig > 0 && novoLucro < lucroMinConfig;
+    final statusColor = prejuizo
+        ? AppColors.danger
+        : abaixoMinimo
+            ? AppColors.warning
+            : AppColors.success;
+
+    return Container(
+      key: const Key('card_simulador_desconto'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0F172A),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFF1E293B)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.discount_outlined, color: Color(0xFF22D3EE), size: 16),
+              SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'SIMULADOR DE DESCONTO',
+                  style: TextStyle(
+                    color: Color(0xFFCBD5E1),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.7,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: opcoes.map((pct) {
+              final selected = (_descontoSimuladoPct - pct).abs() < 0.01;
+              return InkWell(
+                key: Key('chip_desconto_${pct.toInt()}'),
+                onTap: () => setState(() => _descontoSimuladoPct = pct),
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? AppColors.cyan.withValues(alpha: 0.25)
+                        : Colors.white.withValues(alpha: 0.05),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: selected ? AppColors.cyanBright : const Color(0xFF334155),
+                    ),
+                  ),
+                  child: Text(
+                    pct == 0 ? 'Sem desc.' : '-${pct.toInt()}%',
+                    style: TextStyle(
+                      color: selected ? Colors.white : const Color(0xFFCBD5E1),
+                      fontSize: 11.5,
+                      fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+          if (_descontoSimuladoPct > 0) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0B1120),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: statusColor.withValues(alpha: 0.45)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Preço c/ desconto',
+                          style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                        ),
+                      ),
+                      Text(
+                        _currencyFormat.format(precoComDesconto),
+                        style: tabularStyle(
+                          const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 15),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          prejuizo
+                              ? 'Prejuízo estimado!'
+                              : abaixoMinimo
+                                  ? 'Lucro abaixo do mínimo!'
+                                  : 'Novo lucro líquido',
+                          style: TextStyle(
+                            color: statusColor,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        _currencyFormat.format(novoLucro),
+                        style: tabularStyle(
+                          TextStyle(color: statusColor, fontWeight: FontWeight.w800, fontSize: 14),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    key: const Key('btn_aplicar_desconto_orcamento'),
+                    onPressed: () => _salvarComoOrcamento(calc, descontoInicial: descontoReais),
+                    icon: const Icon(Icons.request_quote_outlined, size: 16, color: AppColors.cyanBright),
+                    label: Text(
+                      'Gerar Orçamento (-${_currencyFormat.format(descontoReais)})',
+                      style: const TextStyle(color: Colors.white, fontSize: 12),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: Color(0xFF334155)),
+                      padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 10),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildComparadorCanaisCard({required bool isLoteMesa}) {
+    return Container(
+      key: const Key('card_comparador_canais'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0F172A),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFF1E293B)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.compare_arrows_rounded, color: Color(0xFFA855F7), size: 17),
+              SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'COMPARADOR MULTI-CANAL (MESMO LUCRO)',
+                  style: TextStyle(
+                    color: Color(0xFFCBD5E1),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.7,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Toque em qualquer canal para alternar instantaneamente:',
+            style: TextStyle(color: Color(0xFF64748B), fontSize: 11),
+          ),
+          const SizedBox(height: 10),
+          ..._canaisVenda.map((canal) {
+            final resCanal = _calcularResultadoParaCanal(canal);
+            final precoExibido = isLoteMesa
+                ? _precoCanalUnitarioExibido(resCanal)
+                : _precoCanalMesaExibido(resCanal);
+            final comissao = (canal['comissaoPercentual'] as num?)?.toDouble() ?? 0.0;
+            final taxaFixa = (canal['taxaFixaPorVenda'] as num?)?.toDouble() ?? 0.0;
+            final selected = canal['id'] == _canalVendaSelecionadoId;
+
+            final resumoTaxas = (comissao == 0 && taxaFixa == 0)
+                ? 'Sem comissão'
+                : '${comissao.toStringAsFixed(0)}%${taxaFixa > 0 ? " + R\$ ${taxaFixa.toStringAsFixed(0)}" : ""}';
+
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 7),
+              child: InkWell(
+                key: Key('row_comparador_canal_${canal['id']}'),
+                onTap: () {
+                  setState(() => _canalVendaSelecionadoId = canal['id']?.toString());
+                  _salvarRascunho();
+                },
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? AppColors.primary.withValues(alpha: 0.22)
+                        : const Color(0xFF0B1120),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: selected ? AppColors.primarySoft : const Color(0xFF1E293B),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              (canal['nome'] ?? 'Canal').toString(),
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                                fontSize: 12.5,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            Text(
+                              resumoTaxas,
+                              style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 10.5),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        isLoteMesa
+                            ? '${_currencyFormat.format(precoExibido)}/un'
+                            : _currencyFormat.format(precoExibido),
+                        style: tabularStyle(
+                          TextStyle(
+                            color: selected ? AppColors.cyanBright : const Color(0xFFE2E8F0),
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }),
+        ],
+      ),
     );
   }
 }
@@ -3401,10 +3695,10 @@ class _SectionCard extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFEEF2FF),
+                  color: context.appTint(AppColors.primary),
                   borderRadius: BorderRadius.circular(10),
                 ),
-                child: Icon(icon, color: const Color(0xFF4F46E5), size: 18),
+                child: Icon(icon, color: context.appPrimary, size: 18),
               ),
               const SizedBox(width: 10),
               Expanded(

@@ -6,6 +6,7 @@ import 'database/db_helper.dart';
 import 'features/auth/screens/login_screen.dart';
 import 'features/quotes/screens/public_quote_screen.dart';
 import 'firebase_options.dart';
+import 'services/cloud_sync_service.dart';
 import 'services/theme_service.dart';
 
 void main() async {
@@ -34,9 +35,37 @@ class MyApp extends StatelessWidget {
     return null;
   }
 
+  static String? _extractInviteCodeFromUri(Uri uri) {
+    final direct = uri.queryParameters['c'] ?? uri.queryParameters['convite'];
+    if (direct != null && direct.trim().isNotEmpty) {
+      return CloudSyncService.normalizeInviteCode(direct);
+    }
+    if (uri.fragment.contains('?')) {
+      final fragUri = Uri.tryParse(uri.fragment);
+      final fromFrag = fragUri?.queryParameters['c'] ?? fragUri?.queryParameters['convite'];
+      if (fromFrag != null && fromFrag.trim().isNotEmpty) {
+        return CloudSyncService.normalizeInviteCode(fromFrag);
+      }
+    }
+    return null;
+  }
+
   static Route<dynamic> generateRoute(RouteSettings settings) {
     final routeName = settings.name ?? '/';
     final routeUri = Uri.tryParse(routeName);
+    if (routeUri != null) {
+      final inviteCode = _extractInviteCodeFromUri(routeUri);
+      if (inviteCode != null && inviteCode.isNotEmpty) {
+        CloudSyncService.pendingInviteCode = inviteCode;
+      }
+    }
+    if (kIsWeb) {
+      final webInvite = _extractInviteCodeFromUri(Uri.base);
+      if (webInvite != null && webInvite.isNotEmpty) {
+        CloudSyncService.pendingInviteCode = webInvite;
+      }
+    }
+
     if (routeUri != null &&
         (routeUri.path.contains('/orcamento') || routeUri.queryParameters.containsKey('q'))) {
       return MaterialPageRoute(

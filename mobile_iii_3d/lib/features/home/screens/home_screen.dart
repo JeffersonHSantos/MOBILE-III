@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/auth_service.dart';
+import '../../../services/cloud_sync_service.dart';
 import '../../../services/theme_service.dart';
 import '../../../widgets/app_ui.dart';
 import '../../auth/screens/login_screen.dart';
@@ -155,6 +156,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _fazerLogout() async {
+    PricingDraftState.reset();
+    await CloudSyncService.detachUser();
     await AuthService.signOut();
     if (!mounted) return;
     Navigator.of(context).pushReplacement(
@@ -639,7 +642,18 @@ class _DashboardViewState extends State<_DashboardView> {
   @override
   void initState() {
     super.initState();
+    CloudSyncService.dataVersion.addListener(_onCloudDataUpdated);
     _carregarContadores();
+  }
+
+  @override
+  void dispose() {
+    CloudSyncService.dataVersion.removeListener(_onCloudDataUpdated);
+    super.dispose();
+  }
+
+  void _onCloudDataUpdated() {
+    if (mounted) _carregarContadores();
   }
 
   Future<void> _carregarContadores() async {
@@ -737,6 +751,8 @@ class _DashboardViewState extends State<_DashboardView> {
             tooltip: 'Sair da conta',
             icon: const Icon(Icons.logout_rounded),
             onPressed: () async {
+              PricingDraftState.reset();
+              await CloudSyncService.detachUser();
               await AuthService.signOut();
               if (!context.mounted) return;
               Navigator.of(context).pushReplacement(
@@ -846,6 +862,65 @@ class _DashboardViewState extends State<_DashboardView> {
                                   ),
                                 ],
                               ),
+                            ),
+                            ValueListenableBuilder<CloudSyncStatus>(
+                              valueListenable: CloudSyncService.status,
+                              builder: (_, syncStatus, _) {
+                                final (icon, label, color) = switch (syncStatus) {
+                                  CloudSyncStatus.synced => (
+                                      Icons.cloud_done_rounded,
+                                      'Nuvem ativa',
+                                      const Color(0xFF34D399),
+                                    ),
+                                  CloudSyncStatus.syncing => (
+                                      Icons.cloud_sync_rounded,
+                                      'Sincronizando...',
+                                      AppColors.cyanBright,
+                                    ),
+                                  CloudSyncStatus.firestoreNotEnabled => (
+                                      Icons.cloud_off_rounded,
+                                      'Ativar Firestore',
+                                      const Color(0xFFFBBF24),
+                                    ),
+                                  CloudSyncStatus.error => (
+                                      Icons.cloud_off_rounded,
+                                      'Modo offline',
+                                      const Color(0xFFFBBF24),
+                                    ),
+                                  CloudSyncStatus.localOnly => (
+                                      Icons.devices_rounded,
+                                      'Armazenamento local',
+                                      const Color(0xFFC7D2FE),
+                                    ),
+                                };
+                                return InkWell(
+                                  onTap: () => widget.onNavigateTab(9),
+                                  borderRadius: BorderRadius.circular(999),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white.withValues(alpha: 0.12),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(color: color.withValues(alpha: 0.5)),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(icon, color: color, size: 14),
+                                        const SizedBox(width: 5),
+                                        Text(
+                                          label,
+                                          style: TextStyle(
+                                            color: color,
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 11.5,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
                             ElevatedButton.icon(
                               onPressed: () => widget.onNavigateTab(1),

@@ -50,10 +50,26 @@ class CompanySettings {
 }
 
 class CompanySettingsService {
-  static const _nameKey = 'mobile_iii_3d_company_name';
-  static const _logoKey = 'mobile_iii_3d_company_logo_b64';
-  static const _socialsKey = 'mobile_iii_3d_company_socials_v1';
+  static const _baseNameKey = 'mobile_iii_3d_company_name';
+  static const _baseLogoKey = 'mobile_iii_3d_company_logo_b64';
+  static const _baseSocialsKey = 'mobile_iii_3d_company_socials_v1';
   static const String defaultCompanyName = '3D Calc & Management ERP';
+
+  static String? _activeUserScope;
+  static bool suppressSyncHook = false;
+  static void Function(Map<String, dynamic> exported)? onSaved;
+
+  static void setActiveUserScope(String? scope) {
+    final cleaned = scope?.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+    _activeUserScope = (cleaned != null && cleaned.isNotEmpty) ? cleaned : null;
+  }
+
+  static String get _nameKey =>
+      _activeUserScope == null ? _baseNameKey : '${_baseNameKey}_$_activeUserScope';
+  static String get _logoKey =>
+      _activeUserScope == null ? _baseLogoKey : '${_baseLogoKey}_$_activeUserScope';
+  static String get _socialsKey =>
+      _activeUserScope == null ? _baseSocialsKey : '${_baseSocialsKey}_$_activeUserScope';
 
   static Map<String, SocialNetworkEntry> defaultSocials() => {
         'instagram': const SocialNetworkEntry(
@@ -153,6 +169,13 @@ class CompanySettingsService {
         serialized[entry.key] = entry.value.toJson();
       }
       await prefs.setString(_socialsKey, jsonEncode(serialized));
+    }
+
+    if (!suppressSyncHook && onSaved != null) {
+      try {
+        final map = await exportMap();
+        onSaved!(map);
+      } catch (_) {}
     }
   }
 

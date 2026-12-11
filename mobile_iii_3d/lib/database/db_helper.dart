@@ -7,10 +7,152 @@ import 'package:uuid/uuid.dart';
 import '../services/company_settings_service.dart';
 
 class DbHelper {
+  static Database? _authDb;
   static Database? _db;
+  static String? _activeUserScope;
   static const _uuid = Uuid();
   static const String _webStorageKey = 'mobile_iii_3d_erp_db_v4';
+  static const String _webUsersStorageKey = 'mobile_iii_3d_erp_users_v1';
   static bool _webInitialized = false;
+
+  /// Hooks opcionais de sincronização na nuvem (Cloud Firestore).
+  static bool suppressSyncHooks = false;
+  static void Function(String table, String id, Map<String, dynamic> row)? onRowUpserted;
+  static void Function(String table, String id)? onRowDeleted;
+  static void Function()? onFullSnapshotChanged;
+
+  static String? get activeUserScope => _activeUserScope;
+
+  static String get _scopedWebStorageKey =>
+      _activeUserScope == null ? _webStorageKey : '${_webStorageKey}_$_activeUserScope';
+
+  static String? _sanitizeScope(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    final cleaned = raw.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    if (cleaned.isEmpty) return null;
+    return cleaned.length > 64 ? cleaned.substring(0, 64) : cleaned;
+  }
+
+  static Map<String, List<Map<String, dynamic>>> _createDefaultOperationalStore() {
+    return {
+      'configuracoes_gerais': [
+        {
+          'id': 'config_default',
+          'valorKwh': 0.95,
+          'valorHoraMaoDeObra': 25.0,
+          'taxaFalhaPadraoPercentual': 10.0,
+          'margemLucroPadraoPercentual': 100.0,
+          'taxaImpostoPercentual': 6.0,
+          'lucroMinimoProjeto': 0.0,
+        }
+      ],
+      'impressoras': [],
+      'filamentos': [],
+      'insumos': [],
+      'canais_venda': [
+        {
+          'id': 'canal_1',
+          'nome': 'Venda Direta / Pix',
+          'comissaoPercentual': 0.0,
+          'taxaFixaPorVenda': 0.0,
+          'taxaAntecipacaoPercentual': 0.0,
+        },
+        {
+          'id': 'canal_2',
+          'nome': 'Shopee',
+          'comissaoPercentual': 14.0,
+          'taxaFixaPorVenda': 4.0,
+          'taxaAntecipacaoPercentual': 0.0,
+        },
+        {
+          'id': 'canal_3',
+          'nome': 'Mercado Livre',
+          'comissaoPercentual': 16.0,
+          'taxaFixaPorVenda': 6.0,
+          'taxaAntecipacaoPercentual': 0.0,
+        }
+      ],
+      'formas_pagamento': [
+        {'id': 'fp_1', 'nome': 'Pix', 'taxaPercentual': 0.0, 'diasParaCair': 0},
+        {'id': 'fp_2', 'nome': 'Cartão Crédito 1x', 'taxaPercentual': 3.5, 'diasParaCair': 30},
+        {'id': 'fp_3', 'nome': 'Dinheiro em Espécie', 'taxaPercentual': 0.0, 'diasParaCair': 0},
+      ],
+      'clientes': [],
+      'produtos': [],
+      'produto_filamentos': [],
+      'produto_insumos': [],
+      'vendas': [],
+      'venda_itens': [],
+      'historico_producao': [],
+      'movimentacoes_caixa': [],
+      'avarias': [],
+    };
+  }
+
+  /// Isola os dados operacionais por usuário logado (UID do Firebase ou conta local).
+  /// Passar `null` volta para o banco padrão sem escopo (compatível com testes e uso legado).
+  static Future<void> setActiveUserScope(String? rawScope) async {
+    final sanitized = _sanitizeScope(rawScope);
+    if (sanitized == _activeUserScope) return;
+
+    if (kIsWeb) {
+      await _ensureWebInit();
+      final preservedUsers = List<Map<String, dynamic>>.from(
+        (_webStore['usuarios'] ?? []).map((u) => Map<String, dynamic>.from(u)),
+      );
+      _activeUserScope = sanitized;
+      final fresh = _createDefaultOperationalStore();
+      _webStore
+        ..clear()
+        ..['usuarios'] = preservedUsers
+        ..addAll(fresh);
+      _webInitialized = false;
+      await _ensureWebInit();
+      return;
+    }
+
+    if (_db != null && _db != _authDb) {
+      try {
+        await _db!.close();
+      } catch (_) {}
+    }
+    _db = null;
+    _activeUserScope = sanitized;
+  }
+
+  /// Verifica se existem dados antigos salvos sem escopo de usuário neste navegador (Web).
+  static Future<bool> hasLegacyUnscopedWebData() async {
+    if (!kIsWeb || _activeUserScope == null) return false;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final legacyJson = prefs.getString(_webStorageKey);
+      if (legacyJson == null || legacyJson.isEmpty) return false;
+      final decoded = jsonDecode(legacyJson);
+      if (decoded is! Map) return false;
+      for (final table in const [
+        'filamentos',
+        'impressoras',
+        'insumos',
+        'clientes',
+        'produtos',
+        'vendas',
+        'movimentacoes_caixa',
+      ]) {
+        final list = decoded[table];
+        if (list is List && list.isNotEmpty) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// Importa os dados locais antigos (pré-isolamento por conta) para a conta atual no navegador.
+  static Future<Map<String, int>> importLegacyUnscopedWebData() async {
+    if (!kIsWeb) return {};
+    final prefs = await SharedPreferences.getInstance();
+    final legacyJson = prefs.getString(_webStorageKey);
+    if (legacyJson == null || legacyJson.isEmpty) return {};
+    return importarBancoJson(legacyJson);
+  }
 
   // ==========================================
   // ARMAZENAMENTO EM MEMÓRIA PARA WEB (OFFLINE / DEV)
@@ -81,6 +223,24 @@ class DbHelper {
   // ==========================================
   // INICIALIZAÇÃO NATIVA (SQLITE)
   // ==========================================
+  static Future<Database> get _authDatabase async {
+    if (kIsWeb) {
+      throw UnsupportedError(
+        'SQLite nativo não está disponível no navegador. Use os métodos do DbHelper.',
+      );
+    }
+    if (_authDb != null) return _authDb!;
+    final path = join(await getDatabasesPath(), 'app_faculdade_v3.db');
+    _authDb = await openDatabase(
+      path,
+      version: 6,
+      onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
+    );
+    await ensureDemoUser();
+    return _authDb!;
+  }
+
   static Future<Database> get database async {
     if (kIsWeb) {
       throw UnsupportedError(
@@ -90,7 +250,13 @@ class DbHelper {
 
     if (_db != null) return _db!;
 
-    final path = join(await getDatabasesPath(), 'app_faculdade_v3.db');
+    if (_activeUserScope == null) {
+      _db = await _authDatabase;
+      return _db!;
+    }
+
+    final fileName = 'app_faculdade_v3_$_activeUserScope.db';
+    final path = join(await getDatabasesPath(), fileName);
 
     _db = await openDatabase(
       path,
@@ -99,7 +265,6 @@ class DbHelper {
       onUpgrade: _onUpgrade,
     );
 
-    await ensureDemoUser();
     return _db!;
   }
 
@@ -403,10 +568,25 @@ class DbHelper {
     _webInitialized = true;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final savedJson = prefs.getString(_webStorageKey);
+
+      // Carrega tabela global de usuários locais
+      final savedUsersJson = prefs.getString(_webUsersStorageKey);
+      if (savedUsersJson != null && savedUsersJson.isNotEmpty) {
+        final decodedUsers = jsonDecode(savedUsersJson);
+        if (decodedUsers is List) {
+          _webStore['usuarios'] = decodedUsers
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+      }
+
+      // Carrega tabelas operacionais do escopo ativo
+      final savedJson = prefs.getString(_scopedWebStorageKey);
       if (savedJson != null && savedJson.isNotEmpty) {
         final decoded = jsonDecode(savedJson) as Map<String, dynamic>;
         for (final key in decoded.keys) {
+          if (key == 'usuarios' && _activeUserScope != null) continue;
           final list = (decoded[key] as List?)
                   ?.map((e) => Map<String, dynamic>.from(e as Map))
                   .toList() ??
@@ -416,6 +596,7 @@ class DbHelper {
       } else {
         await _persistWebStore();
       }
+      await ensureDemoUser();
     } catch (e) {
       debugPrint('Aviso ao carregar persistência Web: $e');
     }
@@ -425,7 +606,14 @@ class DbHelper {
     if (!kIsWeb) return;
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_webStorageKey, jsonEncode(_webStore));
+      final users = _webStore['usuarios'] ?? [];
+      await prefs.setString(_webUsersStorageKey, jsonEncode(users));
+
+      final operationalOnly = Map<String, dynamic>.from(_webStore);
+      if (_activeUserScope != null) {
+        operationalOnly.remove('usuarios');
+      }
+      await prefs.setString(_scopedWebStorageKey, jsonEncode(operationalOnly));
     } catch (e) {
       debugPrint('Aviso ao salvar persistência Web: $e');
     }
@@ -473,11 +661,17 @@ class DbHelper {
         list.add(values);
       }
       await _persistWebStore();
+      if (!suppressSyncHooks && table != 'usuarios' && onRowUpserted != null) {
+        onRowUpserted!(table, values['id'].toString(), Map<String, dynamic>.from(values));
+      }
       return;
     }
 
     final db = await database;
     await db.insert(table, values, conflictAlgorithm: ConflictAlgorithm.replace);
+    if (!suppressSyncHooks && table != 'usuarios' && onRowUpserted != null) {
+      onRowUpserted!(table, values['id'].toString(), Map<String, dynamic>.from(values));
+    }
   }
 
   static Future<void> update(String table, Map<String, dynamic> data, String id) async {
@@ -494,11 +688,17 @@ class DbHelper {
         list.add(values);
       }
       await _persistWebStore();
+      if (!suppressSyncHooks && table != 'usuarios' && onRowUpserted != null) {
+        onRowUpserted!(table, id, Map<String, dynamic>.from(values));
+      }
       return;
     }
 
     final db = await database;
     await db.update(table, values, where: 'id = ?', whereArgs: [id]);
+    if (!suppressSyncHooks && table != 'usuarios' && onRowUpserted != null) {
+      onRowUpserted!(table, id, Map<String, dynamic>.from(values));
+    }
   }
 
   static Future<void> delete(String table, String id) async {
@@ -507,11 +707,17 @@ class DbHelper {
       final list = _webStore[table] ?? [];
       list.removeWhere((e) => e['id'] == id);
       await _persistWebStore();
+      if (!suppressSyncHooks && table != 'usuarios' && onRowDeleted != null) {
+        onRowDeleted!(table, id);
+      }
       return;
     }
 
     final db = await database;
     await db.delete(table, where: 'id = ?', whereArgs: [id]);
+    if (!suppressSyncHooks && table != 'usuarios' && onRowDeleted != null) {
+      onRowDeleted!(table, id);
+    }
   }
 
   // ==========================================
@@ -519,7 +725,7 @@ class DbHelper {
   // ==========================================
   static Future<void> ensureDemoUser() async {
     if (kIsWeb) {
-      final users = _webStore['usuarios']!;
+      final users = _webStore.putIfAbsent('usuarios', () => []);
       if (!users.any((u) => u['email'] == 'admin@teste.com')) {
         users.add({
           'id': 1,
@@ -532,7 +738,7 @@ class DbHelper {
       return;
     }
 
-    final db = await database;
+    final db = _authDb ?? await _authDatabase;
     final result = await db.query(
       'usuarios',
       where: 'email = ?',
@@ -554,14 +760,14 @@ class DbHelper {
 
     if (kIsWeb) {
       await _ensureWebInit();
-      final match = _webStore['usuarios']!.where(
+      final match = (_webStore['usuarios'] ?? []).where(
         (u) => u['email'] == normalizedEmail && u['senha'] == password,
       );
       if (match.isEmpty) return null;
       return Map<String, dynamic>.from(match.first);
     }
 
-    final db = await database;
+    final db = await _authDatabase;
     final result = await db.query(
       'usuarios',
       where: 'email = ? AND senha = ?',
@@ -581,7 +787,7 @@ class DbHelper {
 
     if (kIsWeb) {
       await _ensureWebInit();
-      final users = _webStore['usuarios']!;
+      final users = _webStore.putIfAbsent('usuarios', () => []);
       final index = users.indexWhere((u) => u['email'] == normalizedEmail);
       final userRecord = {
         'id': index >= 0 ? users[index]['id'] : users.length + 1,
@@ -600,7 +806,7 @@ class DbHelper {
       return;
     }
 
-    final db = await database;
+    final db = await _authDatabase;
     final existing = await db.query(
       'usuarios',
       where: 'email = ?',
@@ -631,7 +837,7 @@ class DbHelper {
 
     if (kIsWeb) {
       await _ensureWebInit();
-      final users = _webStore['usuarios']!;
+      final users = _webStore.putIfAbsent('usuarios', () => []);
       if (users.any((u) => u['email'] == normalizedEmail)) {
         throw Exception('Usuário já cadastrado.');
       }
@@ -647,7 +853,7 @@ class DbHelper {
       return newId;
     }
 
-    final db = await database;
+    final db = await _authDatabase;
     final exists = await db.query(
       'usuarios',
       where: 'email = ?',
@@ -1059,6 +1265,10 @@ class DbHelper {
       } catch (_) {}
     }
 
+    if (!suppressSyncHooks && onFullSnapshotChanged != null) {
+      onFullSnapshotChanged!();
+    }
+
     return resumoContagens;
   }
 
@@ -1131,6 +1341,9 @@ class DbHelper {
       _webStore['formas_pagamento'] = defaultFormas.map((e) => Map<String, dynamic>.from(e)).toList();
       await ensureDemoUser();
       await _persistWebStore();
+      if (!suppressSyncHooks && onFullSnapshotChanged != null) {
+        onFullSnapshotChanged!();
+      }
       return;
     }
 
@@ -1154,5 +1367,8 @@ class DbHelper {
     await batch.commit(noResult: true);
 
     await ensureDemoUser();
+    if (!suppressSyncHooks && onFullSnapshotChanged != null) {
+      onFullSnapshotChanged!();
+    }
   }
 }

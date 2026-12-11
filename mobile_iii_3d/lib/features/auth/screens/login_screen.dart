@@ -3,9 +3,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../services/auth_service.dart';
+import '../../../services/cloud_sync_service.dart';
 import '../../../widgets/app_ui.dart';
 import '../../../widgets/social_brand_icons.dart';
 import '../../home/screens/home_screen.dart';
+import 'email_verification_screen.dart';
+import 'register_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -22,6 +25,7 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _obscurePassword = true;
   bool _rememberMe = true;
   bool _isLoading = false;
+  bool _navigatingToHome = false;
   StreamSubscription<Map<String, dynamic>?>? _authSubscription;
 
   @override
@@ -74,9 +78,96 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
-  void _goToHome(Map<String, dynamic> user) {
+  Future<void> _goToHome(Map<String, dynamic> user) async {
+    if (_navigatingToHome || !mounted) return;
+    _navigatingToHome = true;
+
+    if (user['provider'] == 'email' && user['emailVerified'] == false) {
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => EmailVerificationScreen(user: user)),
+      );
+      return;
+    }
+
+    try {
+      await CloudSyncService.attachUser(user);
+    } catch (_) {}
+    if (!mounted) return;
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(builder: (_) => HomeScreen(user: user)),
+    );
+  }
+
+  Future<void> _abrirDialogEsqueciSenha() async {
+    final resetEmailCtrl = TextEditingController(text: _emailController.text.trim());
+    bool sending = false;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.lock_reset_rounded, color: AppColors.primary),
+              SizedBox(width: 8),
+              Expanded(child: Text('Recuperar Senha')),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Informe o e-mail da sua conta. Enviaremos um link oficial para você redefinir sua senha.',
+                style: TextStyle(fontSize: 13, color: context.appTextSecondary),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                key: const Key('input_reset_email'),
+                controller: resetEmailCtrl,
+                keyboardType: TextInputType.emailAddress,
+                decoration: const InputDecoration(
+                  labelText: 'E-mail cadastrado',
+                  prefixIcon: Icon(Icons.email_outlined),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: sending ? null : () => Navigator.pop(ctx),
+              child: const Text('Cancelar'),
+            ),
+            ElevatedButton(
+              key: const Key('btn_enviar_reset_senha'),
+              onPressed: sending
+                  ? null
+                  : () async {
+                      setDlgState(() => sending = true);
+                      final ok = await AuthService.sendPasswordResetEmail(resetEmailCtrl.text);
+                      if (!ctx.mounted) return;
+                      Navigator.pop(ctx);
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(this.context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            ok
+                                ? 'Link de recuperação enviado para ${resetEmailCtrl.text.trim()}! Verifique também o spam.'
+                                : (AuthService.lastError ?? 'Não foi possível enviar o e-mail de recuperação.'),
+                          ),
+                          backgroundColor: ok ? AppColors.success : AppColors.warningDark,
+                        ),
+                      );
+                    },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+              ),
+              child: Text(sending ? 'Enviando...' : 'Enviar Link'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -152,15 +243,15 @@ class _LoginScreenState extends State<LoginScreen> {
 
       if (user == null) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Credenciais inválidas. Tente novamente.'),
-            backgroundColor: Color(0xFFDC2626),
+          SnackBar(
+            content: Text(AuthService.lastError ?? 'Credenciais inválidas. Tente novamente.'),
+            backgroundColor: const Color(0xFFDC2626),
           ),
         );
         return;
       }
 
-      _goToHome(user);
+      await _goToHome(user);
     } catch (error) {
       if (!mounted) {
         return;
@@ -332,6 +423,45 @@ class _LoginScreenState extends State<LoginScreen> {
                             ),
                             const SizedBox(height: 16),
                           ],
+                          if (CloudSyncService.pendingInviteCode != null &&
+                              CloudSyncService.pendingInviteCode!.isNotEmpty) ...[
+                            Container(
+                              key: const Key('banner_pending_invite'),
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: context.appTint(AppColors.cyan, lightAlpha: 0.10, darkAlpha: 0.18),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: context.appTintBorder(AppColors.cyan),
+                                ),
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Padding(
+                                    padding: EdgeInsets.only(top: 2),
+                                    child: Icon(
+                                      Icons.groups_rounded,
+                                      size: 20,
+                                      color: AppColors.cyan,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      'Convite de Estúdio detectado (${CloudSyncService.pendingInviteCode})! Entre ou cadastre-se para conectar automaticamente.',
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        color: theme.colorScheme.onSurface,
+                                        height: 1.35,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                          ],
                           TextFormField(
                             controller: _emailController,
                             keyboardType: TextInputType.emailAddress,
@@ -439,15 +569,8 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ),
                               ),
                               TextButton(
-                                onPressed: () {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text(
-                                        'Recuperação de senha em desenvolvimento.',
-                                      ),
-                                    ),
-                                  );
-                                },
+                                key: const Key('btn_esqueci_senha'),
+                                onPressed: _isLoading ? null : _abrirDialogEsqueciSenha,
                                 style: TextButton.styleFrom(
                                   padding: const EdgeInsets.symmetric(horizontal: 6),
                                   minimumSize: Size.zero,
@@ -568,19 +691,20 @@ class _LoginScreenState extends State<LoginScreen> {
                                 style: TextStyle(color: Color(0xFF64748B), fontSize: 13),
                               ),
                               TextButton(
-                                onPressed: () {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text(
-                                        'Cadastro em desenvolvimento.',
-                                      ),
-                                    ),
-                                  );
-                                },
-                                child: const Text(
+                                key: const Key('btn_ir_para_cadastro'),
+                                onPressed: _isLoading
+                                    ? null
+                                    : () {
+                                        Navigator.of(context).push(
+                                          MaterialPageRoute(
+                                            builder: (_) => const RegisterScreen(),
+                                          ),
+                                        );
+                                      },
+                                child: Text(
                                   'Cadastre-se',
                                   style: TextStyle(
-                                    color: Color(0xFF4F46E5),
+                                    color: context.appPrimary,
                                     fontWeight: FontWeight.w700,
                                     fontSize: 13,
                                   ),

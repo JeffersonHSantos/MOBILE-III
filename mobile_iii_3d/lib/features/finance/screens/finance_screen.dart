@@ -1,7 +1,11 @@
+import 'dart:convert';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
 import '../../../widgets/app_ui.dart';
+import '../../../widgets/finance_charts.dart';
 
 class FinanceScreen extends StatefulWidget {
   const FinanceScreen({super.key});
@@ -18,6 +22,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
   List<Map<String, dynamic>> _insumos = [];
   bool _isLoading = true;
   int _selectedSection = 0; // 0 = Caixa & Extrato, 1 = Payback Completo
+  String _periodoFiltro = 'TUDO'; // '7D', '30D', 'MES', 'TUDO'
   String _paybackFilter = 'TODOS'; // TODOS, IMPRESSORA, FILAMENTO, INSUMO
 
   @override
@@ -43,6 +48,155 @@ class _FinanceScreenState extends State<FinanceScreen> {
     }
   }
 
+  List<Map<String, dynamic>> _filtrarPorPeriodo(List<Map<String, dynamic>> movs) {
+    if (_periodoFiltro == 'TUDO') return movs;
+    final now = DateTime.now();
+    return movs.where((m) {
+      final dt = DateTime.tryParse((m['dataMovimentacao'] ?? '').toString());
+      if (dt == null) return true;
+      switch (_periodoFiltro) {
+        case '7D':
+          return now.difference(dt).inDays <= 7;
+        case '30D':
+          return now.difference(dt).inDays <= 30;
+        case 'MES':
+          return dt.year == now.year && dt.month == now.month;
+        default:
+          return true;
+      }
+    }).toList();
+  }
+
+  List<MonthlyCashFlowPoint> _buildMonthlySeries() {
+    const meses = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+    final now = DateTime.now();
+    final buckets = <(int, int)>[];
+    for (int i = 5; i >= 0; i--) {
+      final dt = DateTime(now.year, now.month - i, 1);
+      buckets.add((dt.year, dt.month));
+    }
+
+    final Map<String, double> inByKey = {};
+    final Map<String, double> outByKey = {};
+
+    for (final m in _movimentacoes) {
+      final dt = DateTime.tryParse((m['dataMovimentacao'] ?? '').toString());
+      if (dt == null) continue;
+      final key = '${dt.year}-${dt.month}';
+      final val = (m['valor'] as num?)?.toDouble() ?? 0.0;
+      if (m['tipo'] == 'ENTRADA') {
+        inByKey[key] = (inByKey[key] ?? 0.0) + val;
+      } else {
+        outByKey[key] = (outByKey[key] ?? 0.0) + val;
+      }
+    }
+
+    return buckets.map((b) {
+      final key = '${b.$1}-${b.$2}';
+      return MonthlyCashFlowPoint(
+        label: meses[(b.$2 - 1).clamp(0, 11)],
+        entradas: inByKey[key] ?? 0.0,
+        saidas: outByKey[key] ?? 0.0,
+      );
+    }).toList();
+  }
+
+  List<CategorySlice> _buildCategorySlices(List<Map<String, dynamic>> movs) {
+    final Map<String, double> totals = {};
+    for (final m in movs) {
+      final cat = (m['categoria'] ?? 'OUTROS').toString().toUpperCase();
+      final val = (m['valor'] as num?)?.toDouble() ?? 0.0;
+      if (val <= 0) continue;
+      totals[cat] = (totals[cat] ?? 0.0) + val;
+    }
+
+    const palette = <String, (String, Color)>{
+      'VENDA': ('Vendas', AppColors.success),
+      'FILAMENTO': ('Filamentos', AppColors.primary),
+      'INSUMO': ('Insumos', AppColors.warningDark),
+      'IMPRESSORA': ('Impressoras', AppColors.purple),
+      'MANUTENCAO': ('Manutenção', AppColors.info),
+      'AVARIA': ('Avarias', AppColors.danger),
+      'OUTROS': ('Outros', Color(0xFF64748B)),
+    };
+
+    final entries = totals.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    return entries.map((e) {
+      final info = palette[e.key] ?? (e.key, AppColors.cyan);
+      return CategorySlice(label: info.$1, value: e.value, color: info.$2);
+    }).toList();
+  }
+
+  Future<void> _exportarCsv(List<Map<String, dynamic>> lista) async {
+    if (lista.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Não há movimentações no período para exportar.'),
+          backgroundColor: AppColors.warningDark,
+        ),
+      );
+      return;
+    }
+
+    final buffer = StringBuffer();
+    buffer.writeln('Data;Tipo;Categoria;Descricao;Status;Valor');
+    for (final m in lista) {
+      final dt = DateTime.tryParse((m['dataMovimentacao'] ?? '').toString());
+      final dtStr = dt != null ? DateFormat('dd/MM/yyyy HH:mm').format(dt) : '';
+      final tipo = (m['tipo'] ?? '').toString();
+      final cat = (m['categoria'] ?? '').toString();
+      final desc = (m['descricao'] ?? '').toString().replaceAll(';', ',').replaceAll('\n', ' ');
+      final status = (m['status'] ?? '').toString();
+      final val = ((m['valor'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2).replaceAll('.', ',');
+      buffer.writeln('$dtStr;$tipo;$cat;$desc;$status;$val');
+    }
+
+    final csvContent = buffer.toString();
+    await Clipboard.setData(ClipboardData(text: csvContent));
+
+    try {
+      final stamp = DateFormat('yyyy-MM-dd_HHmm').format(DateTime.now());
+      await FilePicker.saveFile(
+        dialogTitle: 'Exportar Extrato Financeiro (.CSV)',
+        fileName: 'extrato_financeiro_3d_$stamp.csv',
+        type: FileType.custom,
+        allowedExtensions: const ['csv'],
+        bytes: Uint8List.fromList(utf8.encode(csvContent)),
+      );
+    } catch (_) {
+      // Fallback já copiado para área de transferência
+    }
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Extrato CSV (${lista.length} lançamentos) exportado e copiado!'),
+          backgroundColor: AppColors.success,
+        ),
+      );
+    }
+  }
+
+  Future<void> _excluirMovimentacao(Map<String, dynamic> mov) async {
+    final desc = (mov['descricao'] ?? 'este lançamento').toString();
+    final ok = await showConfirmDeleteDialog(
+      context,
+      title: 'Excluir Lançamento?',
+      message: 'Deseja remover "$desc" do histórico do caixa? O saldo será recalculado automaticamente.',
+    );
+    if (!ok) return;
+    await DbHelper.delete('movimentacoes_caixa', mov['id']);
+    await _carregar();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Lançamento removido do caixa.'),
+          backgroundColor: AppColors.dangerDark,
+        ),
+      );
+    }
+  }
+
   Future<void> _novaMovimentacao() async {
     String tipo = 'ENTRADA';
     String categoria = 'OUTROS';
@@ -60,7 +214,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
               children: [
                 DropdownButtonFormField<String>(
                   value: tipo,
-                  decoration: const InputDecoration(labelText: 'Tipo', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(labelText: 'Tipo'),
                   items: const [
                     DropdownMenuItem(value: 'ENTRADA', child: Text('Entrada (Receita)')),
                     DropdownMenuItem(value: 'SAIDA_ESTOQUE', child: Text('Saída - Compra de Estoque')),
@@ -72,7 +226,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
                   value: categoria,
-                  decoration: const InputDecoration(labelText: 'Categoria', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(labelText: 'Categoria'),
                   items: const [
                     DropdownMenuItem(value: 'VENDA', child: Text('Venda')),
                     DropdownMenuItem(value: 'FILAMENTO', child: Text('Filamento')),
@@ -86,13 +240,13 @@ class _FinanceScreenState extends State<FinanceScreen> {
                 const SizedBox(height: 10),
                 TextFormField(
                   controller: descCtrl,
-                  decoration: const InputDecoration(labelText: 'Descrição', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(labelText: 'Descrição'),
                 ),
                 const SizedBox(height: 10),
                 TextFormField(
                   controller: valorCtrl,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'Valor (R\$)', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(labelText: 'Valor (R\$)'),
                 ),
               ],
             ),
@@ -116,6 +270,10 @@ class _FinanceScreenState extends State<FinanceScreen> {
                 Navigator.pop(ctx);
                 _carregar();
               },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+              ),
               child: const Text('Registrar'),
             ),
           ],
@@ -127,7 +285,6 @@ class _FinanceScreenState extends State<FinanceScreen> {
   List<_PaybackItem> _buildPaybackItems(double totalEntradas) {
     final items = <_PaybackItem>[];
 
-    // 1. Impressoras: retorno proporcional da receita bruta sobre o parque de máquinas
     final totalImpInvestido = _impressoras.fold<double>(
       0.0,
       (sum, imp) => sum + ((imp['valorAquisicao'] as num?)?.toDouble() ?? 0.0),
@@ -142,12 +299,11 @@ class _FinanceScreenState extends State<FinanceScreen> {
         subtitulo: '${imp['potenciaWatts'] ?? 0}W • Vida útil ${imp['vidaUtilHoras'] ?? 0}h',
         investido: inv,
         recuperado: recuperado,
-        color: const Color(0xFF4F46E5),
+        color: AppColors.primary,
         icon: Icons.print_rounded,
       ));
     }
 
-    // 2. Filamentos: retorno estimado pelo consumo realizado (pesoInicial - pesoAtual) + receita
     for (final fil in _filamentos) {
       final preco = (fil['precoPago'] as num?)?.toDouble() ?? 0.0;
       final inicial = (fil['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0;
@@ -161,12 +317,11 @@ class _FinanceScreenState extends State<FinanceScreen> {
         subtitulo: '${fil['material'] ?? 'PLA'} • Consumido ${consumido.toStringAsFixed(0)}g de ${inicial.toStringAsFixed(0)}g',
         investido: preco,
         recuperado: recuperado,
-        color: const Color(0xFF059669),
+        color: AppColors.successDark,
         icon: Icons.palette_outlined,
       ));
     }
 
-    // 3. Insumos: retorno estimado pelo consumo realizado (quantidadeComprada - quantidadeAtual)
     for (final ins in _insumos) {
       final preco = (ins['precoPacotePago'] as num?)?.toDouble() ?? 0.0;
       final comprada = (ins['quantidadeComprada'] as num?)?.toInt() ?? 0;
@@ -180,7 +335,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
         subtitulo: '${ins['categoria'] ?? 'ACESSORIO'} • Usado $consumida de $comprada un',
         investido: preco,
         recuperado: recuperado,
-        color: const Color(0xFFD97706),
+        color: AppColors.warningDark,
         icon: Icons.extension_rounded,
       ));
     }
@@ -190,20 +345,28 @@ class _FinanceScreenState extends State<FinanceScreen> {
 
   @override
   Widget build(BuildContext context) {
-    double totalEntradas = 0.0;
-    double totalSaidas = 0.0;
+    final movsFiltradas = _filtrarPorPeriodo(_movimentacoes);
 
-    for (final m in _movimentacoes) {
+    double totalEntradasPeriodo = 0.0;
+    double totalSaidasPeriodo = 0.0;
+    for (final m in movsFiltradas) {
       final v = (m['valor'] as num?)?.toDouble() ?? 0.0;
       if (m['tipo'] == 'ENTRADA') {
-        totalEntradas += v;
+        totalEntradasPeriodo += v;
       } else {
-        totalSaidas += v;
+        totalSaidasPeriodo += v;
       }
     }
 
-    final saldo = totalEntradas - totalSaidas;
-    final allPaybacks = _buildPaybackItems(totalEntradas);
+    double totalEntradasHistorico = 0.0;
+    for (final m in _movimentacoes) {
+      if (m['tipo'] == 'ENTRADA') {
+        totalEntradasHistorico += (m['valor'] as num?)?.toDouble() ?? 0.0;
+      }
+    }
+
+    final saldoPeriodo = totalEntradasPeriodo - totalSaidasPeriodo;
+    final allPaybacks = _buildPaybackItems(totalEntradasHistorico);
     final filteredPaybacks = _paybackFilter == 'TODOS'
         ? allPaybacks
         : allPaybacks.where((p) => p.categoria == _paybackFilter).toList();
@@ -219,13 +382,19 @@ class _FinanceScreenState extends State<FinanceScreen> {
       investimentoMaquinas += (imp['valorAquisicao'] as num?)?.toDouble() ?? 0.0;
     }
     final paybackMaquinasPercent = investimentoMaquinas > 0
-        ? ((totalEntradas / investimentoMaquinas) * 100).clamp(0.0, 100.0)
+        ? ((totalEntradasHistorico / investimentoMaquinas) * 100).clamp(0.0, 100.0)
         : 0.0;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Financeiro, Caixa & ROI'),
         actions: [
+          IconButton(
+            key: const Key('btn_finance_export_csv'),
+            tooltip: 'Exportar extrato .CSV',
+            icon: const Icon(Icons.download_rounded),
+            onPressed: () => _exportarCsv(movsFiltradas),
+          ),
           IconButton(
             tooltip: 'Atualizar',
             icon: const Icon(Icons.refresh_rounded),
@@ -242,7 +411,6 @@ class _FinanceScreenState extends State<FinanceScreen> {
           ? const Center(child: CircularProgressIndicator())
           : Column(
               children: [
-                // Seletor horizontal estilo catálogo (Caixa vs Payback Completo)
                 Container(
                   color: Theme.of(context).colorScheme.surface,
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
@@ -250,7 +418,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
                     children: [
                       Expanded(
                         child: _SectionTabChip(
-                          label: 'Caixa & Extrato',
+                          label: 'Caixa & Gráficos',
                           icon: Icons.account_balance_wallet_outlined,
                           selected: _selectedSection == 0,
                           onTap: () => setState(() => _selectedSection = 0),
@@ -268,13 +436,14 @@ class _FinanceScreenState extends State<FinanceScreen> {
                     ],
                   ),
                 ),
-
                 Expanded(
                   child: _selectedSection == 0
                       ? _buildCaixaView(
-                          totalEntradas: totalEntradas,
-                          totalSaidas: totalSaidas,
-                          saldo: saldo,
+                          movsFiltradas: movsFiltradas,
+                          totalEntradas: totalEntradasPeriodo,
+                          totalSaidas: totalSaidasPeriodo,
+                          saldo: saldoPeriodo,
+                          totalEntradasHistorico: totalEntradasHistorico,
                           investimentoMaquinas: investimentoMaquinas,
                           paybackMaquinasPercent: paybackMaquinasPercent,
                         )
@@ -291,130 +460,233 @@ class _FinanceScreenState extends State<FinanceScreen> {
   }
 
   Widget _buildCaixaView({
+    required List<Map<String, dynamic>> movsFiltradas,
     required double totalEntradas,
     required double totalSaidas,
     required double saldo,
+    required double totalEntradasHistorico,
     required double investimentoMaquinas,
     required double paybackMaquinasPercent,
   }) {
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            children: [
+    const periodos = [
+      ('7D', '7 dias'),
+      ('30D', '30 dias'),
+      ('MES', 'Este mês'),
+      ('TUDO', 'Tudo'),
+    ];
+    final monthlySeries = _buildMonthlySeries();
+    final categorySlices = _buildCategorySlices(movsFiltradas);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isWide = constraints.maxWidth >= 820;
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 88),
+          children: [
+            // Filtro de período
+            SizedBox(
+              height: 40,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: periodos.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (context, i) {
+                  final p = periodos[i];
+                  final selected = _periodoFiltro == p.$1;
+                  return ChoiceChip(
+                    key: Key('chip_periodo_${p.$1}'),
+                    label: Text(p.$2),
+                    selected: selected,
+                    onSelected: (_) => setState(() => _periodoFiltro = p.$1),
+                    selectedColor: AppColors.primary,
+                    labelStyle: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: selected ? Colors.white : context.appTextPrimary,
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            // KPIs do período
+            Row(
+              children: [
+                Expanded(
+                  child: _FinanceSummaryCard(
+                    title: 'Entradas',
+                    value: _currencyFormat.format(totalEntradas),
+                    color: AppColors.success,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _FinanceSummaryCard(
+                    title: 'Saídas / Perdas',
+                    value: _currencyFormat.format(totalSaidas),
+                    color: AppColors.danger,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _FinanceSummaryCard(
+                    title: 'Saldo Caixa',
+                    value: _currencyFormat.format(saldo),
+                    color: saldo >= 0 ? context.appPrimary : AppColors.dangerDark,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+
+            // Banner Payback / ROI das Impressoras
+            InkWell(
+              onTap: () => setState(() => _selectedSection = 1),
+              borderRadius: BorderRadius.circular(14),
+              child: Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: context.appTint(AppColors.primary, lightAlpha: 0.08, darkAlpha: 0.16),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: context.appTintBorder(AppColors.primary)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Payback / ROI das Impressoras',
+                            style: TextStyle(fontWeight: FontWeight.w800, color: context.appTextPrimary),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${paybackMaquinasPercent.toStringAsFixed(1)}%',
+                          style: tabularStyle(
+                            TextStyle(fontWeight: FontWeight.w800, color: context.appPrimary),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    LinearProgressIndicator(
+                      value: paybackMaquinasPercent / 100,
+                      minHeight: 8,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Receita bruta ${_currencyFormat.format(totalEntradasHistorico)} vs Investimento ${_currencyFormat.format(investimentoMaquinas)}',
+                            style: TextStyle(fontSize: 12, color: context.appTextSecondary),
+                          ),
+                        ),
+                        Text(
+                          'Ver todos →',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: context.appPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+
+            // Gráficos (lado a lado no desktop, empilhados no mobile)
+            if (isWide)
               Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
-                    child: _FinanceSummaryCard(
-                      title: 'Entradas',
-                      value: _currencyFormat.format(totalEntradas),
-                      color: const Color(0xFF10B981),
+                    flex: 6,
+                    child: MonthlyCashFlowChartCard(
+                      points: monthlySeries,
+                      currencyFormat: _currencyFormat,
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 14),
                   Expanded(
-                    child: _FinanceSummaryCard(
-                      title: 'Saídas / Perdas',
-                      value: _currencyFormat.format(totalSaidas),
-                      color: const Color(0xFFEF4444),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _FinanceSummaryCard(
-                      title: 'Saldo Caixa',
-                      value: _currencyFormat.format(saldo),
-                      color: saldo >= 0 ? const Color(0xFF4F46E5) : const Color(0xFFDC2626),
+                    flex: 5,
+                    child: CategoryDonutChartCard(
+                      title: 'Distribuição por Categoria',
+                      subtitle: 'Volume movimentado no período',
+                      slices: categorySlices,
+                      currencyFormat: _currencyFormat,
                     ),
                   ),
                 ],
+              )
+            else ...[
+              MonthlyCashFlowChartCard(
+                points: monthlySeries,
+                currencyFormat: _currencyFormat,
               ),
               const SizedBox(height: 12),
-              InkWell(
-                onTap: () => setState(() => _selectedSection = 1),
-                borderRadius: BorderRadius.circular(14),
-                child: Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: context.appTint(AppColors.primary, lightAlpha: 0.08, darkAlpha: 0.16),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: context.appTintBorder(AppColors.primary)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            'Payback / ROI das Impressoras',
-                            style: TextStyle(fontWeight: FontWeight.w800, color: context.appTextPrimary),
-                          ),
-                          Text(
-                            '${paybackMaquinasPercent.toStringAsFixed(1)}%',
-                            style: tabularStyle(
-                              TextStyle(fontWeight: FontWeight.w800, color: context.appPrimary),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      LinearProgressIndicator(
-                        value: paybackMaquinasPercent / 100,
-                        minHeight: 8,
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      const SizedBox(height: 6),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Expanded(
-                            child: Text(
-                              'Receita bruta ${_currencyFormat.format(totalEntradas)} vs Investimento ${_currencyFormat.format(investimentoMaquinas)}',
-                              style: TextStyle(fontSize: 12, color: context.appTextSecondary),
-                            ),
-                          ),
-                          Text(
-                            'Ver todos →',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: context.appPrimary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
+              CategoryDonutChartCard(
+                title: 'Distribuição por Categoria',
+                subtitle: 'Volume movimentado no período',
+                slices: categorySlices,
+                currencyFormat: _currencyFormat,
               ),
             ],
-          ),
-        ),
-        Expanded(
-          child: _movimentacoes.isEmpty
-              ? const Center(child: Text('Nenhuma movimentação registrada ainda.'))
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 80),
-                  itemCount: _movimentacoes.length,
-                  itemBuilder: (context, index) {
-                    final m = _movimentacoes[index];
-                    final isEntrada = m['tipo'] == 'ENTRADA';
-                    final val = (m['valor'] as num?)?.toDouble() ?? 0.0;
-                    return Card(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      child: ListTile(
-                        leading: CircleAvatar(
-                          backgroundColor: context.appTint(isEntrada ? AppColors.success : AppColors.danger),
-                          child: Icon(
-                            isEntrada ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
-                            color: isEntrada ? AppColors.success : AppColors.danger,
-                          ),
-                        ),
-                        title: Text(m['descricao'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600)),
-                        subtitle: Text('${m['categoria']} • ${m['status']}'),
-                        trailing: Text(
+            const SizedBox(height: 18),
+
+            AppSectionHeader(
+              icon: Icons.receipt_long_rounded,
+              iconColor: AppColors.primary,
+              title: 'Extrato do Caixa (${movsFiltradas.length})',
+              subtitle: 'Toque na lixeira para remover lançamentos incorretos',
+            ),
+            const SizedBox(height: 10),
+
+            if (movsFiltradas.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 20),
+                child: AppEmptyState(
+                  icon: Icons.account_balance_wallet_outlined,
+                  title: 'Nenhuma movimentação neste período.',
+                  subtitle: 'Registre uma entrada ou saída ou mude o filtro de período acima.',
+                ),
+              )
+            else
+              ...movsFiltradas.map((m) {
+                final isEntrada = m['tipo'] == 'ENTRADA';
+                final val = (m['valor'] as num?)?.toDouble() ?? 0.0;
+                final dt = DateTime.tryParse((m['dataMovimentacao'] ?? '').toString());
+                final dtStr = dt != null ? DateFormat('dd/MM/yy HH:mm').format(dt) : '';
+                return Card(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  child: ListTile(
+                    leading: CircleAvatar(
+                      backgroundColor: context.appTint(isEntrada ? AppColors.success : AppColors.danger),
+                      child: Icon(
+                        isEntrada ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
+                        color: isEntrada ? AppColors.success : AppColors.danger,
+                      ),
+                    ),
+                    title: Text(m['descricao'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: Text(
+                      '${m['categoria']} • ${m['status']}${dtStr.isNotEmpty ? " • $dtStr" : ""}',
+                      style: TextStyle(fontSize: 12, color: context.appTextSecondary),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
                           '${isEntrada ? "+" : "-"} ${_currencyFormat.format(val)}',
                           style: tabularStyle(
                             TextStyle(
@@ -423,12 +695,20 @@ class _FinanceScreenState extends State<FinanceScreen> {
                             ),
                           ),
                         ),
-                      ),
-                    );
-                  },
-                ),
-        ),
-      ],
+                        IconButton(
+                          key: Key('btn_excluir_mov_${m['id']}'),
+                          tooltip: 'Excluir lançamento',
+                          icon: const Icon(Icons.delete_outline, size: 19, color: AppColors.danger),
+                          onPressed: () => _excluirMovimentacao(m),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }),
+          ],
+        );
+      },
     );
   }
 
@@ -463,13 +743,19 @@ class _FinanceScreenState extends State<FinanceScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text(
-                      'Payback Geral (Todos os Itens)',
-                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 15),
+                    const Expanded(
+                      child: Text(
+                        'Payback Geral (Todos os Itens)',
+                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 15),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                     Text(
                       '${paybackGeralPercent.toStringAsFixed(1)}%',
-                      style: const TextStyle(color: Color(0xFFA5B4FC), fontWeight: FontWeight.w800, fontSize: 16),
+                      style: tabularStyle(
+                        const TextStyle(color: Color(0xFFA5B4FC), fontWeight: FontWeight.w800, fontSize: 16),
+                      ),
                     ),
                   ],
                 ),
@@ -516,9 +802,12 @@ class _FinanceScreenState extends State<FinanceScreen> {
         ),
         Expanded(
           child: filteredPaybacks.isEmpty
-              ? const Center(child: Text('Nenhum item cadastrado nesta categoria de payback.'))
+              ? const AppEmptyState(
+                  icon: Icons.trending_up_rounded,
+                  title: 'Nenhum item nesta categoria de payback.',
+                )
               : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 80),
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 88),
                   itemCount: filteredPaybacks.length,
                   itemBuilder: (context, index) {
                     final item = filteredPaybacks[index];
@@ -529,10 +818,6 @@ class _FinanceScreenState extends State<FinanceScreen> {
 
                     return Card(
                       margin: const EdgeInsets.only(bottom: 10),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                        side: BorderSide(color: Theme.of(context).dividerColor),
-                      ),
                       child: Padding(
                         padding: const EdgeInsets.all(14),
                         child: Column(
@@ -542,7 +827,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
                               children: [
                                 CircleAvatar(
                                   radius: 18,
-                                  backgroundColor: item.color.withValues(alpha: 0.12),
+                                  backgroundColor: context.appTint(item.color),
                                   child: Icon(item.icon, color: item.color, size: 18),
                                 ),
                                 const SizedBox(width: 10),
@@ -558,27 +843,15 @@ class _FinanceScreenState extends State<FinanceScreen> {
                                       ),
                                       Text(
                                         item.subtitulo,
-                                        style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.5)),
+                                        style: TextStyle(fontSize: 12, color: context.appTextSecondary),
                                       ),
                                     ],
                                   ),
                                 ),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                  decoration: BoxDecoration(
-                                    color: pago
-                                        ? const Color(0xFFDCFCE7)
-                                        : item.color.withValues(alpha: 0.12),
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Text(
-                                    pago ? 'PAGO' : '${pct.toStringAsFixed(0)}%',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w800,
-                                      color: pago ? const Color(0xFF16A34A) : item.color,
-                                    ),
-                                  ),
+                                AppStatusBadge(
+                                  label: pago ? 'PAGO' : '${pct.toStringAsFixed(0)}%',
+                                  color: pago ? AppColors.successDark : item.color,
+                                  compact: true,
                                 ),
                               ],
                             ),
@@ -586,9 +859,9 @@ class _FinanceScreenState extends State<FinanceScreen> {
                             LinearProgressIndicator(
                               value: pct / 100,
                               minHeight: 7,
-                              backgroundColor: Theme.of(context).colorScheme.outline.withValues(alpha: 0.2),
+                              backgroundColor: context.appSurfaceAlt,
                               valueColor: AlwaysStoppedAnimation<Color>(
-                                pago ? const Color(0xFF16A34A) : item.color,
+                                pago ? AppColors.successDark : item.color,
                               ),
                               borderRadius: BorderRadius.circular(4),
                             ),
@@ -598,14 +871,16 @@ class _FinanceScreenState extends State<FinanceScreen> {
                               children: [
                                 Text(
                                   'Retorno: ${_currencyFormat.format(item.recuperado)}',
-                                  style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6)),
+                                  style: tabularStyle(TextStyle(fontSize: 12, color: context.appTextSecondary)),
                                 ),
                                 Text(
                                   'Investido: ${_currencyFormat.format(item.investido)}',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    color: Theme.of(context).colorScheme.onSurface,
+                                  style: tabularStyle(
+                                    TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: context.appTextPrimary,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -665,7 +940,7 @@ class _SectionTabChip extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
         decoration: BoxDecoration(
           color: selected
-              ? const Color(0xFF4F46E5)
+              ? AppColors.primary
               : Theme.of(context).colorScheme.surfaceContainerHighest,
           borderRadius: BorderRadius.circular(12),
         ),
@@ -701,18 +976,22 @@ class _FinanceSummaryCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cardColor = Theme.of(context).cardColor;
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: cardColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Theme.of(context).dividerColor),
+        color: context.appCardBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: context.appBorder),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6))),
+          Text(
+            title,
+            style: TextStyle(fontSize: 11, color: context.appTextSecondary),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
           const SizedBox(height: 4),
           FittedBox(
             fit: BoxFit.scaleDown,

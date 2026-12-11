@@ -201,6 +201,7 @@ void main() {
 
     // 2. Editar o filamento cadastrado para Bege (#F5F5DC) via Paleta
     final cardText = find.textContaining('#FF0000');
+    await tester.scrollUntilVisible(cardText, 200, scrollable: find.byType(Scrollable).last);
     expect(cardText, findsWidgets);
     final editButtons = find.byTooltip('Editar filamento');
     await tester.ensureVisible(editButtons.last);

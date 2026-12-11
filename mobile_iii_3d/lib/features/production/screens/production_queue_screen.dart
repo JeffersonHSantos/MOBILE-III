@@ -16,6 +16,7 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
   final _currencyFormat = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
   List<Map<String, dynamic>> _producoes = [];
   List<Map<String, dynamic>> _impressoras = [];
+  String _filtroStatus = 'ATIVAS'; // 'ATIVAS', 'CONCLUIDAS', 'FALHAS', 'TODAS'
   bool _isLoading = true;
 
   @override
@@ -28,16 +29,112 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
     setState(() => _isLoading = true);
     final prods = await DbHelper.getAll('historico_producao');
     final imps = await DbHelper.getAll('impressoras');
-    setState(() {
-      _producoes = prods;
-      _impressoras = imps;
-      _isLoading = false;
-    });
+    if (mounted) {
+      setState(() {
+        _producoes = prods.reversed.toList();
+        _impressoras = imps;
+        _isLoading = false;
+      });
+    }
   }
 
-  String _getNomeImpressora(String impressoraId) {
+  String _getNomeImpressora(String? impressoraId) {
     final imp = _impressoras.firstWhere((i) => i['id'] == impressoraId, orElse: () => {});
     return imp['nome'] ?? 'Impressora Padrão';
+  }
+
+  Future<void> _trocarImpressora(Map<String, dynamic> item) async {
+    if (_impressoras.isEmpty) return;
+    String? selecionada = _impressoras.any((i) => i['id'] == item['impressoraId'])
+        ? item['impressoraId']?.toString()
+        : _impressoras.first['id']?.toString();
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) => AlertDialog(
+          title: const Text('Trocar Impressora da Ordem'),
+          content: DropdownButtonFormField<String>(
+            value: selecionada,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Impressora 3D'),
+            items: _impressoras
+                .map((i) => DropdownMenuItem<String>(
+                      value: i['id']?.toString(),
+                      child: Text(
+                        '${i['nome']} (${i['potenciaWatts'] ?? 150}W)',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ))
+                .toList(),
+            onChanged: (v) => setDlgState(() => selecionada = v),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            ElevatedButton(
+              key: const Key('btn_confirmar_troca_impressora'),
+              onPressed: () async {
+                if (selecionada == null) return;
+                final updated = Map<String, dynamic>.from(item);
+                updated['impressoraId'] = selecionada;
+                await DbHelper.update('historico_producao', updated, item['id']);
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+                await _carregarDados();
+                if (mounted) {
+                  ScaffoldMessenger.of(this.context).showSnackBar(
+                    SnackBar(
+                      content: Text('Ordem transferida para "${_getNomeImpressora(selecionada)}"!'),
+                      backgroundColor: AppColors.primary,
+                    ),
+                  );
+                }
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Transferir'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _reenviarParaFila(Map<String, dynamic> item) async {
+    await DbHelper.insert('historico_producao', {
+      'vendaId': item['vendaId'],
+      'produtoId': item['produtoId'],
+      'impressoraId': item['impressoraId'] ?? (_impressoras.isNotEmpty ? _impressoras.first['id'] : 'imp_1'),
+      'dataProducao': DateTime.now().toIso8601String(),
+      'quantidadeProduzida': item['quantidadeProduzida'] ?? 1,
+      'status': 'AGUARDANDO_IMPRESSAO',
+      'custoTotalProducao': item['custoTotalProducao'] ?? 0.0,
+      'observacoes': item['observacoes'] ?? 'Reimpressão enviada pela fila',
+    });
+
+    final vendaId = item['vendaId'];
+    if (vendaId != null) {
+      final v = await DbHelper.getById('vendas', vendaId);
+      if (v != null) {
+        final upV = Map<String, dynamic>.from(v);
+        upV['statusOrcamento'] = 'APROVADO';
+        upV['statusProducao'] = 'AGUARDANDO_IMPRESSAO';
+        await DbHelper.update('vendas', upV, vendaId);
+      }
+    }
+
+    setState(() => _filtroStatus = 'ATIVAS');
+    await _carregarDados();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Nova ordem de reimpressão adicionada à fila ativa!'),
+          backgroundColor: AppColors.primary,
+        ),
+      );
+    }
   }
 
   Future<void> _iniciarImpressao(String id) async {
@@ -48,7 +145,6 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
     updated['status'] = 'IMPRIMINDO';
     await DbHelper.update('historico_producao', updated, id);
 
-    // Atualiza status na venda também
     final vendaId = item['vendaId'];
     if (vendaId != null) {
       final v = await DbHelper.getById('vendas', vendaId);
@@ -70,7 +166,6 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
 
     Map<String, dynamic>? venda;
 
-    // Atualiza na venda
     final vendaId = item['vendaId'];
     if (vendaId != null) {
       final v = await DbHelper.getById('vendas', vendaId);
@@ -81,7 +176,6 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
         upV['statusPagamento'] = 'PAGO';
         await DbHelper.update('vendas', upV, vendaId);
 
-        // Registra entrada no caixa da venda
         final valor = (v['valorTotal'] as num?)?.toDouble() ?? 0.0;
         if (valor > 0) {
           await DbHelper.insert('movimentacoes_caixa', {
@@ -97,7 +191,6 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
       }
     }
 
-    // 1. Baixa automática dos filamentos reais usados no orçamento
     bool baixouFilamentoEstruturado = false;
     final filJson = venda?['filamentosJson']?.toString();
     if (filJson != null && filJson.trim().isNotEmpty) {
@@ -123,7 +216,6 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
       }
     }
 
-    // Fallback para orçamentos antigos sem filamentosJson
     if (!baixouFilamentoEstruturado) {
       final filamentos = await DbHelper.getAll('filamentos');
       if (filamentos.isNotEmpty) {
@@ -135,7 +227,6 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
       }
     }
 
-    // 2. Baixa automática dos insumos usados no orçamento
     int qtdInsumosBaixados = 0;
     final insJson = venda?['insumosJson']?.toString();
     if (insJson != null && insJson.trim().isNotEmpty) {
@@ -161,7 +252,6 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
       }
     }
 
-    // Fallback para orçamentos antigos que só tinham os insumos descritos em observacoes
     if (qtdInsumosBaixados == 0) {
       final obs = (venda?['observacoes'] ?? item['observacoes'] ?? '').toString();
       final insMatch = RegExp(r'Insumos:\s*([^|]+)').firstMatch(obs);
@@ -198,7 +288,7 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(msg),
-          backgroundColor: const Color(0xFF10B981),
+          backgroundColor: AppColors.success,
         ),
       );
     }
@@ -214,7 +304,6 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
 
     if (!mounted) return;
 
-    // Oferece registrar na tela de Avarias
     final bool? abrirAvarias = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -226,7 +315,7 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Não')),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.dangerDark, foregroundColor: Colors.white),
             child: const Text('Registrar Avaria'),
           ),
         ],
@@ -258,7 +347,7 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, true),
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.red,
+              backgroundColor: AppColors.dangerDark,
               foregroundColor: Colors.white,
             ),
             child: const Text('Confirmar Cancelamento'),
@@ -274,7 +363,6 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
     updated['status'] = 'CANCELADO';
     await DbHelper.update('historico_producao', updated, id);
 
-    // Atualiza o orçamento/venda vinculado também
     final vendaId = item['vendaId'];
     if (vendaId != null) {
       final v = await DbHelper.getById('vendas', vendaId);
@@ -292,7 +380,7 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Ordem de produção cancelada.'),
-          backgroundColor: Colors.red,
+          backgroundColor: AppColors.dangerDark,
         ),
       );
     }
@@ -315,138 +403,318 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
     }
   }
 
+  List<Map<String, dynamic>> _filtrarOrdens() {
+    switch (_filtroStatus) {
+      case 'ATIVAS':
+        return _producoes
+            .where((p) => p['status'] == 'AGUARDANDO_IMPRESSAO' || p['status'] == 'IMPRIMINDO')
+            .toList();
+      case 'CONCLUIDAS':
+        return _producoes.where((p) => p['status'] == 'SUCESSO').toList();
+      case 'FALHAS':
+        return _producoes.where((p) => p['status'] == 'FALHA' || p['status'] == 'CANCELADO').toList();
+      default:
+        return _producoes;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final imprimindoCount = _producoes.where((p) => p['status'] == 'IMPRIMINDO').length;
+    final aguardandoCount = _producoes.where((p) => p['status'] == 'AGUARDANDO_IMPRESSAO').length;
+    final concluidasCount = _producoes.where((p) => p['status'] == 'SUCESSO').length;
+    final falhasCount =
+        _producoes.where((p) => p['status'] == 'FALHA' || p['status'] == 'CANCELADO').length;
+    final filtradas = _filtrarOrdens();
+
+    final filtros = [
+      ('ATIVAS', 'Ativas (${imprimindoCount + aguardandoCount})'),
+      ('CONCLUIDAS', 'Concluídas ($concluidasCount)'),
+      ('FALHAS', 'Falhas/Cancel. ($falhasCount)'),
+      ('TODAS', 'Todas (${_producoes.length})'),
+    ];
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Fila de Produção'),
+        actions: [
+          IconButton(
+            tooltip: 'Atualizar fila',
+            icon: const Icon(Icons.refresh_rounded),
+            onPressed: _carregarDados,
+          ),
+        ],
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
-          : _producoes.isEmpty
-              ? const AppEmptyState(
-                  icon: Icons.precision_manufacturing_outlined,
-                  title: 'Nenhuma ordem na fila de produção.',
-                  subtitle: 'Aprove orçamentos na aba "Orçamentos" para enviar peças aqui.',
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.all(16),
-                  itemCount: _producoes.length,
-                  itemBuilder: (context, index) {
-                    final item = _producoes[index];
-                    final status = item['status'] ?? 'AGUARDANDO_IMPRESSAO';
-                    final nomeImp = _getNomeImpressora(item['impressoraId']);
-                    final valor = (item['custoTotalProducao'] as num?)?.toDouble() ?? 0.0;
-
-                    Color statusColor = AppColors.warningDark;
-                    if (status == 'IMPRIMINDO') statusColor = AppColors.info;
-                    if (status == 'SUCESSO') statusColor = AppColors.success;
-                    if (status == 'FALHA' || status == 'CANCELADO') {
-                      statusColor = AppColors.danger;
-                    }
-
-                    return Card(
-                      margin: const EdgeInsets.only(bottom: 14),
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    'Máquina: $nomeImp',
-                                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
-                                  ),
-                                ),
-                                AppStatusBadge(
-                                  label: _formatarStatusProducao(status),
-                                  color: statusColor,
-                                  compact: true,
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              item['observacoes'] ?? 'Sem detalhes',
-                              style: TextStyle(color: context.appTextSecondary, fontSize: 13),
-                            ),
-                            const SizedBox(height: 12),
-                            SizedBox(
-                              width: double.infinity,
-                              child: Wrap(
-                                alignment: WrapAlignment.spaceBetween,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                spacing: 12,
-                                runSpacing: 10,
-                                children: [
-                                  Text(
-                                    _currencyFormat.format(valor),
-                                    style: tabularStyle(
-                                      TextStyle(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.w800,
-                                        color: context.appPrimary,
-                                      ),
-                                    ),
-                                  ),
-                                  Wrap(
-                                    spacing: 8,
-                                    runSpacing: 8,
-                                    crossAxisAlignment: WrapCrossAlignment.center,
-                                    children: [
-                                      if (status == 'AGUARDANDO_IMPRESSAO') ...[
-                                        OutlinedButton.icon(
-                                          onPressed: () => _cancelarProducao(item),
-                                          icon: const Icon(Icons.cancel_outlined, size: 16, color: AppColors.danger),
-                                          label: const Text('Cancelar', style: TextStyle(color: AppColors.danger)),
-                                          style: OutlinedButton.styleFrom(foregroundColor: AppColors.danger),
-                                        ),
-                                        ElevatedButton.icon(
-                                          onPressed: () => _iniciarImpressao(item['id']),
-                                          icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                                          label: const Text('Iniciar Impressão'),
-                                          style: ElevatedButton.styleFrom(
-                                            backgroundColor: const Color(0xFF2563EB),
-                                            foregroundColor: Colors.white,
-                                          ),
-                                        ),
-                                      ],
-                                      if (status == 'IMPRIMINDO') ...[
-                                        OutlinedButton.icon(
-                                          onPressed: () => _cancelarProducao(item),
-                                          icon: const Icon(Icons.cancel_outlined, size: 16, color: AppColors.danger),
-                                          label: const Text('Cancelar', style: TextStyle(color: AppColors.danger)),
-                                          style: OutlinedButton.styleFrom(foregroundColor: AppColors.danger),
-                                        ),
-                                        OutlinedButton.icon(
-                                          onPressed: () => _registrarFalha(item),
-                                          icon: const Icon(Icons.close_rounded, size: 16, color: AppColors.danger),
-                                          label: const Text('Falha', style: TextStyle(color: AppColors.danger)),
-                                        ),
-                                        ElevatedButton.icon(
-                                          onPressed: () => _concluirComSucesso(item),
-                                          icon: const Icon(Icons.check_circle_outline, size: 18),
-                                          label: const Text('Confirmar Sucesso'),
-                                          style: ElevatedButton.styleFrom(
-                                            backgroundColor: AppColors.success,
-                                            foregroundColor: Colors.white,
-                                          ),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
+          : Column(
+              children: [
+                // Mini-resumo do chão de fábrica
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _QueueStatChip(
+                          label: 'Imprimindo',
+                          value: '$imprimindoCount',
+                          color: AppColors.info,
                         ),
                       ),
-                    );
-                  },
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _QueueStatChip(
+                          label: 'Aguardando',
+                          value: '$aguardandoCount',
+                          color: AppColors.warningDark,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _QueueStatChip(
+                          label: 'Concluídas',
+                          value: '$concluidasCount',
+                          color: AppColors.success,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
+
+                // Filtros de status
+                SizedBox(
+                  height: 44,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+                    itemCount: filtros.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 8),
+                    itemBuilder: (context, idx) {
+                      final f = filtros[idx];
+                      final selected = _filtroStatus == f.$1;
+                      return ChoiceChip(
+                        key: Key('chip_prod_${f.$1}'),
+                        label: Text(f.$2),
+                        selected: selected,
+                        onSelected: (_) => setState(() => _filtroStatus = f.$1),
+                        selectedColor: AppColors.primary,
+                        labelStyle: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: selected ? Colors.white : context.appTextPrimary,
+                        ),
+                      );
+                    },
+                  ),
+                ),
+
+                Expanded(
+                  child: filtradas.isEmpty
+                      ? AppEmptyState(
+                          icon: Icons.precision_manufacturing_outlined,
+                          title: _producoes.isEmpty
+                              ? 'Nenhuma ordem na fila de produção.'
+                              : 'Nenhuma ordem neste filtro.',
+                          subtitle: _producoes.isEmpty
+                              ? 'Aprove orçamentos na aba "Orçamentos" para enviar peças aqui.'
+                              : 'Altere o filtro acima para visualizar ordens concluídas ou canceladas.',
+                          action: _producoes.isNotEmpty && _filtroStatus != 'TODAS'
+                              ? OutlinedButton(
+                                  onPressed: () => setState(() => _filtroStatus = 'TODAS'),
+                                  child: const Text('Ver histórico completo'),
+                                )
+                              : null,
+                        )
+                      : ListView.builder(
+                          padding: const EdgeInsets.all(16),
+                          itemCount: filtradas.length,
+                          itemBuilder: (context, index) {
+                            final item = filtradas[index];
+                            final status = item['status'] ?? 'AGUARDANDO_IMPRESSAO';
+                            final nomeImp = _getNomeImpressora(item['impressoraId']?.toString());
+                            final valor = (item['custoTotalProducao'] as num?)?.toDouble() ?? 0.0;
+
+                            Color statusColor = AppColors.warningDark;
+                            if (status == 'IMPRIMINDO') statusColor = AppColors.info;
+                            if (status == 'SUCESSO') statusColor = AppColors.success;
+                            if (status == 'FALHA' || status == 'CANCELADO') {
+                              statusColor = AppColors.danger;
+                            }
+
+                            final podeTrocarImp =
+                                (status == 'AGUARDANDO_IMPRESSAO' || status == 'IMPRIMINDO') &&
+                                    _impressoras.isNotEmpty;
+
+                            return Card(
+                              margin: const EdgeInsets.only(bottom: 14),
+                              child: Padding(
+                                padding: const EdgeInsets.all(16),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Row(
+                                            children: [
+                                              Icon(Icons.print_rounded, size: 18, color: context.appPrimary),
+                                              const SizedBox(width: 6),
+                                              Flexible(
+                                                child: Text(
+                                                  'Máquina: $nomeImp',
+                                                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                ),
+                                              ),
+                                              if (podeTrocarImp)
+                                                IconButton(
+                                                  key: Key('btn_trocar_imp_${item['id']}'),
+                                                  tooltip: 'Trocar impressora',
+                                                  visualDensity: VisualDensity.compact,
+                                                  icon: Icon(Icons.swap_horiz_rounded, size: 19, color: context.appPrimary),
+                                                  onPressed: () => _trocarImpressora(item),
+                                                ),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        AppStatusBadge(
+                                          label: _formatarStatusProducao(status),
+                                          color: statusColor,
+                                          compact: true,
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      item['observacoes'] ?? 'Sem detalhes',
+                                      style: TextStyle(color: context.appTextSecondary, fontSize: 13),
+                                    ),
+                                    const SizedBox(height: 12),
+                                    SizedBox(
+                                      width: double.infinity,
+                                      child: Wrap(
+                                        alignment: WrapAlignment.spaceBetween,
+                                        crossAxisAlignment: WrapCrossAlignment.center,
+                                        spacing: 12,
+                                        runSpacing: 10,
+                                        children: [
+                                          Text(
+                                            _currencyFormat.format(valor),
+                                            style: tabularStyle(
+                                              TextStyle(
+                                                fontSize: 18,
+                                                fontWeight: FontWeight.w800,
+                                                color: context.appPrimary,
+                                              ),
+                                            ),
+                                          ),
+                                          Wrap(
+                                            spacing: 8,
+                                            runSpacing: 8,
+                                            crossAxisAlignment: WrapCrossAlignment.center,
+                                            children: [
+                                              if (status == 'AGUARDANDO_IMPRESSAO') ...[
+                                                OutlinedButton.icon(
+                                                  onPressed: () => _cancelarProducao(item),
+                                                  icon: const Icon(Icons.cancel_outlined, size: 16, color: AppColors.danger),
+                                                  label: const Text('Cancelar', style: TextStyle(color: AppColors.danger)),
+                                                  style: OutlinedButton.styleFrom(foregroundColor: AppColors.danger),
+                                                ),
+                                                ElevatedButton.icon(
+                                                  onPressed: () => _iniciarImpressao(item['id']),
+                                                  icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                                                  label: const Text('Iniciar Impressão'),
+                                                  style: ElevatedButton.styleFrom(
+                                                    backgroundColor: const Color(0xFF2563EB),
+                                                    foregroundColor: Colors.white,
+                                                  ),
+                                                ),
+                                              ],
+                                              if (status == 'IMPRIMINDO') ...[
+                                                OutlinedButton.icon(
+                                                  onPressed: () => _cancelarProducao(item),
+                                                  icon: const Icon(Icons.cancel_outlined, size: 16, color: AppColors.danger),
+                                                  label: const Text('Cancelar', style: TextStyle(color: AppColors.danger)),
+                                                  style: OutlinedButton.styleFrom(foregroundColor: AppColors.danger),
+                                                ),
+                                                OutlinedButton.icon(
+                                                  onPressed: () => _registrarFalha(item),
+                                                  icon: const Icon(Icons.close_rounded, size: 16, color: AppColors.danger),
+                                                  label: const Text('Falha', style: TextStyle(color: AppColors.danger)),
+                                                ),
+                                                ElevatedButton.icon(
+                                                  onPressed: () => _concluirComSucesso(item),
+                                                  icon: const Icon(Icons.check_circle_outline, size: 18),
+                                                  label: const Text('Confirmar Sucesso'),
+                                                  style: ElevatedButton.styleFrom(
+                                                    backgroundColor: AppColors.success,
+                                                    foregroundColor: Colors.white,
+                                                  ),
+                                                ),
+                                              ],
+                                              if (status == 'FALHA' || status == 'CANCELADO')
+                                                OutlinedButton.icon(
+                                                  key: Key('btn_reenviar_prod_${item['id']}'),
+                                                  onPressed: () => _reenviarParaFila(item),
+                                                  icon: const Icon(Icons.replay_rounded, size: 16),
+                                                  label: const Text('Reenviar para Fila'),
+                                                ),
+                                            ],
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+    );
+  }
+}
+
+class _QueueStatChip extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color color;
+
+  const _QueueStatChip({
+    required this.label,
+    required this.value,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: context.appCardBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: context.appBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(fontSize: 11, color: context.appTextSecondary, fontWeight: FontWeight.w600),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            style: tabularStyle(TextStyle(fontSize: 19, fontWeight: FontWeight.w900, color: color)),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -1,0 +1,131 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function workspaceExists(workspaceId) {
+      return exists(/databases/$(database)/documents/workspaces/$(workspaceId));
+    }
+
+    function workspaceData(workspaceId) {
+      return get(/databases/$(database)/documents/workspaces/$(workspaceId)).data;
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return isSignedIn()
+        && workspaceExists(workspaceId)
+        && workspaceData(workspaceId).memberUids != null
+        && request.auth.uid in workspaceData(workspaceId).memberUids;
+    }
+
+    function isWorkspaceOwner(workspaceId) {
+      return isSignedIn()
+        && workspaceExists(workspaceId)
+        && workspaceData(workspaceId).ownerUid == request.auth.uid;
+    }
+
+    function canWriteWorkspaceData(workspaceId) {
+      return isWorkspaceMember(workspaceId)
+        && (
+          isWorkspaceOwner(workspaceId)
+          || !(request.auth.uid in workspaceData(workspaceId).members)
+          || workspaceData(workspaceId).members[request.auth.uid].role != 'viewer'
+        );
+    }
+
+    function isValidInviteAcceptance(workspaceId) {
+      let code = request.resource.data.lastAcceptedInviteCode;
+      return isSignedIn()
+        && code is string
+        && exists(/databases/$(database)/documents/invites/$(code))
+        && get(/databases/$(database)/documents/invites/$(code)).data.workspaceId == workspaceId
+        && get(/databases/$(database)/documents/invites/$(code)).data.used == false
+        && get(/databases/$(database)/documents/invites/$(code)).data.expiresAt > request.time
+        && !(request.auth.uid in resource.data.memberUids)
+        && request.auth.uid in request.resource.data.memberUids
+        && request.resource.data.memberUids.hasAll(resource.data.memberUids)
+        && request.resource.data.memberUids.size() == resource.data.memberUids.size() + 1
+        && request.resource.data.ownerUid == resource.data.ownerUid;
+    }
+
+    function isMemberLeavingOwnSelf() {
+      return isSignedIn()
+        && request.auth.uid in resource.data.memberUids
+        && request.auth.uid != resource.data.ownerUid
+        && !(request.auth.uid in request.resource.data.memberUids)
+        && resource.data.memberUids.hasAll(request.resource.data.memberUids)
+        && request.resource.data.memberUids.size() == resource.data.memberUids.size() - 1
+        && request.resource.data.ownerUid == resource.data.ownerUid;
+    }
+
+    // 1. Perfil individual de cada usuário (somente o próprio usuário acessa)
+    match /users/{userId} {
+      allow read, write: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    // 2. Estúdios compartilhados (Workspaces)
+    match /workspaces/{workspaceId} {
+      allow read: if isSignedIn()
+        && resource.data.memberUids != null
+        && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.memberUids != null
+        && request.auth.uid in request.resource.data.memberUids;
+
+      allow update: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid
+        || (
+          request.auth.uid in resource.data.memberUids
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.memberUids == resource.data.memberUids
+        )
+        || isValidInviteAcceptance(workspaceId)
+        || isMemberLeavingOwnSelf()
+      );
+
+      allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+
+      // Subcoleções do estúdio (filamentos, vendas, produtos, caixa, meta/empresa_config, etc.)
+      match /{subcollection}/{docId} {
+        allow read: if isWorkspaceMember(workspaceId);
+        allow write: if canWriteWorkspaceData(workspaceId);
+      }
+    }
+
+    // 3. Códigos de convite temporários (nunca listáveis; acesso apenas com o código exato)
+    match /invites/{code} {
+      allow list: if false;
+      allow get: if isSignedIn();
+
+      allow create: if isSignedIn()
+        && request.resource.data.createdByUid == request.auth.uid
+        && request.resource.data.used == false
+        && request.resource.data.workspaceId is string
+        && isWorkspaceOwner(request.resource.data.workspaceId);
+
+      allow update: if isSignedIn() && (
+        resource.data.createdByUid == request.auth.uid
+        || (
+          resource.data.used == false
+          && resource.data.expiresAt > request.time
+          && request.resource.data.used == true
+          && request.resource.data.usedByUid == request.auth.uid
+          && request.resource.data.workspaceId == resource.data.workspaceId
+          && request.resource.data.createdByUid == resource.data.createdByUid
+        )
+      );
+
+      allow delete: if isSignedIn() && resource.data.createdByUid == request.auth.uid;
+    }
+
+    // Bloqueia qualquer outra coleção
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

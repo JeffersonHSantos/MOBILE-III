@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/quote_export_service.dart';
+import '../../../utils/number_parser.dart';
 import '../../../widgets/app_ui.dart';
 import '../../pricing/screens/pricing_calculator_screen.dart';
 
@@ -14,11 +15,13 @@ class QuotesScreen extends StatefulWidget {
 
 class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderStateMixin {
   final _currencyFormat = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
+  final _buscaCtrl = TextEditingController();
   late TabController _tabController;
   List<Map<String, dynamic>> _vendas = [];
   List<Map<String, dynamic>> _clientes = [];
   List<Map<String, dynamic>> _canaisVenda = [];
   List<Map<String, dynamic>> _formasPagamento = [];
+  String _busca = '';
   bool _isLoading = true;
 
   @override
@@ -30,6 +33,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
 
   @override
   void dispose() {
+    _buscaCtrl.dispose();
     _tabController.dispose();
     super.dispose();
   }
@@ -43,7 +47,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
 
     if (!mounted) return;
     setState(() {
-      _vendas = vendas;
+      _vendas = vendas.reversed.toList();
       _clientes = clientes;
       _canaisVenda = canais;
       _formasPagamento = formas;
@@ -122,6 +126,261 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     await QuoteExportService.showExportBottomSheet(context, exportData);
   }
 
+  Future<void> _editarOrcamento(Map<String, dynamic> orc) async {
+    String? clienteId = _clientes.any((c) => c['id'] == orc['clienteId']) ? orc['clienteId'] : null;
+    String? canalId = _canaisVenda.any((c) => c['id'] == orc['canalVendaId'])
+        ? orc['canalVendaId']
+        : (_canaisVenda.isNotEmpty ? _canaisVenda.first['id'] : null);
+    String? formaId = _formasPagamento.any((f) => f['id'] == orc['formaPagamentoId'])
+        ? orc['formaPagamentoId']
+        : (_formasPagamento.isNotEmpty ? _formasPagamento.first['id'] : null);
+
+    final valorCtrl = TextEditingController(
+      text: ((orc['valorTotal'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2),
+    );
+    final descontoCtrl = TextEditingController(
+      text: ((orc['descontoAplicado'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2),
+    );
+    final sinalCtrl = TextEditingController(
+      text: ((orc['valorJaPago'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2),
+    );
+    final obsCtrl = TextEditingController(text: (orc['observacoes'] ?? '').toString());
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) {
+          final valor = NumberParser.parseDouble(valorCtrl.text, 0.0);
+          final sinal = NumberParser.parseDouble(sinalCtrl.text, 0.0);
+          final restante = (valor - sinal).clamp(0.0, 9999999.0);
+
+          return AlertDialog(
+            title: Text('Editar ${orc['codigoOrcamento'] ?? 'Orçamento'}'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_clientes.isNotEmpty) ...[
+                    DropdownButtonFormField<String?>(
+                      value: clienteId,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Cliente'),
+                      items: [
+                        const DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text('Cliente Avulso / Balcão'),
+                        ),
+                        ..._clientes.map(
+                          (c) => DropdownMenuItem<String?>(
+                            value: c['id']?.toString(),
+                            child: Text((c['nome'] ?? 'Sem nome').toString(), overflow: TextOverflow.ellipsis),
+                          ),
+                        ),
+                      ],
+                      onChanged: (v) => setDlgState(() => clienteId = v),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          key: const Key('input_edit_orc_valor'),
+                          controller: valorCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          decoration: const InputDecoration(labelText: 'Valor Total (R\$)'),
+                          onChanged: (_) => setDlgState(() {}),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextFormField(
+                          key: const Key('input_edit_orc_desconto'),
+                          controller: descontoCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          decoration: const InputDecoration(labelText: 'Desconto (R\$)'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    key: const Key('input_edit_orc_sinal'),
+                    controller: sinalCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Valor Já Pago / Sinal (R\$)',
+                      prefixIcon: Icon(Icons.payments_outlined),
+                    ),
+                    onChanged: (_) => setDlgState(() {}),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: context.appTint(restante <= 0 && valor > 0 ? AppColors.success : AppColors.primary),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          restante <= 0 && valor > 0 ? 'Quitado (PAGO)' : 'Restante a receber:',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                        ),
+                        Text(
+                          _currencyFormat.format(restante),
+                          style: tabularStyle(
+                            TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
+                              color: restante <= 0 && valor > 0 ? AppColors.success : context.appPrimary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  if (_canaisVenda.isNotEmpty) ...[
+                    DropdownButtonFormField<String>(
+                      value: canalId,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Canal de Venda'),
+                      items: _canaisVenda
+                          .map((c) => DropdownMenuItem<String>(
+                                value: c['id']?.toString(),
+                                child: Text((c['nome'] ?? '').toString(), overflow: TextOverflow.ellipsis),
+                              ))
+                          .toList(),
+                      onChanged: (v) => setDlgState(() => canalId = v),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  if (_formasPagamento.isNotEmpty) ...[
+                    DropdownButtonFormField<String>(
+                      value: formaId,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Forma de Pagamento'),
+                      items: _formasPagamento
+                          .map((f) => DropdownMenuItem<String>(
+                                value: f['id']?.toString(),
+                                child: Text((f['nome'] ?? '').toString(), overflow: TextOverflow.ellipsis),
+                              ))
+                          .toList(),
+                      onChanged: (v) => setDlgState(() => formaId = v),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  TextFormField(
+                    key: const Key('input_edit_orc_obs'),
+                    controller: obsCtrl,
+                    maxLines: 3,
+                    decoration: const InputDecoration(labelText: 'Detalhes / Observações'),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+              ElevatedButton.icon(
+                key: const Key('btn_salvar_edicao_orcamento'),
+                onPressed: () async {
+                  final novoValor = NumberParser.parseDouble(valorCtrl.text, 0.0).clamp(0.0, 9999999.0);
+                  final novoDesconto = NumberParser.parseDouble(descontoCtrl.text, 0.0).clamp(0.0, 9999999.0);
+                  final novoSinal = NumberParser.parseDouble(sinalCtrl.text, 0.0).clamp(0.0, 9999999.0);
+                  final statusPag = novoSinal >= novoValor && novoValor > 0
+                      ? 'PAGO'
+                      : novoSinal > 0
+                          ? 'PARCIAL'
+                          : 'PENDENTE';
+
+                  final updated = Map<String, dynamic>.from(orc);
+                  updated['clienteId'] = clienteId;
+                  updated['canalVendaId'] = canalId;
+                  updated['formaPagamentoId'] = formaId;
+                  updated['valorTotal'] = novoValor;
+                  updated['descontoAplicado'] = novoDesconto;
+                  updated['valorJaPago'] = novoSinal;
+                  updated['statusPagamento'] = statusPag;
+                  updated['observacoes'] = obsCtrl.text.trim();
+
+                  await DbHelper.update('vendas', updated, orc['id']);
+                  if (!ctx.mounted) return;
+                  Navigator.pop(ctx);
+                  await _carregarDados();
+                  if (mounted) {
+                    ScaffoldMessenger.of(this.context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Orçamento atualizado com sucesso!'),
+                        backgroundColor: AppColors.success,
+                      ),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.save_rounded, size: 18),
+                label: const Text('Salvar Alterações'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _duplicarOrcamento(Map<String, dynamic> orc) async {
+    final stamp = DateTime.now().millisecondsSinceEpoch.toString();
+    final numOrc = stamp.substring(stamp.length - 6);
+    await DbHelper.insert('vendas', {
+      'codigoOrcamento': 'ORC-$numOrc',
+      'clienteId': orc['clienteId'],
+      'canalVendaId': orc['canalVendaId'],
+      'formaPagamentoId': orc['formaPagamentoId'],
+      'dataCriacao': DateTime.now().toIso8601String(),
+      'dataValidade': DateTime.now().add(const Duration(days: 15)).toIso8601String(),
+      'valorTotal': orc['valorTotal'],
+      'descontoAplicado': orc['descontoAplicado'] ?? 0.0,
+      'valorJaPago': 0.0,
+      'statusOrcamento': 'PENDENTE',
+      'statusProducao': 'ORCAMENTO',
+      'statusPagamento': 'PENDENTE',
+      'observacoes': orc['observacoes'] ?? '',
+      'filamentosJson': orc['filamentosJson'],
+      'insumosJson': orc['insumosJson'],
+    });
+    await _carregarDados();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Orçamento duplicado como ORC-$numOrc (Pendente)!'),
+          backgroundColor: AppColors.primary,
+        ),
+      );
+    }
+  }
+
+  Future<void> _excluirOrcamento(Map<String, dynamic> orc) async {
+    final codigo = (orc['codigoOrcamento'] ?? 'este orçamento').toString();
+    final ok = await showConfirmDeleteDialog(
+      context,
+      title: 'Excluir Orçamento?',
+      message: 'Deseja remover permanentemente "$codigo" do histórico?',
+    );
+    if (!ok) return;
+    await DbHelper.delete('vendas', orc['id']);
+    await _carregarDados();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Orçamento "$codigo" excluído.'), backgroundColor: AppColors.dangerDark),
+      );
+    }
+  }
+
   Future<void> _cancelarOrcamentoAprovado(Map<String, dynamic> orcamento) async {
     final codigo = (orcamento['codigoOrcamento'] ?? 'este orçamento').toString();
     final confirm = await showDialog<bool>(
@@ -139,7 +398,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, true),
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.red,
+              backgroundColor: AppColors.dangerDark,
               foregroundColor: Colors.white,
             ),
             child: const Text('Confirmar Cancelamento'),
@@ -156,7 +415,6 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     updated['statusProducao'] = 'CANCELADO';
     await DbHelper.update('vendas', updated, orcamentoId);
 
-    // Cancela também qualquer ordem vinculada na fila de produção
     final producoes = await DbHelper.getAll('historico_producao');
     for (final prod in producoes) {
       if (prod['vendaId'] == orcamentoId && prod['status'] != 'SUCESSO') {
@@ -172,7 +430,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Orçamento "$codigo" cancelado.'),
-          backgroundColor: Colors.red,
+          backgroundColor: AppColors.dangerDark,
         ),
       );
     }
@@ -198,7 +456,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Status do orçamento atualizado para: $novoStatus'),
-          backgroundColor: novoStatus == 'APROVADO' ? const Color(0xFF10B981) : Colors.grey[800],
+          backgroundColor: novoStatus == 'APROVADO' ? AppColors.success : Colors.grey[800],
         ),
       );
     }
@@ -210,7 +468,6 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     updated['statusProducao'] = 'AGUARDANDO_IMPRESSAO';
     await DbHelper.update('vendas', updated, orcamentoId);
 
-    // Registra na fila de produção
     final imps = await DbHelper.getAll('impressoras');
     final defaultImpId = imps.isNotEmpty ? imps.first['id'] : 'imp_1';
 
@@ -231,21 +488,31 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Orçamento aprovado enviado para a Fila de Produção!'),
-          backgroundColor: Color(0xFF4F46E5),
+          backgroundColor: AppColors.primary,
         ),
       );
     }
   }
 
   List<Map<String, dynamic>> _filtrarPorStatus(String statusFiltro) {
-    if (statusFiltro == 'TODOS') return _vendas;
+    Iterable<Map<String, dynamic>> base = _vendas;
     if (statusFiltro == 'RECUSADO') {
-      return _vendas.where((v) {
+      base = base.where((v) {
         final st = v['statusOrcamento'] ?? 'PENDENTE';
         return st == 'RECUSADO' || st == 'CANCELADO';
-      }).toList();
+      });
+    } else if (statusFiltro != 'TODOS') {
+      base = base.where((v) => (v['statusOrcamento'] ?? 'PENDENTE') == statusFiltro);
     }
-    return _vendas.where((v) => (v['statusOrcamento'] ?? 'PENDENTE') == statusFiltro).toList();
+
+    if (_busca.trim().isEmpty) return base.toList();
+    final q = _busca.trim().toLowerCase();
+    return base.where((v) {
+      final cod = (v['codigoOrcamento'] ?? '').toString().toLowerCase();
+      final obs = (v['observacoes'] ?? '').toString().toLowerCase();
+      final cli = _getNomeCliente(v['clienteId']?.toString()).toLowerCase();
+      return cod.contains(q) || obs.contains(q) || cli.contains(q);
+    }).toList();
   }
 
   @override
@@ -276,13 +543,41 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
-          : TabBarView(
-              controller: _tabController,
+          : Column(
               children: [
-                _buildListaOrcamentos(_filtrarPorStatus('PENDENTE')),
-                _buildListaOrcamentos(_filtrarPorStatus('APROVADO')),
-                _buildListaOrcamentos(_filtrarPorStatus('RECUSADO')),
-                _buildListaOrcamentos(_filtrarPorStatus('TODOS')),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                  child: TextField(
+                    key: const Key('input_busca_orcamentos'),
+                    controller: _buscaCtrl,
+                    decoration: InputDecoration(
+                      hintText: 'Buscar por código, cliente ou peça...',
+                      prefixIcon: const Icon(Icons.search),
+                      isDense: true,
+                      suffixIcon: _busca.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.clear_rounded, size: 18),
+                              onPressed: () {
+                                _buscaCtrl.clear();
+                                setState(() => _busca = '');
+                              },
+                            )
+                          : null,
+                    ),
+                    onChanged: (val) => setState(() => _busca = val),
+                  ),
+                ),
+                Expanded(
+                  child: TabBarView(
+                    controller: _tabController,
+                    children: [
+                      _buildListaOrcamentos(_filtrarPorStatus('PENDENTE')),
+                      _buildListaOrcamentos(_filtrarPorStatus('APROVADO')),
+                      _buildListaOrcamentos(_filtrarPorStatus('RECUSADO')),
+                      _buildListaOrcamentos(_filtrarPorStatus('TODOS')),
+                    ],
+                  ),
+                ),
               ],
             ),
     );
@@ -293,18 +588,20 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       return const AppEmptyState(
         icon: Icons.assignment_outlined,
         title: 'Nenhum orçamento encontrado nesta categoria.',
-        subtitle: 'Crie um novo orçamento pela Calculadora de Precificação.',
+        subtitle: 'Crie um novo orçamento pela Calculadora de Precificação ou ajuste sua busca.',
       );
     }
 
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 88),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
       itemCount: lista.length,
       itemBuilder: (context, index) {
         final orc = lista[index];
         final statusOrc = orc['statusOrcamento'] ?? 'PENDENTE';
         final statusProd = orc['statusProducao'] ?? 'ORCAMENTO';
+        final statusPag = (orc['statusPagamento'] ?? 'PENDENTE').toString();
         final valor = (orc['valorTotal'] as num?)?.toDouble() ?? 0.0;
+        final jaPago = (orc['valorJaPago'] as num?)?.toDouble() ?? 0.0;
         final nomeCliente = _getNomeCliente(orc['clienteId']);
 
         Color badgeColor = AppColors.warningDark;
@@ -321,16 +618,48 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      orc['codigoOrcamento'] ?? 'ORC-#',
-                      style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              orc['codigoOrcamento'] ?? 'ORC-#',
+                              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          AppStatusBadge(label: statusOrc, color: badgeColor, compact: true),
+                        ],
+                      ),
                     ),
-                    AppStatusBadge(label: statusOrc, color: badgeColor, compact: true),
+                    IconButton(
+                      key: Key('btn_editar_orc_${orc['id']}'),
+                      tooltip: 'Editar orçamento / sinal',
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(Icons.edit_outlined, size: 19, color: context.appPrimary),
+                      onPressed: () => _editarOrcamento(orc),
+                    ),
+                    IconButton(
+                      key: Key('btn_duplicar_orc_${orc['id']}'),
+                      tooltip: 'Duplicar orçamento',
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(Icons.copy_rounded, size: 18, color: context.appTextSecondary),
+                      onPressed: () => _duplicarOrcamento(orc),
+                    ),
+                    if (statusOrc == 'RECUSADO' || statusOrc == 'CANCELADO')
+                      IconButton(
+                        key: Key('btn_excluir_orc_${orc['id']}'),
+                        tooltip: 'Excluir orçamento',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.delete_outline, size: 19, color: AppColors.danger),
+                        onPressed: () => _excluirOrcamento(orc),
+                      ),
                   ],
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 Text(
                   'Cliente: $nomeCliente',
                   style: TextStyle(fontWeight: FontWeight.w700, color: context.appTextPrimary),
@@ -342,6 +671,17 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
+                if (jaPago > 0 || statusPag == 'PAGO') ...[
+                  const SizedBox(height: 8),
+                  AppStatusBadge(
+                    label: statusPag == 'PAGO'
+                        ? 'Pago integralmente'
+                        : 'Sinal recebido: ${_currencyFormat.format(jaPago)}',
+                    color: statusPag == 'PAGO' ? AppColors.successDark : AppColors.info,
+                    icon: Icons.payments_outlined,
+                    compact: true,
+                  ),
+                ],
                 const SizedBox(height: 12),
                 SizedBox(
                   width: double.infinity,
@@ -391,6 +731,14 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                             ),
                           ],
                           if (statusOrc == 'APROVADO') ...[
+                            OutlinedButton.icon(
+                              onPressed: () => _compartilharOrcamento(orc),
+                              icon: const Icon(Icons.share_rounded, size: 16),
+                              label: const Text('Compartilhar'),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: context.appPrimary,
+                              ),
+                            ),
                             if (statusProd == 'ORCAMENTO') ...[
                               OutlinedButton.icon(
                                 onPressed: () => _cancelarOrcamentoAprovado(orc),

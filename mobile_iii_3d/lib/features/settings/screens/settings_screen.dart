@@ -10,6 +10,7 @@ import '../../about/screens/about_screen.dart';
 import '../../backup/screens/backup_screen.dart';
 import '../../manual/screens/manual_screen.dart';
 import '../../pricing/screens/pricing_calculator_screen.dart';
+import '../../team/screens/team_workspace_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   final VoidCallback? onOpenCalculator;
@@ -448,6 +449,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         margin: const EdgeInsets.only(bottom: 20),
                         child: Column(
                           children: [
+                            ListTile(
+                              key: const Key('btn_config_equipe'),
+                              leading: CircleAvatar(
+                                backgroundColor: context.appTint(AppColors.success),
+                                child: const Icon(Icons.groups_rounded, color: AppColors.success),
+                              ),
+                              title: const Text(
+                                'Equipe & Estúdio Compartilhado',
+                                style: TextStyle(fontWeight: FontWeight.w700),
+                              ),
+                              subtitle: Text(
+                                'Compartilhe estoque, orçamentos, produção e caixa por código ou link',
+                                style: TextStyle(fontSize: 12, color: context.appTextSecondary),
+                              ),
+                              trailing: const Icon(Icons.chevron_right_rounded),
+                              onTap: () async {
+                                await Navigator.push(
+                                  context,
+                                  MaterialPageRoute(builder: (_) => const TeamWorkspaceScreen()),
+                                );
+                                await _carregar();
+                              },
+                            ),
+                            Divider(height: 1, color: context.appBorder),
                             ListTile(
                               key: const Key('btn_config_backup'),
                               leading: CircleAvatar(
