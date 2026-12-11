@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
 import '../../../utils/number_parser.dart';
+import '../../../widgets/app_ui.dart';
 import '../../../widgets/barcode_scanner_modal.dart';
 import '../../../widgets/filament_color_picker.dart';
 
@@ -20,6 +21,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
   List<Map<String, dynamic>> _filamentos = [];
   List<Map<String, dynamic>> _insumos = [];
   List<Map<String, dynamic>> _impressoras = [];
+  String _filtroMaterial = 'Todos';
   bool _isLoading = true;
 
   @override
@@ -635,7 +637,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                         Navigator.pop(ctx);
                         await _carregarDados();
                         if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
+                          ScaffoldMessenger.of(this.context).showSnackBar(
                             SnackBar(
                               content: Text(
                                 registrarNoCaixa && valorVenda > 0
@@ -851,29 +853,53 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
   }
 
   Future<void> _excluirImpressora(String id, String nome) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Excluir Impressora?'),
-        content: Text('Deseja realmente remover "$nome" do cadastro?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
-            child: const Text('Excluir'),
-          ),
-        ],
-      ),
+    final confirm = await showConfirmDeleteDialog(
+      context,
+      title: 'Excluir Impressora?',
+      message: 'Deseja realmente remover "$nome" do cadastro?',
     );
-    if (confirm == true) {
+    if (confirm) {
       await DbHelper.delete('impressoras', id);
       await _carregarDados();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Impressora "$nome" removida.'), backgroundColor: Colors.red),
+          SnackBar(content: Text('Impressora "$nome" removida.'), backgroundColor: AppColors.dangerDark),
         );
       }
+    }
+  }
+
+  Future<void> _excluirFilamento(Map<String, dynamic> fil) async {
+    final nome = '${fil['marca'] ?? ''} ${fil['corNome'] ?? ''} (${fil['material'] ?? ''})'.trim();
+    final confirm = await showConfirmDeleteDialog(
+      context,
+      title: 'Excluir Filamento?',
+      message: 'Deseja realmente remover o carretel "$nome" do estoque?',
+    );
+    if (!confirm) return;
+    await DbHelper.delete('filamentos', fil['id']);
+    await _carregarDados();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Filamento "$nome" removido.'), backgroundColor: AppColors.dangerDark),
+      );
+    }
+  }
+
+  Future<void> _excluirInsumo(Map<String, dynamic> ins) async {
+    final nome = (ins['nome'] ?? 'Insumo').toString();
+    final confirm = await showConfirmDeleteDialog(
+      context,
+      title: 'Excluir Insumo?',
+      message: 'Deseja realmente remover "$nome" do estoque de insumos?',
+    );
+    if (!confirm) return;
+    await DbHelper.delete('insumos', ins['id']);
+    await _carregarDados();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Insumo "$nome" removido.'), backgroundColor: AppColors.dangerDark),
+      );
     }
   }
 
@@ -909,8 +935,6 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     return Scaffold(
       appBar: AppBar(
         title: const Text('Estoque & Equipamentos'),
-        backgroundColor: const Color(0xFF4F46E5),
-        foregroundColor: Colors.white,
         actions: [
           IconButton(
             tooltip: 'Bipar código de barras / QR',
@@ -928,9 +952,6 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
         ],
         bottom: TabBar(
           controller: _tabController,
-          labelColor: Colors.white,
-          unselectedLabelColor: Colors.white70,
-          indicatorColor: Colors.white,
           tabs: const [
             Tab(text: 'Filamentos'),
             Tab(text: 'Insumos'),
@@ -940,8 +961,6 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _onFabPressed,
-        backgroundColor: const Color(0xFF4F46E5),
-        foregroundColor: Colors.white,
         icon: const Icon(Icons.add),
         label: Text(_getFabLabel()),
       ),
@@ -958,112 +977,180 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     );
   }
 
+  bool _matchesMaterialFilter(Map<String, dynamic> f, String filtro) {
+    if (filtro == 'Todos') return true;
+    final mat = (f['material'] ?? '').toString().toUpperCase();
+    if (filtro == 'Outros') {
+      return !mat.contains('PLA') && !mat.contains('PETG') && !mat.contains('ABS') && !mat.contains('TPU');
+    }
+    return mat.contains(filtro.toUpperCase());
+  }
+
   Widget _buildListaFilamentos() {
-    return ListView.builder(
-      padding: const EdgeInsets.all(16),
-      itemCount: _filamentos.length,
-      itemBuilder: (context, index) {
-        final f = _filamentos[index];
-        final pesoInicial = (f['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0;
-        final pesoAtual = (f['pesoAtualGramas'] as num?)?.toDouble() ?? 0.0;
-        final preco = (f['precoPago'] as num?)?.toDouble() ?? 100.0;
-        final alertaMin = (f['alertaEstoqueMinimoGramas'] as num?)?.toDouble() ?? 150.0;
+    const categorias = ['Todos', 'PLA', 'PETG', 'ABS', 'TPU', 'Outros'];
+    final filtrados = _filamentos.where((f) => _matchesMaterialFilter(f, _filtroMaterial)).toList();
 
-        final percent = (pesoAtual / pesoInicial).clamp(0.0, 1.0);
-        final isBaixo = pesoAtual <= alertaMin;
-        final custoGrama = pesoInicial > 0 ? (preco / pesoInicial) : 0.10;
-
-        return Card(
-          margin: const EdgeInsets.only(bottom: 12),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: isBaixo ? Colors.red : const Color(0xFFE5E7EB)),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    FilamentColorDot(
-                      hex: f['corHex']?.toString(),
-                      size: 24,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        '${f['corNome']} • ${f['material']}',
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                      ),
-                    ),
-                    if (isBaixo)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(color: Colors.red[50], borderRadius: BorderRadius.circular(12)),
-                        child: const Text('Estoque Baixo!', style: TextStyle(color: Colors.red, fontSize: 11, fontWeight: FontWeight.bold)),
-                      ),
-                    IconButton(
-                      tooltip: 'Editar filamento',
-                      icon: const Icon(Icons.edit_outlined, size: 20, color: Color(0xFF4F46E5)),
-                      onPressed: () => _editarFilamento(f),
-                    ),
-                    IconButton(
-                      tooltip: 'Excluir filamento',
-                      icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
-                      onPressed: () async {
-                        await DbHelper.delete('filamentos', f['id']);
-                        await _carregarDados();
-                      },
-                    ),
-                  ],
-                ),
-                Text(
-                  '${f['marca']} | ${FilamentColorUtils.toHex(FilamentColorUtils.parseHex(f['corHex']?.toString()))} | Custo: ${_currencyFormat.format(custoGrama)} / grama'
-                  '${(f['codigoBarrasEan'] ?? '').toString().isNotEmpty ? ' | Cód: ${f['codigoBarrasEan']}' : ''}',
-                  style: const TextStyle(color: Colors.grey, fontSize: 13),
-                ),
-                const SizedBox(height: 12),
-                LinearProgressIndicator(
-                  value: percent,
-                  minHeight: 8,
-                  borderRadius: BorderRadius.circular(4),
-                  backgroundColor: const Color(0xFFEEF2FF),
-                  color: isBaixo ? Colors.red : const Color(0xFF4F46E5),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text('Saldo: ${pesoAtual.toStringAsFixed(2)}g / ${pesoInicial.toInt()}g', style: const TextStyle(fontWeight: FontWeight.w600)),
-                    Text('${(percent * 100).toInt()}% restante', style: TextStyle(color: Colors.grey[600], fontSize: 12)),
-                  ],
-                ),
-              ],
+    return Column(
+      children: [
+        if (_filamentos.isNotEmpty)
+          SizedBox(
+            height: 52,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+              itemCount: categorias.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (context, idx) {
+                final cat = categorias[idx];
+                final count = _filamentos.where((f) => _matchesMaterialFilter(f, cat)).length;
+                final selected = _filtroMaterial == cat;
+                return ChoiceChip(
+                  key: Key('chip_filtro_material_$cat'),
+                  label: Text(cat == 'Todos' ? 'Todos ($count)' : '$cat ($count)'),
+                  selected: selected,
+                  onSelected: (_) => setState(() => _filtroMaterial = cat),
+                  selectedColor: AppColors.primary,
+                  labelStyle: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: selected ? Colors.white : context.appTextPrimary,
+                  ),
+                );
+              },
             ),
           ),
-        );
-      },
+        Expanded(
+          child: filtrados.isEmpty
+              ? AppEmptyState(
+                  icon: Icons.album_outlined,
+                  title: _filamentos.isEmpty
+                      ? 'Nenhum carretel cadastrado ainda.'
+                      : 'Nenhum filamento "$_filtroMaterial" encontrado.',
+                  subtitle: _filamentos.isEmpty
+                      ? 'Toque em "Novo Carretel" para registrar seus filamentos com cor, peso e preço.'
+                      : 'Selecione outra categoria acima para visualizar seus demais carretéis.',
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 88),
+                  itemCount: filtrados.length,
+                  itemBuilder: (context, index) {
+                    final f = filtrados[index];
+                    final pesoInicial = (f['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0;
+                    final pesoAtual = (f['pesoAtualGramas'] as num?)?.toDouble() ?? 0.0;
+                    final preco = (f['precoPago'] as num?)?.toDouble() ?? 100.0;
+                    final alertaMin = (f['alertaEstoqueMinimoGramas'] as num?)?.toDouble() ?? 150.0;
+
+                    final percent = pesoInicial > 0 ? (pesoAtual / pesoInicial).clamp(0.0, 1.0) : 0.0;
+                    final isBaixo = pesoAtual <= alertaMin;
+                    final custoGrama = pesoInicial > 0 ? (preco / pesoInicial) : 0.10;
+                    final spoolColor = FilamentColorUtils.parseHex(f['corHex']?.toString());
+                    final barColor = isBaixo
+                        ? AppColors.danger
+                        : (spoolColor.computeLuminance() > 0.85 || spoolColor.computeLuminance() < 0.05)
+                            ? context.appPrimary
+                            : spoolColor;
+
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        side: BorderSide(
+                          color: isBaixo ? AppColors.danger : context.appBorder,
+                          width: isBaixo ? 1.4 : 1,
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                FilamentColorDot(
+                                  hex: f['corHex']?.toString(),
+                                  size: 26,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    '${f['corNome']} • ${f['material']}',
+                                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15.5),
+                                  ),
+                                ),
+                                if (isBaixo)
+                                  const Padding(
+                                    padding: EdgeInsets.only(right: 4),
+                                    child: AppStatusBadge(
+                                      label: 'Estoque Baixo!',
+                                      color: AppColors.danger,
+                                      compact: true,
+                                    ),
+                                  ),
+                                IconButton(
+                                  tooltip: 'Editar filamento',
+                                  icon: Icon(Icons.edit_outlined, size: 20, color: context.appPrimary),
+                                  onPressed: () => _editarFilamento(f),
+                                ),
+                                IconButton(
+                                  key: Key('btn_excluir_filamento_${f['id']}'),
+                                  tooltip: 'Excluir filamento',
+                                  icon: const Icon(Icons.delete_outline, size: 20, color: AppColors.danger),
+                                  onPressed: () => _excluirFilamento(f),
+                                ),
+                              ],
+                            ),
+                            Text(
+                              '${f['marca']} | ${FilamentColorUtils.toHex(spoolColor)} | Custo: ${_currencyFormat.format(custoGrama)} / grama'
+                              '${(f['codigoBarrasEan'] ?? '').toString().isNotEmpty ? ' | Cód: ${f['codigoBarrasEan']}' : ''}',
+                              style: TextStyle(color: context.appTextSecondary, fontSize: 12.5),
+                            ),
+                            const SizedBox(height: 12),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(6),
+                              child: LinearProgressIndicator(
+                                value: percent,
+                                minHeight: 8,
+                                backgroundColor: context.appSurfaceAlt,
+                                color: barColor,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  'Saldo: ${pesoAtual.toStringAsFixed(2)}g / ${pesoInicial.toInt()}g',
+                                  style: tabularStyle(const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                                ),
+                                Text(
+                                  '${(percent * 100).toInt()}% restante',
+                                  style: TextStyle(color: context.appTextSecondary, fontSize: 12),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
     );
   }
 
   Widget _buildListaInsumos() {
     if (_insumos.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.inventory_2_outlined, size: 64, color: Colors.grey[400]),
-            const SizedBox(height: 12),
-            const Text('Nenhum insumo cadastrado no estoque.'),
-          ],
-        ),
+      return const AppEmptyState(
+        icon: Icons.inventory_2_outlined,
+        title: 'Nenhum insumo cadastrado no estoque.',
+        subtitle: 'Cadastre ímãs, argolas, embalagens ou acessórios para incluir na precificação.',
       );
     }
 
     return ListView.builder(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 88),
       itemCount: _insumos.length,
       itemBuilder: (context, index) {
         final ins = _insumos[index];
@@ -1080,7 +1167,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
           margin: const EdgeInsets.only(bottom: 12),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: isBaixo ? Colors.red : const Color(0xFFE5E7EB)),
+            side: BorderSide(color: isBaixo ? AppColors.danger : context.appBorder),
           ),
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -1088,57 +1175,49 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Expanded(
                       child: Text(
                         ins['nome'] ?? '',
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15.5),
                       ),
                     ),
                     if (isBaixo)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: Colors.red[50],
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          qtdAtual <= 0 ? 'Sem Estoque!' : 'Estoque Baixo!',
-                          style: const TextStyle(
-                            color: Colors.red,
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                          ),
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: AppStatusBadge(
+                          label: qtdAtual <= 0 ? 'Sem Estoque!' : 'Estoque Baixo!',
+                          color: AppColors.danger,
+                          compact: true,
                         ),
                       ),
                     IconButton(
                       tooltip: 'Editar insumo',
-                      icon: const Icon(Icons.edit_outlined, size: 20, color: Color(0xFF4F46E5)),
+                      icon: Icon(Icons.edit_outlined, size: 20, color: context.appPrimary),
                       onPressed: () => _editarInsumo(ins),
                     ),
                     IconButton(
+                      key: Key('btn_excluir_insumo_${ins['id']}'),
                       tooltip: 'Excluir insumo',
-                      icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
-                      onPressed: () async {
-                        await DbHelper.delete('insumos', ins['id']);
-                        await _carregarDados();
-                      },
+                      icon: const Icon(Icons.delete_outline, size: 20, color: AppColors.danger),
+                      onPressed: () => _excluirInsumo(ins),
                     ),
                   ],
                 ),
                 Text(
                   '${ins['categoria']} | Custo: ${_currencyFormat.format(custoUnit)} / un'
                   '${(ins['codigoBarrasEan'] ?? '').toString().isNotEmpty ? ' | Cód: ${ins['codigoBarrasEan']}' : ''}',
-                  style: const TextStyle(color: Colors.grey, fontSize: 13),
+                  style: TextStyle(color: context.appTextSecondary, fontSize: 12.5),
                 ),
                 const SizedBox(height: 12),
-                LinearProgressIndicator(
-                  value: percent,
-                  minHeight: 8,
-                  borderRadius: BorderRadius.circular(4),
-                  backgroundColor: const Color(0xFFEEF2FF),
-                  color: isBaixo ? Colors.red : const Color(0xFF4F46E5),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: LinearProgressIndicator(
+                    value: percent,
+                    minHeight: 8,
+                    backgroundColor: context.appSurfaceAlt,
+                    color: isBaixo ? AppColors.danger : context.appPrimary,
+                  ),
                 ),
                 const SizedBox(height: 8),
                 Row(
@@ -1146,11 +1225,11 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                   children: [
                     Text(
                       'Saldo: $qtdAtual un / $qtdComp un',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
+                      style: tabularStyle(const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
                     ),
                     Text(
                       '${(percent * 100).toInt()}% restante',
-                      style: TextStyle(color: Colors.grey[600], fontSize: 12),
+                      style: TextStyle(color: context.appTextSecondary, fontSize: 12),
                     ),
                   ],
                 ),
@@ -1161,9 +1240,9 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                     Text(
                       'Custo em estoque: ${_currencyFormat.format(valorEmEstoque)}',
                       style: TextStyle(
-                        color: Colors.grey[700],
+                        color: context.appTextSecondary,
                         fontSize: 12,
-                        fontWeight: FontWeight.w500,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                     OutlinedButton.icon(
@@ -1171,10 +1250,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                       icon: const Icon(Icons.remove_shopping_cart_outlined, size: 16),
                       label: const Text('Dar baixa'),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: const Color(0xFF4F46E5),
-                        side: BorderSide(
-                          color: qtdAtual > 0 ? const Color(0xFF4F46E5) : Colors.grey.shade300,
-                        ),
+                        foregroundColor: context.appPrimary,
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                         visualDensity: VisualDensity.compact,
                       ),
@@ -1191,25 +1267,24 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
 
   Widget _buildListaImpressoras() {
     if (_impressoras.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.precision_manufacturing_outlined, size: 64, color: Colors.grey[400]),
-            const SizedBox(height: 12),
-            const Text('Nenhuma impressora 3D cadastrada.'),
-            const SizedBox(height: 8),
-            ElevatedButton(
-              onPressed: _adicionarNovaImpressora,
-              child: const Text('Cadastrar Primeira Impressora'),
-            ),
-          ],
+      return AppEmptyState(
+        icon: Icons.precision_manufacturing_outlined,
+        title: 'Nenhuma impressora 3D cadastrada.',
+        subtitle: 'Cadastre suas máquinas para calcular energia, depreciação e manutenção/h automaticamente.',
+        action: ElevatedButton.icon(
+          onPressed: _adicionarNovaImpressora,
+          icon: const Icon(Icons.add),
+          label: const Text('Cadastrar Primeira Impressora'),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.primary,
+            foregroundColor: Colors.white,
+          ),
         ),
       );
     }
 
     return ListView.builder(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 88),
       itemCount: _impressoras.length,
       itemBuilder: (context, index) {
         final imp = _impressoras[index];
@@ -1223,27 +1298,22 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
 
         return Card(
           margin: const EdgeInsets.only(bottom: 14),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: const BorderSide(color: Color(0xFFE5E7EB)),
-          ),
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Cabeçalho com nome + botões ações
                 Row(
                   children: [
                     Container(
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFEEF2FF),
+                        color: context.appTint(AppColors.primary),
                         borderRadius: BorderRadius.circular(10),
                       ),
-                      child: const Icon(
+                      child: Icon(
                         Icons.precision_manufacturing_rounded,
-                        color: Color(0xFF4F46E5),
+                        color: context.appPrimary,
                         size: 22,
                       ),
                     ),
@@ -1251,58 +1321,43 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                     Expanded(
                       child: Text(
                         imp['nome'] ?? 'Impressora',
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
                       ),
                     ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFEEF2FF),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text(
-                        '$potencia W',
-                        style: const TextStyle(
-                          color: Color(0xFF4F46E5),
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
+                    AppStatusBadge(label: '$potencia W', color: AppColors.primary, compact: true),
                     IconButton(
                       tooltip: 'Editar impressora',
-                      icon: const Icon(Icons.edit_outlined, size: 20, color: Color(0xFF4F46E5)),
+                      icon: Icon(Icons.edit_outlined, size: 20, color: context.appPrimary),
                       onPressed: () => _adicionarNovaImpressora(imp),
                     ),
                     IconButton(
                       tooltip: 'Excluir impressora',
-                      icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
+                      icon: const Icon(Icons.delete_outline, size: 20, color: AppColors.danger),
                       onPressed: () => _excluirImpressora(imp['id'], imp['nome'] ?? 'Impressora'),
                     ),
                   ],
                 ),
-                // Observações
                 if ((imp['observacoes'] ?? '').toString().isNotEmpty) ...[
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 6),
                   Text(
                     imp['observacoes'],
-                    style: const TextStyle(color: Color(0xFF6B7280), fontSize: 13),
+                    style: TextStyle(color: context.appTextSecondary, fontSize: 13),
                   ),
                 ],
                 if ((imp['fornecedorOndeComprou'] ?? '').toString().isNotEmpty) ...[
                   const SizedBox(height: 2),
                   Text(
-                    '🏪 ${imp['fornecedorOndeComprou']}',
-                    style: const TextStyle(color: Color(0xFF9CA3AF), fontSize: 12),
+                    'Fornecedor: ${imp['fornecedorOndeComprou']}',
+                    style: TextStyle(color: context.appTextSecondary, fontSize: 12),
                   ),
                 ],
                 const SizedBox(height: 12),
-                // Métricas financeiras
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                    color: context.appSurfaceAlt,
                     borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: context.appBorder),
                   ),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceAround,
@@ -1327,7 +1382,6 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
   }
 }
 
-// Widget auxiliar para estatísticas da impressora
 class _PrinterStat extends StatelessWidget {
   final String label;
   final String value;
@@ -1348,16 +1402,18 @@ class _PrinterStat extends StatelessWidget {
           label,
           style: TextStyle(
             fontSize: 10,
-            color: highlight ? const Color(0xFF4F46E5) : Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.5),
-            fontWeight: highlight ? FontWeight.bold : FontWeight.normal,
+            color: highlight ? context.appPrimary : context.appTextSecondary,
+            fontWeight: highlight ? FontWeight.w700 : FontWeight.w500,
           ),
         ),
         Text(
           value,
-          style: TextStyle(
-            fontWeight: FontWeight.w700,
-            fontSize: highlight ? 14 : 13,
-            color: highlight ? const Color(0xFF4F46E5) : Theme.of(context).colorScheme.onSurface,
+          style: tabularStyle(
+            TextStyle(
+              fontWeight: FontWeight.w800,
+              fontSize: highlight ? 14 : 13,
+              color: highlight ? context.appPrimary : context.appTextPrimary,
+            ),
           ),
         ),
       ],

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
+import '../../../widgets/app_ui.dart';
 
 class FinanceScreen extends StatefulWidget {
   const FinanceScreen({super.key});
@@ -224,8 +225,6 @@ class _FinanceScreenState extends State<FinanceScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Financeiro, Caixa & ROI'),
-        backgroundColor: Theme.of(context).colorScheme.primary,
-        foregroundColor: Colors.white,
         actions: [
           IconButton(
             tooltip: 'Atualizar',
@@ -236,8 +235,6 @@ class _FinanceScreenState extends State<FinanceScreen> {
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _novaMovimentacao,
-        backgroundColor: const Color(0xFF4F46E5),
-        foregroundColor: Colors.white,
         icon: const Icon(Icons.add),
         label: const Text('Lançamento'),
       ),
@@ -340,9 +337,9 @@ class _FinanceScreenState extends State<FinanceScreen> {
                 child: Container(
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFEEF2FF),
+                    color: context.appTint(AppColors.primary, lightAlpha: 0.08, darkAlpha: 0.16),
                     borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: const Color(0xFFC7D2FE)),
+                    border: Border.all(color: context.appTintBorder(AppColors.primary)),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -350,13 +347,15 @@ class _FinanceScreenState extends State<FinanceScreen> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text(
+                          Text(
                             'Payback / ROI das Impressoras',
-                            style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF1E1B4B)),
+                            style: TextStyle(fontWeight: FontWeight.w800, color: context.appTextPrimary),
                           ),
                           Text(
                             '${paybackMaquinasPercent.toStringAsFixed(1)}%',
-                            style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF4F46E5)),
+                            style: tabularStyle(
+                              TextStyle(fontWeight: FontWeight.w800, color: context.appPrimary),
+                            ),
                           ),
                         ],
                       ),
@@ -373,15 +372,15 @@ class _FinanceScreenState extends State<FinanceScreen> {
                           Expanded(
                             child: Text(
                               'Receita bruta ${_currencyFormat.format(totalEntradas)} vs Investimento ${_currencyFormat.format(investimentoMaquinas)}',
-                              style: const TextStyle(fontSize: 12, color: Color(0xFF4B5563)),
+                              style: TextStyle(fontSize: 12, color: context.appTextSecondary),
                             ),
                           ),
-                          const Text(
+                          Text(
                             'Ver todos →',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
-                              color: Color(0xFF4F46E5),
+                              color: context.appPrimary,
                             ),
                           ),
                         ],
@@ -407,19 +406,21 @@ class _FinanceScreenState extends State<FinanceScreen> {
                       margin: const EdgeInsets.only(bottom: 8),
                       child: ListTile(
                         leading: CircleAvatar(
-                          backgroundColor: isEntrada ? const Color(0xFFDCFCE7) : const Color(0xFFFEE2E2),
+                          backgroundColor: context.appTint(isEntrada ? AppColors.success : AppColors.danger),
                           child: Icon(
                             isEntrada ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
-                            color: isEntrada ? const Color(0xFF16A34A) : const Color(0xFFDC2626),
+                            color: isEntrada ? AppColors.success : AppColors.danger,
                           ),
                         ),
                         title: Text(m['descricao'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600)),
                         subtitle: Text('${m['categoria']} • ${m['status']}'),
                         trailing: Text(
                           '${isEntrada ? "+" : "-"} ${_currencyFormat.format(val)}',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: isEntrada ? const Color(0xFF16A34A) : const Color(0xFFDC2626),
+                          style: tabularStyle(
+                            TextStyle(
+                              fontWeight: FontWeight.w800,
+                              color: isEntrada ? AppColors.success : AppColors.danger,
+                            ),
                           ),
                         ),
                       ),
@@ -504,9 +505,9 @@ class _FinanceScreenState extends State<FinanceScreen> {
                 label: Text(f.$2),
                 selected: selected,
                 onSelected: (_) => setState(() => _paybackFilter = f.$1),
-                selectedColor: const Color(0xFF4F46E5),
+                selectedColor: AppColors.primary,
                 labelStyle: TextStyle(
-                  color: selected ? Colors.white : const Color(0xFF1E293B),
+                  color: selected ? Colors.white : context.appTextPrimary,
                   fontWeight: FontWeight.w600,
                 ),
               );
@@ -715,7 +716,10 @@ class _FinanceSummaryCard extends StatelessWidget {
           const SizedBox(height: 4),
           FittedBox(
             fit: BoxFit.scaleDown,
-            child: Text(value, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: color)),
+            child: Text(
+              value,
+              style: tabularStyle(TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: color)),
+            ),
           ),
         ],
       ),

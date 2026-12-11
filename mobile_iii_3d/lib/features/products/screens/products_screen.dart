@@ -1,10 +1,12 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:barcode_widget/barcode_widget.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/quote_export_service.dart';
 import '../../../services/slicer_parser_service.dart';
+import '../../../widgets/app_ui.dart';
 import '../../../widgets/barcode_scanner_modal.dart';
 import '../../pricing/screens/pricing_calculator_screen.dart';
 
@@ -17,6 +19,7 @@ class ProductsScreen extends StatefulWidget {
 
 class _ProductsScreenState extends State<ProductsScreen> {
   final _currencyFormat = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
+  final _buscaCtrl = TextEditingController();
   List<Map<String, dynamic>> _produtos = [];
   String _busca = '';
   bool _isLoading = true;
@@ -27,6 +30,12 @@ class _ProductsScreenState extends State<ProductsScreen> {
     _carregarProdutos();
   }
 
+  @override
+  void dispose() {
+    _buscaCtrl.dispose();
+    super.dispose();
+  }
+
   Future<void> _carregarProdutos() async {
     setState(() => _isLoading = true);
     final list = await DbHelper.getAll('produtos');
@@ -35,6 +44,16 @@ class _ProductsScreenState extends State<ProductsScreen> {
         _produtos = list;
         _isLoading = false;
       });
+    }
+  }
+
+  Uint8List? _decodeThumbnail(Map<String, dynamic> extra) {
+    final b64 = extra['thumbnailBase64'];
+    if (b64 is! String || b64.isEmpty) return null;
+    try {
+      return base64Decode(b64);
+    } catch (_) {
+      return null;
     }
   }
 
@@ -53,7 +72,12 @@ class _ProductsScreenState extends State<ProductsScreen> {
           children: [
             Text(produto['nome'] ?? 'Produto', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
             const SizedBox(height: 6),
-            Text(_currencyFormat.format(preco), style: const TextStyle(fontSize: 18, color: Color(0xFF4F46E5), fontWeight: FontWeight.w800)),
+            Text(
+              _currencyFormat.format(preco),
+              style: tabularStyle(
+                TextStyle(fontSize: 18, color: ctx.appPrimary, fontWeight: FontWeight.w800),
+              ),
+            ),
             const SizedBox(height: 16),
             Container(
               padding: const EdgeInsets.all(14),
@@ -102,7 +126,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
           children: [
             Text(
               'Saldo atual em prateleira: $estoqueAtual un',
-              style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+              style: TextStyle(fontSize: 12, color: ctx.appTextSecondary),
             ),
             const SizedBox(height: 12),
             TextFormField(
@@ -110,7 +134,6 @@ class _ProductsScreenState extends State<ProductsScreen> {
               keyboardType: TextInputType.number,
               decoration: const InputDecoration(
                 labelText: 'Quantidade para adicionar ao estoque',
-                border: OutlineInputBorder(),
               ),
             ),
           ],
@@ -156,13 +179,13 @@ class _ProductsScreenState extends State<ProductsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Produto sem unidades disponíveis na prateleira para baixa.'),
-          backgroundColor: Color(0xFFD97706),
+          backgroundColor: AppColors.warningDark,
         ),
       );
       return;
     }
 
-    String tipoBaixa = 'VENDA'; // 'VENDA' ou 'AVARIA'
+    String tipoBaixa = 'VENDA';
     final qtdCtrl = TextEditingController(text: '1');
     final valorUnitCtrl = TextEditingController(text: precoSugerido.toStringAsFixed(2));
     String motivoAvaria = 'Defeito de impressão';
@@ -179,7 +202,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
               children: [
                 Text(
                   'Disponível em prateleira: $estoqueAtual un',
-                  style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                  style: TextStyle(fontSize: 12, color: context.appTextSecondary),
                 ),
                 const SizedBox(height: 12),
                 SegmentedButton<String>(
@@ -202,28 +225,19 @@ class _ProductsScreenState extends State<ProductsScreen> {
                 TextFormField(
                   controller: qtdCtrl,
                   keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Quantidade',
-                    border: OutlineInputBorder(),
-                  ),
+                  decoration: const InputDecoration(labelText: 'Quantidade'),
                 ),
                 const SizedBox(height: 10),
                 if (tipoBaixa == 'VENDA')
                   TextFormField(
                     controller: valorUnitCtrl,
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(
-                      labelText: 'Valor Unitário da Venda (R\$)',
-                      border: OutlineInputBorder(),
-                    ),
+                    decoration: const InputDecoration(labelText: 'Valor Unitário da Venda (R\$)'),
                   )
                 else
                   DropdownButtonFormField<String>(
                     value: motivoAvaria,
-                    decoration: const InputDecoration(
-                      labelText: 'Motivo da Avaria / Perda',
-                      border: OutlineInputBorder(),
-                    ),
+                    decoration: const InputDecoration(labelText: 'Motivo da Avaria / Perda'),
                     items: const [
                       DropdownMenuItem(value: 'Defeito de impressão', child: Text('Defeito de impressão')),
                       DropdownMenuItem(value: 'Quebra / Queda', child: Text('Quebra / Queda')),
@@ -284,7 +298,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                       ),
                       backgroundColor: tipoBaixa == 'VENDA'
                           ? const Color(0xFF16A34A)
-                          : const Color(0xFFDC2626),
+                          : AppColors.dangerDark,
                     ),
                   );
                 }
@@ -292,7 +306,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
               style: ElevatedButton.styleFrom(
                 backgroundColor: tipoBaixa == 'VENDA'
                     ? const Color(0xFF16A34A)
-                    : const Color(0xFFDC2626),
+                    : AppColors.dangerDark,
                 foregroundColor: Colors.white,
               ),
               child: Text(tipoBaixa == 'VENDA' ? 'Confirmar Venda' : 'Registrar Avaria'),
@@ -328,6 +342,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
     final SlicerTechnicalSheet? tech = extra['techSheet'] is Map
         ? SlicerTechnicalSheet.fromMap(Map<String, dynamic>.from(extra['techSheet'] as Map))
         : null;
+    final thumbBytes = _decodeThumbnail(extra);
     final pecas = ((produto['quantidadePecasNaMesa'] as num?)?.toInt() ?? 1).clamp(1, 9999);
     final precoUnit = (produto['precoVendaSugerido'] as num?)?.toDouble() ?? 0.0;
     final valorMesa = (extra['valorMesaTotal'] as num?)?.toDouble() ??
@@ -365,8 +380,29 @@ class _ProductsScreenState extends State<ProductsScreen> {
       quantidadePecas: pecas,
       valorUnitario: pecas > 1 ? (valorMesa / pecas) : null,
       alturaMm: tech?.maxHeightMm,
+      thumbnailBytes: thumbBytes,
     );
     await QuoteExportService.showExportBottomSheet(context, exportData);
+  }
+
+  Future<void> _excluirProduto(Map<String, dynamic> produto) async {
+    final ok = await showConfirmDeleteDialog(
+      context,
+      title: 'Excluir Produto do Catálogo?',
+      message:
+          'Deseja remover "${produto['nome'] ?? 'este produto'}" permanentemente do catálogo? A ficha técnica salva será apagada.',
+    );
+    if (!ok) return;
+    await DbHelper.delete('produtos', produto['id']);
+    await _carregarProdutos();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('"${produto['nome']}" removido do catálogo.'),
+          backgroundColor: AppColors.dangerDark,
+        ),
+      );
+    }
   }
 
   Future<void> _abrirScanner() async {
@@ -391,8 +427,6 @@ class _ProductsScreenState extends State<ProductsScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Catálogo de Produtos'),
-        backgroundColor: const Color(0xFF4F46E5),
-        foregroundColor: Colors.white,
         actions: [
           IconButton(
             tooltip: 'Ler código de barras',
@@ -406,8 +440,6 @@ class _ProductsScreenState extends State<ProductsScreen> {
           await Navigator.push(context, MaterialPageRoute(builder: (_) => const PricingCalculatorScreen()));
           _carregarProdutos();
         },
-        backgroundColor: const Color(0xFF4F46E5),
-        foregroundColor: Colors.white,
         icon: const Icon(Icons.add),
         label: const Text('Novo Produto (via Precificação)'),
       ),
@@ -418,9 +450,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                 Padding(
                   padding: const EdgeInsets.all(16),
                   child: TextField(
-                    controller: TextEditingController.fromValue(
-                      TextEditingValue(text: _busca, selection: TextSelection.collapsed(offset: _busca.length)),
-                    ),
+                    controller: _buscaCtrl,
                     decoration: InputDecoration(
                       hintText: 'Buscar produto por nome ou código de barras...',
                       prefixIcon: const Icon(Icons.search),
@@ -428,27 +458,17 @@ class _ProductsScreenState extends State<ProductsScreen> {
                         icon: const Icon(Icons.qr_code_scanner_rounded),
                         onPressed: _abrirScanner,
                       ),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                     ),
                     onChanged: (val) => setState(() => _busca = val),
                   ),
                 ),
                 Expanded(
                   child: filtrados.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.view_in_ar_outlined, size: 64, color: Colors.grey[400]),
-                              const SizedBox(height: 12),
-                              const Text('Nenhum produto salvo no catálogo ainda.'),
-                              const SizedBox(height: 6),
-                              const Text(
-                                'Use a Calculadora de Precificação e clique em "Salvar no Catálogo de Produtos".',
-                                style: TextStyle(color: Colors.grey, fontSize: 13),
-                              ),
-                            ],
-                          ),
+                      ? const AppEmptyState(
+                          icon: Icons.view_in_ar_outlined,
+                          title: 'Nenhum produto salvo no catálogo ainda.',
+                          subtitle:
+                              'Use a Calculadora de Precificação e clique em "Salvar no Catálogo de Produtos".',
                         )
                       : ListView.builder(
                           padding: const EdgeInsets.fromLTRB(16, 0, 16, 88),
@@ -461,66 +481,93 @@ class _ProductsScreenState extends State<ProductsScreen> {
                             final pecasMesa = ((p['quantidadePecasNaMesa'] as num?)?.toInt() ?? 1).clamp(1, 9999);
                             final arquivoNome = (p['arquivoFatiadoNome'] ?? '').toString().trim();
                             final extra = _parseFichaExtra(p);
+                            final thumbBytes = _decodeThumbnail(extra);
                             final SlicerTechnicalSheet? tech = extra['techSheet'] is Map
                                 ? SlicerTechnicalSheet.fromMap(Map<String, dynamic>.from(extra['techSheet'] as Map))
                                 : null;
 
                             return Card(
                               margin: const EdgeInsets.only(bottom: 12),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14),
-                                side: const BorderSide(color: Color(0xFFE5E7EB)),
-                              ),
                               child: Padding(
                                 padding: const EdgeInsets.all(14),
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Row(
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
-                                        Expanded(
-                                          child: Text(
-                                            p['nome'] ?? 'Produto',
-                                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                        if (thumbBytes != null) ...[
+                                          Container(
+                                            key: Key('thumb_produto_${p['id']}'),
+                                            width: 56,
+                                            height: 56,
+                                            decoration: BoxDecoration(
+                                              color: context.appSurfaceAlt,
+                                              borderRadius: BorderRadius.circular(12),
+                                              border: Border.all(color: context.appBorder),
+                                            ),
+                                            clipBehavior: Clip.antiAlias,
+                                            child: Image.memory(thumbBytes, fit: BoxFit.cover),
                                           ),
-                                        ),
-                                        Text(
-                                          pecasMesa > 1
-                                              ? '${_currencyFormat.format(preco)}/un'
-                                              : _currencyFormat.format(preco),
-                                          style: const TextStyle(
-                                            fontWeight: FontWeight.w800,
-                                            fontSize: 18,
-                                            color: Color(0xFF4F46E5),
+                                          const SizedBox(width: 12),
+                                        ],
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Row(
+                                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                                children: [
+                                                  Expanded(
+                                                    child: Text(
+                                                      p['nome'] ?? 'Produto',
+                                                      style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 8),
+                                                  Text(
+                                                    pecasMesa > 1
+                                                        ? '${_currencyFormat.format(preco)}/un'
+                                                        : _currencyFormat.format(preco),
+                                                    style: tabularStyle(
+                                                      TextStyle(
+                                                        fontWeight: FontWeight.w800,
+                                                        fontSize: 17,
+                                                        color: context.appPrimary,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                              const SizedBox(height: 4),
+                                              Text(
+                                                'Tempo: $tempo min${pecasMesa > 1 ? " ($pecasMesa un/mesa)" : ""} | Cód: ${p['codigoBarrasProduto'] ?? '-'}',
+                                                style: TextStyle(color: context.appTextSecondary, fontSize: 12),
+                                              ),
+                                              if (arquivoNome.isNotEmpty) ...[
+                                                const SizedBox(height: 4),
+                                                Row(
+                                                  children: [
+                                                    Icon(Icons.insert_drive_file_outlined, size: 13, color: context.appTextSecondary),
+                                                    const SizedBox(width: 4),
+                                                    Expanded(
+                                                      child: Text(
+                                                        arquivoNome,
+                                                        style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow.ellipsis,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ],
+                                            ],
                                           ),
                                         ),
                                       ],
                                     ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      'Tempo: $tempo min${pecasMesa > 1 ? " ($pecasMesa un/mesa)" : ""} | Cód: ${p['codigoBarrasProduto'] ?? '-'}',
-                                      style: const TextStyle(color: Colors.grey, fontSize: 12),
-                                    ),
-                                    if (arquivoNome.isNotEmpty) ...[
-                                      const SizedBox(height: 4),
-                                      Row(
-                                        children: [
-                                          const Icon(Icons.insert_drive_file_outlined, size: 13, color: Color(0xFF64748B)),
-                                          const SizedBox(width: 4),
-                                          Expanded(
-                                            child: Text(
-                                              arquivoNome,
-                                              style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ],
                                     if (tech != null && tech.hasAnyInfo) ...[
-                                      const SizedBox(height: 8),
+                                      const SizedBox(height: 10),
                                       Wrap(
                                         spacing: 6,
                                         runSpacing: 6,
@@ -548,26 +595,17 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                         ],
                                       ),
                                     ],
-                                    const SizedBox(height: 10),
+                                    const SizedBox(height: 12),
                                     Wrap(
                                       alignment: WrapAlignment.spaceBetween,
                                       crossAxisAlignment: WrapCrossAlignment.center,
                                       spacing: 8,
                                       runSpacing: 8,
                                       children: [
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFFEEF2FF),
-                                            borderRadius: BorderRadius.circular(10),
-                                          ),
-                                          child: Text(
-                                            'Prateleira: $estoque un',
-                                            style: const TextStyle(
-                                              fontWeight: FontWeight.w700,
-                                              color: Color(0xFF1E1B4B),
-                                            ),
-                                          ),
+                                        AppStatusBadge(
+                                          label: 'Prateleira: $estoque un',
+                                          color: estoque > 0 ? AppColors.primary : const Color(0xFF64748B),
+                                          icon: Icons.inventory_2_outlined,
                                         ),
                                         Wrap(
                                           spacing: 8,
@@ -589,7 +627,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                               icon: const Icon(Icons.point_of_sale_rounded, size: 17),
                                               label: const Text('Dar Baixa'),
                                               style: ElevatedButton.styleFrom(
-                                                backgroundColor: const Color(0xFF4F46E5),
+                                                backgroundColor: AppColors.primary,
                                                 foregroundColor: Colors.white,
                                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                               ),
@@ -612,11 +650,10 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                               label: const Text('Etiqueta'),
                                             ),
                                             IconButton(
-                                              icon: const Icon(Icons.delete_outline, color: Colors.red),
-                                              onPressed: () async {
-                                                await DbHelper.delete('produtos', p['id']);
-                                                await _carregarProdutos();
-                                              },
+                                              key: Key('btn_excluir_produto_${p['id']}'),
+                                              tooltip: 'Excluir produto',
+                                              icon: const Icon(Icons.delete_outline, color: AppColors.danger),
+                                              onPressed: () => _excluirProduto(p),
                                             ),
                                           ],
                                         ),
@@ -649,23 +686,24 @@ class _CatalogTechChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final Color color = warning
-        ? const Color(0xFFD97706)
+        ? AppColors.warningDark
         : highlight
-            ? const Color(0xFF0284C7)
-            : const Color(0xFF4F46E5);
+            ? AppColors.info
+            : AppColors.primary;
+    final fg = context.isDark ? Color.lerp(color, Colors.white, 0.35)! : color;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.10),
+        color: context.appTint(color, lightAlpha: 0.10, darkAlpha: 0.20),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withValues(alpha: 0.35)),
+        border: Border.all(color: context.appTintBorder(color)),
       ),
       child: Text(
         label,
         style: TextStyle(
           fontSize: 11,
           fontWeight: FontWeight.w700,
-          color: color,
+          color: fg,
         ),
       ),
     );

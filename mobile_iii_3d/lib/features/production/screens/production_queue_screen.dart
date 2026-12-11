@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
+import '../../../widgets/app_ui.dart';
 import '../../damages/screens/damages_screen.dart';
 
 class ProductionQueueScreen extends StatefulWidget {
@@ -319,29 +320,14 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Fila de Produção'),
-        backgroundColor: const Color(0xFF4F46E5),
-        foregroundColor: Colors.white,
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : _producoes.isEmpty
-              ? Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(Icons.precision_manufacturing_outlined, size: 64, color: Colors.grey[400]),
-                      const SizedBox(height: 12),
-                      Text(
-                        'Nenhuma ordem na fila de produção.',
-                        style: TextStyle(color: Colors.grey[600], fontSize: 15),
-                      ),
-                      const SizedBox(height: 6),
-                      const Text(
-                        'Aprove orçamentos na aba "Orçamentos" para enviar peças aqui.',
-                        style: TextStyle(color: Colors.grey, fontSize: 13),
-                      ),
-                    ],
-                  ),
+              ? const AppEmptyState(
+                  icon: Icons.precision_manufacturing_outlined,
+                  title: 'Nenhuma ordem na fila de produção.',
+                  subtitle: 'Aprove orçamentos na aba "Orçamentos" para enviar peças aqui.',
                 )
               : ListView.builder(
                   padding: const EdgeInsets.all(16),
@@ -352,19 +338,15 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
                     final nomeImp = _getNomeImpressora(item['impressoraId']);
                     final valor = (item['custoTotalProducao'] as num?)?.toDouble() ?? 0.0;
 
-                    Color statusColor = const Color(0xFFD97706);
-                    if (status == 'IMPRIMINDO') statusColor = const Color(0xFF2563EB);
-                    if (status == 'SUCESSO') statusColor = const Color(0xFF10B981);
+                    Color statusColor = AppColors.warningDark;
+                    if (status == 'IMPRIMINDO') statusColor = AppColors.info;
+                    if (status == 'SUCESSO') statusColor = AppColors.success;
                     if (status == 'FALHA' || status == 'CANCELADO') {
-                      statusColor = const Color(0xFFEF4444);
+                      statusColor = AppColors.danger;
                     }
 
                     return Card(
                       margin: const EdgeInsets.only(bottom: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16),
-                        side: const BorderSide(color: Color(0xFFE5E7EB)),
-                      ),
                       child: Padding(
                         padding: const EdgeInsets.all(16),
                         child: Column(
@@ -373,31 +355,23 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Text(
-                                  'Máquina: $nomeImp',
-                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                                ),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                  decoration: BoxDecoration(
-                                    color: statusColor.withValues(alpha: 0.15),
-                                    borderRadius: BorderRadius.circular(20),
-                                  ),
+                                Expanded(
                                   child: Text(
-                                    _formatarStatusProducao(status),
-                                    style: TextStyle(
-                                      color: statusColor,
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 12,
-                                    ),
+                                    'Máquina: $nomeImp',
+                                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
                                   ),
+                                ),
+                                AppStatusBadge(
+                                  label: _formatarStatusProducao(status),
+                                  color: statusColor,
+                                  compact: true,
                                 ),
                               ],
                             ),
                             const SizedBox(height: 8),
                             Text(
                               item['observacoes'] ?? 'Sem detalhes',
-                              style: const TextStyle(color: Color(0xFF4B5563), fontSize: 13),
+                              style: TextStyle(color: context.appTextSecondary, fontSize: 13),
                             ),
                             const SizedBox(height: 12),
                             SizedBox(
@@ -410,10 +384,12 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
                                 children: [
                                   Text(
                                     _currencyFormat.format(valor),
-                                    style: const TextStyle(
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.w800,
-                                      color: Color(0xFF4F46E5),
+                                    style: tabularStyle(
+                                      TextStyle(
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.w800,
+                                        color: context.appPrimary,
+                                      ),
                                     ),
                                   ),
                                   Wrap(
@@ -424,9 +400,9 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
                                       if (status == 'AGUARDANDO_IMPRESSAO') ...[
                                         OutlinedButton.icon(
                                           onPressed: () => _cancelarProducao(item),
-                                          icon: const Icon(Icons.cancel_outlined, size: 16, color: Colors.red),
-                                          label: const Text('Cancelar', style: TextStyle(color: Colors.red)),
-                                          style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+                                          icon: const Icon(Icons.cancel_outlined, size: 16, color: AppColors.danger),
+                                          label: const Text('Cancelar', style: TextStyle(color: AppColors.danger)),
+                                          style: OutlinedButton.styleFrom(foregroundColor: AppColors.danger),
                                         ),
                                         ElevatedButton.icon(
                                           onPressed: () => _iniciarImpressao(item['id']),
@@ -441,21 +417,21 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
                                       if (status == 'IMPRIMINDO') ...[
                                         OutlinedButton.icon(
                                           onPressed: () => _cancelarProducao(item),
-                                          icon: const Icon(Icons.cancel_outlined, size: 16, color: Colors.red),
-                                          label: const Text('Cancelar', style: TextStyle(color: Colors.red)),
-                                          style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+                                          icon: const Icon(Icons.cancel_outlined, size: 16, color: AppColors.danger),
+                                          label: const Text('Cancelar', style: TextStyle(color: AppColors.danger)),
+                                          style: OutlinedButton.styleFrom(foregroundColor: AppColors.danger),
                                         ),
                                         OutlinedButton.icon(
                                           onPressed: () => _registrarFalha(item),
-                                          icon: const Icon(Icons.close_rounded, size: 16, color: Colors.red),
-                                          label: const Text('Falha', style: TextStyle(color: Colors.red)),
+                                          icon: const Icon(Icons.close_rounded, size: 16, color: AppColors.danger),
+                                          label: const Text('Falha', style: TextStyle(color: AppColors.danger)),
                                         ),
                                         ElevatedButton.icon(
                                           onPressed: () => _concluirComSucesso(item),
                                           icon: const Icon(Icons.check_circle_outline, size: 18),
                                           label: const Text('Confirmar Sucesso'),
                                           style: ElevatedButton.styleFrom(
-                                            backgroundColor: const Color(0xFF10B981),
+                                            backgroundColor: AppColors.success,
                                             foregroundColor: Colors.white,
                                           ),
                                         ),

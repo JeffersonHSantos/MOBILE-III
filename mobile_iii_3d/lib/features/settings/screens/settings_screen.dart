@@ -5,10 +5,16 @@ import '../../../database/db_helper.dart';
 import '../../../services/company_settings_service.dart';
 import '../../../services/theme_service.dart';
 import '../../../utils/number_parser.dart';
+import '../../../widgets/app_ui.dart';
+import '../../about/screens/about_screen.dart';
+import '../../backup/screens/backup_screen.dart';
+import '../../manual/screens/manual_screen.dart';
 import '../../pricing/screens/pricing_calculator_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
+  final VoidCallback? onOpenCalculator;
+
+  const SettingsScreen({super.key, this.onOpenCalculator});
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -104,7 +110,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Logo da empresa salva para cabeçalho e marca d\'água do PDF!'),
-          backgroundColor: Color(0xFF10B981),
+          backgroundColor: AppColors.success,
         ),
       );
     }
@@ -138,7 +144,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Identidade e redes sociais salvas para os orçamentos em .PDF!'),
-          backgroundColor: Color(0xFF10B981),
+          backgroundColor: AppColors.success,
         ),
       );
     }
@@ -174,11 +180,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       case 'discord':
         return const Color(0xFF5865F2);
       case 'tiktok':
-        return const Color(0xFF111827);
+        return const Color(0xFF334155);
       case 'website':
-        return const Color(0xFF4F46E5);
+        return AppColors.primary;
       default:
-        return const Color(0xFF4F46E5);
+        return AppColors.primary;
     }
   }
 
@@ -200,7 +206,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Configurações gerais salvas e aplicadas na precificação!'),
-          backgroundColor: Color(0xFF10B981),
+          backgroundColor: AppColors.success,
         ),
       );
     }
@@ -218,11 +224,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextFormField(controller: nomeCtrl, decoration: const InputDecoration(labelText: 'Nome (ex: TikTok Shop, Elo7)', border: OutlineInputBorder())),
+            TextFormField(
+              controller: nomeCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Nome (ex: TikTok Shop, Elo7)',
+                border: OutlineInputBorder(),
+              ),
+            ),
             const SizedBox(height: 10),
-            TextFormField(controller: comissaoCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Comissão (%)', border: OutlineInputBorder())),
+            TextFormField(
+              controller: comissaoCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Comissão (%)',
+                border: OutlineInputBorder(),
+              ),
+            ),
             const SizedBox(height: 10),
-            TextFormField(controller: fixaCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Taxa Fixa por Venda (R\$)', border: OutlineInputBorder())),
+            TextFormField(
+              controller: fixaCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Taxa Fixa por Venda (R\$)',
+                border: OutlineInputBorder(),
+              ),
+            ),
           ],
         ),
         actions: [
@@ -240,6 +266,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               Navigator.pop(ctx);
               _carregar();
             },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.primary,
+              foregroundColor: Colors.white,
+            ),
             child: const Text('Salvar'),
           ),
         ],
@@ -259,11 +289,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextFormField(controller: nomeCtrl, decoration: const InputDecoration(labelText: 'Nome (ex: Crédito 3x)', border: OutlineInputBorder())),
+            TextFormField(
+              controller: nomeCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Nome (ex: Crédito 3x)',
+                border: OutlineInputBorder(),
+              ),
+            ),
             const SizedBox(height: 10),
-            TextFormField(controller: taxaCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Taxa da Maquininha (%)', border: OutlineInputBorder())),
+            TextFormField(
+              controller: taxaCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Taxa da Maquininha (%)',
+                border: OutlineInputBorder(),
+              ),
+            ),
             const SizedBox(height: 10),
-            TextFormField(controller: diasCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Dias para cair', border: OutlineInputBorder())),
+            TextFormField(
+              controller: diasCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Dias para cair',
+                border: OutlineInputBorder(),
+              ),
+            ),
           ],
         ),
         actions: [
@@ -280,11 +330,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
               Navigator.pop(ctx);
               _carregar();
             },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.primary,
+              foregroundColor: Colors.white,
+            ),
             child: const Text('Salvar'),
           ),
         ],
       ),
     );
+  }
+
+  Future<void> _excluirCanalVenda(Map<String, dynamic> canal) async {
+    final ok = await showConfirmDeleteDialog(
+      context,
+      title: 'Excluir Canal de Venda?',
+      message: 'Deseja remover "${canal['nome'] ?? 'este canal'}" da lista de canais/marketplaces?',
+    );
+    if (!ok) return;
+    await DbHelper.delete('canais_venda', canal['id']);
+    await _carregar();
+  }
+
+  Future<void> _excluirFormaPagamento(Map<String, dynamic> forma) async {
+    final ok = await showConfirmDeleteDialog(
+      context,
+      title: 'Excluir Forma de Pagamento?',
+      message: 'Deseja remover "${forma['nome'] ?? 'esta forma'}" da lista de pagamentos?',
+    );
+    if (!ok) return;
+    await DbHelper.delete('formas_pagamento', forma['id']);
+    await _carregar();
   }
 
   Future<void> _restaurarDeFabrica() async {
@@ -293,7 +369,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (ctx) => AlertDialog(
         title: const Row(
           children: [
-            Icon(Icons.warning_amber_rounded, color: Colors.red),
+            Icon(Icons.warning_amber_rounded, color: AppColors.danger),
             SizedBox(width: 8),
             Expanded(child: Text('Restaurar de Fábrica?')),
           ],
@@ -311,7 +387,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             icon: const Icon(Icons.delete_forever_rounded, size: 18),
             label: const Text('Limpar Tudo'),
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.red,
+              backgroundColor: AppColors.dangerDark,
               foregroundColor: Colors.white,
             ),
           ),
@@ -334,7 +410,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Aplicativo restaurado de fábrica! Todas as tabelas foram limpas.'),
-          backgroundColor: Color(0xFFDC2626),
+          backgroundColor: AppColors.dangerDark,
         ),
       );
     }
@@ -342,336 +418,531 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = context.isDark;
+    final dangerTitleColor = isDark ? const Color(0xFFFCA5A5) : const Color(0xFF991B1B);
+    final dangerBodyColor = isDark ? const Color(0xFFFECACA) : const Color(0xFF7F1D1D);
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Configurações & Taxas'),
-        backgroundColor: const Color(0xFF4F46E5),
-        foregroundColor: Colors.white,
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : SingleChildScrollView(
               padding: const EdgeInsets.all(20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text('Aparência & Identidade da Empresa (.PDF)', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 12),
-                  ValueListenableBuilder<ThemeMode>(
-                    valueListenable: ThemeService.themeMode,
-                    builder: (context, mode, _) {
-                      final isDark = mode == ThemeMode.dark;
-                      return Card(
-                        margin: const EdgeInsets.only(bottom: 12),
-                        child: SwitchListTile(
-                          secondary: Icon(
-                            isDark ? Icons.dark_mode_rounded : Icons.light_mode_rounded,
-                            color: const Color(0xFF4F46E5),
-                          ),
-                          title: const Text('Modo Escuro Futurista', style: TextStyle(fontWeight: FontWeight.w600)),
-                          subtitle: Text(isDark ? 'Tema escuro ativo' : 'Tema claro ativo'),
-                          value: isDark,
-                          onChanged: (v) => ThemeService.setDark(v),
-                        ),
-                      );
-                    },
-                  ),
-                  Card(
-                    margin: const EdgeInsets.only(bottom: 16),
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          TextFormField(
-                            controller: _empresaNomeCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Nome da Empresa no .PDF',
-                              hintText: 'Ex: Studio 3D Inovação',
-                              prefixIcon: Icon(Icons.business_rounded),
-                              border: OutlineInputBorder(),
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          Row(
-                            children: [
-                              Container(
-                                width: 56,
-                                height: 56,
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: const Color(0xFFCBD5E1)),
-                                  color: const Color(0xFFF8FAFC),
-                                ),
-                                clipBehavior: Clip.antiAlias,
-                                child: _empresaLogoBytes != null
-                                    ? Image.memory(_empresaLogoBytes!, fit: BoxFit.cover)
-                                    : const Icon(Icons.image_outlined, color: Color(0xFF94A3B8)),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 920),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // 1. CENTRAL DO SISTEMA: BACKUP, MANUAL E SOBRE O APP
+                      const AppSectionHeader(
+                        icon: Icons.apps_rounded,
+                        iconColor: AppColors.cyan,
+                        title: 'Sistema, Backup & Ajuda',
+                        subtitle: 'Exportação segura em JSON, guia de precificação e documentação',
+                      ),
+                      const SizedBox(height: 12),
+                      Card(
+                        margin: const EdgeInsets.only(bottom: 20),
+                        child: Column(
+                          children: [
+                            ListTile(
+                              key: const Key('btn_config_backup'),
+                              leading: CircleAvatar(
+                                backgroundColor: context.appTint(AppColors.primary),
+                                child: Icon(Icons.cloud_sync_rounded, color: context.appPrimary),
                               ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Wrap(
-                                  spacing: 8,
-                                  runSpacing: 6,
-                                  children: [
-                                    ElevatedButton.icon(
-                                      onPressed: _selecionarLogoEmpresa,
-                                      icon: const Icon(Icons.upload_file_rounded, size: 18),
-                                      label: const Text('Logo / Marca d\'Água'),
+                              title: const Text(
+                                'Backup & Restauração (JSON)',
+                                style: TextStyle(fontWeight: FontWeight.w700),
+                              ),
+                              subtitle: Text(
+                                'Exporte ou restaure todo o estoque, orçamentos e caixa (sem credenciais)',
+                                style: TextStyle(fontSize: 12, color: context.appTextSecondary),
+                              ),
+                              trailing: const Icon(Icons.chevron_right_rounded),
+                              onTap: () async {
+                                await Navigator.push(
+                                  context,
+                                  MaterialPageRoute(builder: (_) => const BackupScreen()),
+                                );
+                                await _carregar();
+                              },
+                            ),
+                            Divider(height: 1, color: context.appBorder),
+                            ListTile(
+                              key: const Key('btn_config_manual'),
+                              leading: CircleAvatar(
+                                backgroundColor: context.appTint(AppColors.cyan),
+                                child: const Icon(Icons.menu_book_rounded, color: AppColors.cyan),
+                              ),
+                              title: const Text(
+                                'Manual do Usuário',
+                                style: TextStyle(fontWeight: FontWeight.w700),
+                              ),
+                              subtitle: Text(
+                                'Guia completo de precificação 3D, fórmulas, AMS e perguntas frequentes',
+                                style: TextStyle(fontSize: 12, color: context.appTextSecondary),
+                              ),
+                              trailing: const Icon(Icons.chevron_right_rounded),
+                              onTap: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (manualCtx) => ManualScreen(
+                                      onBackToCalculator: () {
+                                        Navigator.pop(manualCtx);
+                                        widget.onOpenCalculator?.call();
+                                      },
                                     ),
-                                    if (_empresaLogoBytes != null)
-                                      TextButton.icon(
-                                        onPressed: _removerLogoEmpresa,
-                                        icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
-                                        label: const Text('Remover', style: TextStyle(color: Colors.red)),
-                                      ),
-                                  ],
+                                  ),
+                                );
+                              },
+                            ),
+                            Divider(height: 1, color: context.appBorder),
+                            ListTile(
+                              key: const Key('btn_config_sobre'),
+                              leading: CircleAvatar(
+                                backgroundColor: context.appTint(AppColors.purple),
+                                child: const Icon(Icons.info_outline_rounded, color: AppColors.purple),
+                              ),
+                              title: const Text(
+                                'Sobre o App',
+                                style: TextStyle(fontWeight: FontWeight.w700),
+                              ),
+                              subtitle: Text(
+                                'Documentação do projeto, arquitetura e README oficial',
+                                style: TextStyle(fontSize: 12, color: context.appTextSecondary),
+                              ),
+                              trailing: const Icon(Icons.chevron_right_rounded),
+                              onTap: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(builder: (_) => const AboutScreen()),
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+
+                      // 2. APARÊNCIA E IDENTIDADE DA EMPRESA
+                      const Text(
+                        'Aparência & Identidade da Empresa (.PDF)',
+                        style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 12),
+                      ValueListenableBuilder<ThemeMode>(
+                        valueListenable: ThemeService.themeMode,
+                        builder: (context, mode, _) {
+                          final isDarkMode = mode == ThemeMode.dark;
+                          return Card(
+                            margin: const EdgeInsets.only(bottom: 12),
+                            child: SwitchListTile(
+                              secondary: CircleAvatar(
+                                backgroundColor: context.appTint(
+                                  isDarkMode ? AppColors.cyanBright : AppColors.primary,
+                                ),
+                                child: Icon(
+                                  isDarkMode ? Icons.dark_mode_rounded : Icons.light_mode_rounded,
+                                  color: isDarkMode ? AppColors.cyanBright : AppColors.primary,
                                 ),
                               ),
-                            ],
-                          ),
-                          const SizedBox(height: 14),
-                          const Divider(),
-                          const SizedBox(height: 8),
-                          const Row(
+                              title: const Text(
+                                'Modo Escuro Futurista',
+                                style: TextStyle(fontWeight: FontWeight.w700),
+                              ),
+                              subtitle: Text(
+                                isDarkMode ? 'Tema escuro ativo' : 'Tema claro ativo',
+                                style: TextStyle(color: context.appTextSecondary),
+                              ),
+                              value: isDarkMode,
+                              onChanged: (v) => ThemeService.setDark(v),
+                            ),
+                          );
+                        },
+                      ),
+                      Card(
+                        margin: const EdgeInsets.only(bottom: 20),
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Icon(Icons.share_rounded, size: 18, color: Color(0xFF4F46E5)),
-                              SizedBox(width: 6),
+                              TextFormField(
+                                controller: _empresaNomeCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'Nome da Empresa no .PDF',
+                                  hintText: 'Ex: Studio 3D Inovação',
+                                  prefixIcon: Icon(Icons.business_rounded),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              Row(
+                                children: [
+                                  Container(
+                                    width: 58,
+                                    height: 58,
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(color: context.appBorder),
+                                      color: context.appSurfaceAlt,
+                                    ),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: _empresaLogoBytes != null
+                                        ? Image.memory(_empresaLogoBytes!, fit: BoxFit.cover)
+                                        : Icon(Icons.image_outlined, color: context.appTextSecondary),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Wrap(
+                                      spacing: 8,
+                                      runSpacing: 6,
+                                      children: [
+                                        ElevatedButton.icon(
+                                          onPressed: _selecionarLogoEmpresa,
+                                          icon: const Icon(Icons.upload_file_rounded, size: 18),
+                                          label: const Text('Logo / Marca d\'Água'),
+                                        ),
+                                        if (_empresaLogoBytes != null)
+                                          TextButton.icon(
+                                            onPressed: _removerLogoEmpresa,
+                                            icon: const Icon(Icons.delete_outline, color: AppColors.danger, size: 18),
+                                            label: const Text('Remover', style: TextStyle(color: AppColors.danger)),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 14),
+                              const Divider(),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Icon(Icons.share_rounded, size: 18, color: context.appPrimary),
+                                  const SizedBox(width: 6),
+                                  const Expanded(
+                                    child: Text(
+                                      'Redes Sociais no Rodapé da Cotação (.PDF)',
+                                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
                               Text(
-                                'Redes Sociais no Rodapé da Cotação (.PDF)',
-                                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                                'Selecione as redes que deseja exibir com ícones no rodapé do PDF:',
+                                style: TextStyle(fontSize: 12, color: context.appTextSecondary),
+                              ),
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: _socials.values.map((s) {
+                                  final color = _colorForSocial(s.key);
+                                  return FilterChip(
+                                    selected: s.enabled,
+                                    avatar: Icon(
+                                      _iconForSocial(s.key),
+                                      size: 16,
+                                      color: s.enabled ? Colors.white : color,
+                                    ),
+                                    label: Text(
+                                      s.label,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: s.enabled ? Colors.white : null,
+                                      ),
+                                    ),
+                                    selectedColor: color,
+                                    checkmarkColor: Colors.white,
+                                    onSelected: (selected) {
+                                      setState(() {
+                                        _socials[s.key] = s.copyWith(enabled: selected);
+                                      });
+                                    },
+                                  );
+                                }).toList(),
+                              ),
+                              ..._socials.values.where((s) => s.enabled).map((s) {
+                                final ctrl = _socialCtrls.putIfAbsent(
+                                  s.key,
+                                  () => TextEditingController(text: s.handle),
+                                );
+                                return Padding(
+                                  padding: const EdgeInsets.only(top: 10),
+                                  child: TextFormField(
+                                    controller: ctrl,
+                                    decoration: InputDecoration(
+                                      labelText: s.label,
+                                      hintText: s.placeholder,
+                                      prefixIcon: Icon(
+                                        _iconForSocial(s.key),
+                                        color: _colorForSocial(s.key),
+                                        size: 18,
+                                      ),
+                                      isDense: true,
+                                    ),
+                                  ),
+                                );
+                              }),
+                              const SizedBox(height: 14),
+                              ElevatedButton.icon(
+                                onPressed: _salvarIdentidadeEmpresa,
+                                icon: const Icon(Icons.check_circle_outline),
+                                label: const Text('Salvar Empresa & Redes Sociais'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: isDark ? AppColors.primaryLight : AppColors.navy,
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(vertical: 13),
+                                ),
                               ),
                             ],
                           ),
-                          const SizedBox(height: 4),
-                          const Text(
-                            'Selecione as redes que deseja exibir com ícones no rodapé do PDF:',
-                            style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-                          ),
-                          const SizedBox(height: 10),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: _socials.values.map((s) {
-                              final color = _colorForSocial(s.key);
-                              return FilterChip(
-                                selected: s.enabled,
-                                avatar: Icon(
-                                  _iconForSocial(s.key),
-                                  size: 16,
-                                  color: s.enabled ? Colors.white : color,
-                                ),
-                                label: Text(
-                                  s.label,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: s.enabled ? Colors.white : null,
+                        ),
+                      ),
+
+                      // 3. PARÂMETROS GLOBAIS DE PRECIFICAÇÃO
+                      const Text(
+                        'Parâmetros Globais de Precificação',
+                        style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 12),
+                      Card(
+                        margin: const EdgeInsets.only(bottom: 20),
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextFormField(
+                                      controller: _kwhCtrl,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      decoration: const InputDecoration(labelText: 'Valor kWh (R\$)'),
+                                    ),
                                   ),
-                                ),
-                                selectedColor: color,
-                                checkmarkColor: Colors.white,
-                                onSelected: (selected) {
-                                  setState(() {
-                                    _socials[s.key] = s.copyWith(enabled: selected);
-                                  });
-                                },
-                              );
-                            }).toList(),
-                          ),
-                          ..._socials.values.where((s) => s.enabled).map((s) {
-                            final ctrl = _socialCtrls.putIfAbsent(
-                              s.key,
-                              () => TextEditingController(text: s.handle),
-                            );
-                            return Padding(
-                              padding: const EdgeInsets.only(top: 10),
-                              child: TextFormField(
-                                controller: ctrl,
-                                decoration: InputDecoration(
-                                  labelText: s.label,
-                                  hintText: s.placeholder,
-                                  prefixIcon: Icon(
-                                    _iconForSocial(s.key),
-                                    color: _colorForSocial(s.key),
-                                    size: 18,
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: TextFormField(
+                                      controller: _maoDeObraCtrl,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      decoration: const InputDecoration(labelText: 'Mão de Obra / Hora (R\$)'),
+                                    ),
                                   ),
-                                  border: const OutlineInputBorder(),
-                                  isDense: true,
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextFormField(
+                                      controller: _falhaCtrl,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      decoration: const InputDecoration(labelText: 'Taxa de Falha (%)'),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: TextFormField(
+                                      controller: _margemCtrl,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      decoration: const InputDecoration(labelText: 'Margem Padrão (%)'),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: TextFormField(
+                                      controller: _impostoCtrl,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      decoration: const InputDecoration(labelText: 'Imposto MEI/SN (%)'),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                              TextFormField(
+                                controller: _lucroMinimoCtrl,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                decoration: const InputDecoration(
+                                  labelText: 'Lucro Mínimo por Projeto (R\$)',
+                                  hintText: 'Ex: 15.00 (0 = sem piso mínimo)',
+                                  prefixIcon: Icon(Icons.savings_outlined),
                                 ),
                               ),
-                            );
-                          }),
-                          const SizedBox(height: 12),
-                          ElevatedButton.icon(
-                            onPressed: _salvarIdentidadeEmpresa,
-                            icon: const Icon(Icons.check_circle_outline),
-                            label: const Text('Salvar Empresa & Redes Sociais'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF0F172A),
-                              foregroundColor: Colors.white,
-                            ),
+                              const SizedBox(height: 14),
+                              ElevatedButton.icon(
+                                onPressed: _salvarConfigGeral,
+                                icon: const Icon(Icons.save_rounded),
+                                label: const Text('Salvar Parâmetros Gerais'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppColors.primary,
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(vertical: 14),
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const Text('Parâmetros Globais de Precificação', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextFormField(
-                          controller: _kwhCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(labelText: 'Valor kWh (R\$)', border: OutlineInputBorder()),
                         ),
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: TextFormField(
-                          controller: _maoDeObraCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(labelText: 'Mão de Obra / Hora (R\$)', border: OutlineInputBorder()),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextFormField(
-                          controller: _falhaCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(labelText: 'Taxa de Falha (%)', border: OutlineInputBorder()),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: TextFormField(
-                          controller: _margemCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(labelText: 'Margem Padrão (%)', border: OutlineInputBorder()),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: TextFormField(
-                          controller: _impostoCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(labelText: 'Imposto MEI/SN (%)', border: OutlineInputBorder()),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: _lucroMinimoCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(
-                      labelText: 'Lucro Mínimo por Projeto (R\$)',
-                      hintText: 'Ex: 15.00 (0 = sem piso mínimo)',
-                      prefixIcon: Icon(Icons.savings_outlined),
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  ElevatedButton.icon(
-                    onPressed: _salvarConfigGeral,
-                    icon: const Icon(Icons.save_rounded),
-                    label: const Text('Salvar Parâmetros Gerais'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF4F46E5),
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                    ),
-                  ),
-                  const Divider(height: 36),
 
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('Canais de Venda / Marketplaces', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                      TextButton.icon(onPressed: _adicionarCanalVenda, icon: const Icon(Icons.add), label: const Text('Adicionar')),
-                    ],
-                  ),
-                  ..._canais.map((c) => ListTile(
-                        leading: const Icon(Icons.storefront_rounded, color: Color(0xFF4F46E5)),
-                        title: Text(c['nome'] ?? ''),
-                        subtitle: Text('Comissão: ${c['comissaoPercentual']}% | Taxa fixa: R\$ ${c['taxaFixaPorVenda']}'),
-                        trailing: IconButton(
-                          icon: const Icon(Icons.delete_outline, color: Colors.red),
-                          onPressed: () async {
-                            await DbHelper.delete('canais_venda', c['id']);
-                            _carregar();
-                          },
-                        ),
-                      )),
-                  const Divider(height: 30),
-
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('Formas de Pagamento', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                      TextButton.icon(onPressed: _adicionarFormaPagamento, icon: const Icon(Icons.add), label: const Text('Adicionar')),
-                    ],
-                  ),
-                  ..._formas.map((f) => ListTile(
-                        leading: const Icon(Icons.payments_outlined, color: Color(0xFF059669)),
-                        title: Text(f['nome'] ?? ''),
-                        subtitle: Text('Taxa: ${f['taxaPercentual']}% | Cai em ${f['diasParaCair']} dia(s)'),
-                        trailing: IconButton(
-                          icon: const Icon(Icons.delete_outline, color: Colors.red),
-                          onPressed: () async {
-                            await DbHelper.delete('formas_pagamento', f['id']);
-                            _carregar();
-                          },
-                        ),
-                      )),
-                  const Divider(height: 36),
-
-                  const Text(
-                    'Manutenção & Restauração',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.red),
-                  ),
-                  const SizedBox(height: 8),
-                  Card(
-                    color: const Color(0xFFFEF2F2),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      side: const BorderSide(color: Color(0xFFFECACA)),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                      // 4. CANAIS DE VENDA / MARKETPLACES
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text(
-                            'Limpar todos os dados do aplicativo (Restaurar de Fábrica)',
-                            style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF991B1B)),
-                          ),
-                          const SizedBox(height: 4),
-                          const Text(
-                            'Remove todos os cadastros de estoque, impressoras, clientes, produtos, orçamentos, produção, financeiro e avarias.',
-                            style: TextStyle(fontSize: 12, color: Color(0xFF7F1D1D)),
-                          ),
-                          const SizedBox(height: 12),
-                          ElevatedButton.icon(
-                            onPressed: _restaurarDeFabrica,
-                            icon: const Icon(Icons.restore_rounded),
-                            label: const Text('Restaurar de Fábrica'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFFDC2626),
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 12),
+                          const Expanded(
+                            child: Text(
+                              'Canais de Venda / Marketplaces',
+                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
                             ),
+                          ),
+                          TextButton.icon(
+                            onPressed: _adicionarCanalVenda,
+                            icon: const Icon(Icons.add),
+                            label: const Text('Adicionar'),
                           ),
                         ],
                       ),
-                    ),
+                      const SizedBox(height: 6),
+                      Card(
+                        margin: const EdgeInsets.only(bottom: 20),
+                        child: Column(
+                          children: _canais.asMap().entries.map((entry) {
+                            final idx = entry.key;
+                            final c = entry.value;
+                            return Column(
+                              children: [
+                                ListTile(
+                                  leading: CircleAvatar(
+                                    backgroundColor: context.appTint(AppColors.primary),
+                                    child: Icon(Icons.storefront_rounded, color: context.appPrimary, size: 20),
+                                  ),
+                                  title: Text(
+                                    c['nome'] ?? '',
+                                    style: const TextStyle(fontWeight: FontWeight.w600),
+                                  ),
+                                  subtitle: Text(
+                                    'Comissão: ${c['comissaoPercentual']}% | Taxa fixa: R\$ ${c['taxaFixaPorVenda']}',
+                                    style: TextStyle(color: context.appTextSecondary, fontSize: 12.5),
+                                  ),
+                                  trailing: IconButton(
+                                    tooltip: 'Excluir canal',
+                                    icon: const Icon(Icons.delete_outline, color: AppColors.danger),
+                                    onPressed: () => _excluirCanalVenda(c),
+                                  ),
+                                ),
+                                if (idx < _canais.length - 1) Divider(height: 1, color: context.appBorder),
+                              ],
+                            );
+                          }).toList(),
+                        ),
+                      ),
+
+                      // 5. FORMAS DE PAGAMENTO
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Formas de Pagamento',
+                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                          TextButton.icon(
+                            onPressed: _adicionarFormaPagamento,
+                            icon: const Icon(Icons.add),
+                            label: const Text('Adicionar'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Card(
+                        margin: const EdgeInsets.only(bottom: 24),
+                        child: Column(
+                          children: _formas.asMap().entries.map((entry) {
+                            final idx = entry.key;
+                            final f = entry.value;
+                            return Column(
+                              children: [
+                                ListTile(
+                                  leading: CircleAvatar(
+                                    backgroundColor: context.appTint(AppColors.success),
+                                    child: const Icon(Icons.payments_outlined, color: AppColors.successDark, size: 20),
+                                  ),
+                                  title: Text(
+                                    f['nome'] ?? '',
+                                    style: const TextStyle(fontWeight: FontWeight.w600),
+                                  ),
+                                  subtitle: Text(
+                                    'Taxa: ${f['taxaPercentual']}% | Cai em ${f['diasParaCair']} dia(s)',
+                                    style: TextStyle(color: context.appTextSecondary, fontSize: 12.5),
+                                  ),
+                                  trailing: IconButton(
+                                    tooltip: 'Excluir forma de pagamento',
+                                    icon: const Icon(Icons.delete_outline, color: AppColors.danger),
+                                    onPressed: () => _excluirFormaPagamento(f),
+                                  ),
+                                ),
+                                if (idx < _formas.length - 1) Divider(height: 1, color: context.appBorder),
+                              ],
+                            );
+                          }).toList(),
+                        ),
+                      ),
+
+                      // 6. MANUTENÇÃO & RESTAURAÇÃO
+                      const Text(
+                        'Manutenção & Restauração',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.danger),
+                      ),
+                      const SizedBox(height: 8),
+                      Card(
+                        color: context.appTint(AppColors.danger, lightAlpha: 0.08, darkAlpha: 0.14),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          side: BorderSide(
+                            color: context.appTintBorder(AppColors.danger, lightAlpha: 0.35, darkAlpha: 0.45),
+                          ),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Text(
+                                'Limpar todos os dados do aplicativo (Restaurar de Fábrica)',
+                                style: TextStyle(fontWeight: FontWeight.w800, color: dangerTitleColor),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Remove todos os cadastros de estoque, impressoras, clientes, produtos, orçamentos, produção, financeiro e avarias.',
+                                style: TextStyle(fontSize: 12.5, color: dangerBodyColor, height: 1.4),
+                              ),
+                              const SizedBox(height: 12),
+                              ElevatedButton.icon(
+                                onPressed: _restaurarDeFabrica,
+                                icon: const Icon(Icons.restore_rounded),
+                                label: const Text('Restaurar de Fábrica'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppColors.dangerDark,
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(vertical: 13),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
     );

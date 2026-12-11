@@ -25,17 +25,11 @@ class _AboutScreenState extends State<AboutScreen> with SingleTickerProviderStat
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Sobre o App'),
-        backgroundColor: cs.primary,
-        foregroundColor: Colors.white,
         bottom: TabBar(
           controller: _tabController,
-          labelColor: Colors.white,
-          unselectedLabelColor: Colors.white70,
-          indicatorColor: Colors.white,
           tabs: const [
             Tab(icon: Icon(Icons.description_outlined), text: 'Documentação'),
             Tab(icon: Icon(Icons.menu_book_outlined), text: 'README.md'),

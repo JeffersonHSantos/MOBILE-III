@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/quote_export_service.dart';
+import '../../../widgets/app_ui.dart';
 import '../../pricing/screens/pricing_calculator_screen.dart';
 
 class QuotesScreen extends StatefulWidget {
@@ -252,13 +253,8 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     return Scaffold(
       appBar: AppBar(
         title: const Text('Orçamentos de Impressão'),
-        backgroundColor: const Color(0xFF4F46E5),
-        foregroundColor: Colors.white,
         bottom: TabBar(
           controller: _tabController,
-          labelColor: Colors.white,
-          unselectedLabelColor: Colors.white70,
-          indicatorColor: Colors.white,
           tabs: const [
             Tab(text: 'Pendentes'),
             Tab(text: 'Aprovados'),
@@ -275,8 +271,6 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
           );
           _carregarDados();
         },
-        backgroundColor: const Color(0xFF4F46E5),
-        foregroundColor: Colors.white,
         icon: const Icon(Icons.add),
         label: const Text('Novo Orçamento'),
       ),
@@ -296,23 +290,15 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
 
   Widget _buildListaOrcamentos(List<Map<String, dynamic>> lista) {
     if (lista.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.assignment_outlined, size: 64, color: Colors.grey[400]),
-            const SizedBox(height: 12),
-            Text(
-              'Nenhum orçamento encontrado nesta categoria.',
-              style: TextStyle(color: Colors.grey[600], fontSize: 15),
-            ),
-          ],
-        ),
+      return const AppEmptyState(
+        icon: Icons.assignment_outlined,
+        title: 'Nenhum orçamento encontrado nesta categoria.',
+        subtitle: 'Crie um novo orçamento pela Calculadora de Precificação.',
       );
     }
 
     return ListView.builder(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 88),
       itemCount: lista.length,
       itemBuilder: (context, index) {
         final orc = lista[index];
@@ -321,19 +307,14 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
         final valor = (orc['valorTotal'] as num?)?.toDouble() ?? 0.0;
         final nomeCliente = _getNomeCliente(orc['clienteId']);
 
-        Color badgeColor = const Color(0xFFD97706);
-        if (statusOrc == 'APROVADO') badgeColor = const Color(0xFF10B981);
+        Color badgeColor = AppColors.warningDark;
+        if (statusOrc == 'APROVADO') badgeColor = AppColors.success;
         if (statusOrc == 'RECUSADO' || statusOrc == 'CANCELADO') {
-          badgeColor = const Color(0xFFEF4444);
+          badgeColor = AppColors.danger;
         }
 
         return Card(
           margin: const EdgeInsets.only(bottom: 14),
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: const BorderSide(color: Color(0xFFE5E7EB)),
-          ),
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -344,34 +325,20 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                   children: [
                     Text(
                       orc['codigoOrcamento'] ?? 'ORC-#',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                      style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
                     ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: badgeColor.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Text(
-                        statusOrc,
-                        style: TextStyle(
-                          color: badgeColor,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
+                    AppStatusBadge(label: statusOrc, color: badgeColor, compact: true),
                   ],
                 ),
                 const SizedBox(height: 8),
                 Text(
                   'Cliente: $nomeCliente',
-                  style: const TextStyle(fontWeight: FontWeight.w600, color: Color(0xFF111827)),
+                  style: TextStyle(fontWeight: FontWeight.w700, color: context.appTextPrimary),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   orc['observacoes'] ?? 'Sem detalhes',
-                  style: const TextStyle(color: Color(0xFF6B7280), fontSize: 13),
+                  style: TextStyle(color: context.appTextSecondary, fontSize: 13),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -386,10 +353,12 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                     children: [
                       Text(
                         _currencyFormat.format(valor),
-                        style: const TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                          color: Color(0xFF4F46E5),
+                        style: tabularStyle(
+                          TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w800,
+                            color: context.appPrimary,
+                          ),
                         ),
                       ),
                       Wrap(
@@ -397,19 +366,18 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                         runSpacing: 8,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          // Ações para Pendente
                           if (statusOrc == 'PENDENTE') ...[
                             OutlinedButton.icon(
                               onPressed: () => _compartilharOrcamento(orc),
                               icon: const Icon(Icons.share_rounded, size: 16),
                               label: const Text('Compartilhar'),
                               style: OutlinedButton.styleFrom(
-                                foregroundColor: const Color(0xFF4F46E5),
+                                foregroundColor: context.appPrimary,
                               ),
                             ),
                             OutlinedButton(
                               onPressed: () => _atualizarStatusOrcamento(orc['id'], 'RECUSADO'),
-                              style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+                              style: OutlinedButton.styleFrom(foregroundColor: AppColors.danger),
                               child: const Text('Recusar'),
                             ),
                             ElevatedButton.icon(
@@ -417,85 +385,45 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                               icon: const Icon(Icons.check, size: 16),
                               label: const Text('Aprovar'),
                               style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF10B981),
+                                backgroundColor: AppColors.success,
                                 foregroundColor: Colors.white,
                               ),
                             ),
                           ],
-
-                          // Ações para Aprovado
                           if (statusOrc == 'APROVADO') ...[
                             if (statusProd == 'ORCAMENTO') ...[
                               OutlinedButton.icon(
                                 onPressed: () => _cancelarOrcamentoAprovado(orc),
                                 icon: const Icon(Icons.cancel_outlined, size: 16),
                                 label: const Text('Cancelar'),
-                                style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+                                style: OutlinedButton.styleFrom(foregroundColor: AppColors.danger),
                               ),
                               ElevatedButton.icon(
                                 onPressed: () => _enviarParaProducao(orc),
                                 icon: const Icon(Icons.print_rounded, size: 18),
                                 label: const Text('Mandar para Produção'),
                                 style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFF4F46E5),
+                                  backgroundColor: AppColors.primary,
                                   foregroundColor: Colors.white,
                                 ),
                               ),
                             ] else if (statusProd == 'CONCLUIDO')
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFECFDF5),
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                                child: const Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.check_circle_rounded, size: 14, color: Color(0xFF059669)),
-                                    SizedBox(width: 5),
-                                    Text(
-                                      'Concluído',
-                                      style: TextStyle(
-                                        color: Color(0xFF059669),
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                              const AppStatusBadge(
+                                label: 'Concluído',
+                                color: AppColors.successDark,
+                                icon: Icons.check_circle_rounded,
                               )
                             else ...[
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFEEF2FF),
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                                child: const Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.precision_manufacturing_rounded,
-                                      size: 14,
-                                      color: Color(0xFF4F46E5),
-                                    ),
-                                    SizedBox(width: 5),
-                                    Text(
-                                      'Em Produção',
-                                      style: TextStyle(
-                                        color: Color(0xFF4F46E5),
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                              const AppStatusBadge(
+                                label: 'Em Produção',
+                                color: AppColors.primary,
+                                icon: Icons.precision_manufacturing_rounded,
                               ),
                               OutlinedButton.icon(
                                 onPressed: () => _cancelarOrcamentoAprovado(orc),
                                 icon: const Icon(Icons.cancel_outlined, size: 16),
                                 label: const Text('Cancelar'),
-                                style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+                                style: OutlinedButton.styleFrom(foregroundColor: AppColors.danger),
                               ),
                             ],
                           ],

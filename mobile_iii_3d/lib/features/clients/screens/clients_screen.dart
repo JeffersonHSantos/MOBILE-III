@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../database/db_helper.dart';
+import '../../../widgets/app_ui.dart';
 
 class ClientsScreen extends StatefulWidget {
   const ClientsScreen({super.key});
@@ -55,7 +56,6 @@ class _ClientsScreenState extends State<ClientsScreen> {
                 controller: nomeCtrl,
                 decoration: const InputDecoration(
                   labelText: 'Nome Completo / Empresa *',
-                  border: OutlineInputBorder(),
                   prefixIcon: Icon(Icons.person_outline),
                 ),
               ),
@@ -66,7 +66,6 @@ class _ClientsScreenState extends State<ClientsScreen> {
                 decoration: const InputDecoration(
                   labelText: 'Telefone / WhatsApp',
                   hintText: '(54) 99999-9999',
-                  border: OutlineInputBorder(),
                   prefixIcon: Icon(Icons.phone_outlined),
                 ),
               ),
@@ -77,20 +76,14 @@ class _ClientsScreenState extends State<ClientsScreen> {
                     child: TextFormField(
                       controller: emailCtrl,
                       keyboardType: TextInputType.emailAddress,
-                      decoration: const InputDecoration(
-                        labelText: 'E-mail',
-                        border: OutlineInputBorder(),
-                      ),
+                      decoration: const InputDecoration(labelText: 'E-mail'),
                     ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: TextFormField(
                       controller: cpfCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'CPF / CNPJ',
-                        border: OutlineInputBorder(),
-                      ),
+                      decoration: const InputDecoration(labelText: 'CPF / CNPJ'),
                     ),
                   ),
                 ],
@@ -102,20 +95,14 @@ class _ClientsScreenState extends State<ClientsScreen> {
                     flex: 2,
                     child: TextFormField(
                       controller: enderecoCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Endereço',
-                        border: OutlineInputBorder(),
-                      ),
+                      decoration: const InputDecoration(labelText: 'Endereço'),
                     ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: TextFormField(
                       controller: numeroCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Nº',
-                        border: OutlineInputBorder(),
-                      ),
+                      decoration: const InputDecoration(labelText: 'Nº'),
                     ),
                   ),
                 ],
@@ -127,30 +114,21 @@ class _ClientsScreenState extends State<ClientsScreen> {
                     flex: 2,
                     child: TextFormField(
                       controller: cidadeCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Cidade',
-                        border: OutlineInputBorder(),
-                      ),
+                      decoration: const InputDecoration(labelText: 'Cidade'),
                     ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: TextFormField(
                       controller: estadoCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'UF',
-                        border: OutlineInputBorder(),
-                      ),
+                      decoration: const InputDecoration(labelText: 'UF'),
                     ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: TextFormField(
                       controller: cepCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'CEP',
-                        border: OutlineInputBorder(),
-                      ),
+                      decoration: const InputDecoration(labelText: 'CEP'),
                     ),
                   ),
                 ],
@@ -159,10 +137,7 @@ class _ClientsScreenState extends State<ClientsScreen> {
               TextFormField(
                 controller: obsCtrl,
                 maxLines: 2,
-                decoration: const InputDecoration(
-                  labelText: 'Observações',
-                  border: OutlineInputBorder(),
-                ),
+                decoration: const InputDecoration(labelText: 'Observações'),
               ),
             ],
           ),
@@ -199,7 +174,7 @@ class _ClientsScreenState extends State<ClientsScreen> {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
                     content: Text(isEdicao ? 'Cliente atualizado!' : 'Cliente "${data['nome']}" cadastrado!'),
-                    backgroundColor: const Color(0xFF10B981),
+                    backgroundColor: AppColors.success,
                   ),
                 );
               }
@@ -207,7 +182,7 @@ class _ClientsScreenState extends State<ClientsScreen> {
             icon: const Icon(Icons.check),
             label: Text(isEdicao ? 'Salvar' : 'Cadastrar'),
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF4F46E5),
+              backgroundColor: AppColors.primary,
               foregroundColor: Colors.white,
             ),
           ),
@@ -217,23 +192,13 @@ class _ClientsScreenState extends State<ClientsScreen> {
   }
 
   Future<void> _excluirCliente(String id, String nome) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Excluir Cliente?'),
-        content: Text('Deseja remover "$nome" do cadastro?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
-            child: const Text('Excluir'),
-          ),
-        ],
-      ),
+    final confirm = await showConfirmDeleteDialog(
+      context,
+      title: 'Excluir Cliente?',
+      message: 'Deseja remover "$nome" do cadastro?',
     );
 
-    if (confirm == true) {
+    if (confirm) {
       await DbHelper.delete('clientes', id);
       await _carregarClientes();
     }
@@ -252,13 +217,9 @@ class _ClientsScreenState extends State<ClientsScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Cadastro de Clientes'),
-        backgroundColor: const Color(0xFF4F46E5),
-        foregroundColor: Colors.white,
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _abrirModalCliente(),
-        backgroundColor: const Color(0xFF4F46E5),
-        foregroundColor: Colors.white,
         icon: const Icon(Icons.person_add_alt_1_rounded),
         label: const Text('Novo Cliente'),
       ),
@@ -269,67 +230,65 @@ class _ClientsScreenState extends State<ClientsScreen> {
                 Padding(
                   padding: const EdgeInsets.all(16),
                   child: TextField(
-                    decoration: InputDecoration(
+                    decoration: const InputDecoration(
                       hintText: 'Buscar por nome, WhatsApp ou e-mail...',
-                      prefixIcon: const Icon(Icons.search),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                      filled: true,
-                      fillColor: Colors.white,
+                      prefixIcon: Icon(Icons.search),
                     ),
                     onChanged: (val) => setState(() => _busca = val),
                   ),
                 ),
                 Expanded(
                   child: filtrados.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.people_outline_rounded, size: 64, color: Colors.grey[400]),
-                              const SizedBox(height: 12),
-                              const Text('Nenhum cliente encontrado.'),
-                            ],
-                          ),
+                      ? const AppEmptyState(
+                          icon: Icons.people_outline_rounded,
+                          title: 'Nenhum cliente encontrado.',
+                          subtitle: 'Cadastre seus clientes para vincular rapidamente aos orçamentos.',
                         )
                       : ListView.builder(
-                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 88),
                           itemCount: filtrados.length,
                           itemBuilder: (context, index) {
                             final c = filtrados[index];
+                            final nome = (c['nome'] ?? 'C').toString();
+                            final inicial = nome.isNotEmpty ? nome.substring(0, 1).toUpperCase() : 'C';
                             return Card(
                               margin: const EdgeInsets.only(bottom: 10),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14),
-                                side: const BorderSide(color: Color(0xFFE5E7EB)),
-                              ),
                               child: ListTile(
                                 leading: CircleAvatar(
-                                  backgroundColor: const Color(0xFFEEF2FF),
+                                  backgroundColor: context.appTint(AppColors.primary),
                                   child: Text(
-                                    (c['nome'] ?? 'C').toString().substring(0, 1).toUpperCase(),
-                                    style: const TextStyle(color: Color(0xFF4F46E5), fontWeight: FontWeight.bold),
+                                    inicial,
+                                    style: TextStyle(color: context.appPrimary, fontWeight: FontWeight.w800),
                                   ),
                                 ),
-                                title: Text(c['nome'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold)),
+                                title: Text(nome, style: const TextStyle(fontWeight: FontWeight.w700)),
                                 subtitle: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     if ((c['telefoneWhatsapp'] ?? '').toString().isNotEmpty)
-                                      Text('WhatsApp: ${c['telefoneWhatsapp']}'),
+                                      Text(
+                                        'WhatsApp: ${c['telefoneWhatsapp']}',
+                                        style: TextStyle(color: context.appTextSecondary),
+                                      ),
                                     if ((c['cidade'] ?? '').toString().isNotEmpty)
-                                      Text('${c['cidade']} - ${c['estado'] ?? ''}'),
+                                      Text(
+                                        '${c['cidade']} - ${c['estado'] ?? ''}',
+                                        style: TextStyle(color: context.appTextSecondary, fontSize: 12),
+                                      ),
                                   ],
                                 ),
                                 trailing: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     IconButton(
-                                      icon: const Icon(Icons.edit_outlined, size: 20, color: Colors.grey),
+                                      tooltip: 'Editar cliente',
+                                      icon: Icon(Icons.edit_outlined, size: 20, color: context.appTextSecondary),
                                       onPressed: () => _abrirModalCliente(c),
                                     ),
                                     IconButton(
-                                      icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
-                                      onPressed: () => _excluirCliente(c['id'], c['nome'] ?? ''),
+                                      tooltip: 'Excluir cliente',
+                                      icon: const Icon(Icons.delete_outline, size: 20, color: AppColors.danger),
+                                      onPressed: () => _excluirCliente(c['id'], nome),
                                     ),
                                   ],
                                 ),

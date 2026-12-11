@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -7,6 +8,7 @@ import '../../../services/pricing_calculator_service.dart';
 import '../../../services/quote_export_service.dart';
 import '../../../services/slicer_parser_service.dart';
 import '../../../utils/number_parser.dart';
+import '../../../widgets/app_ui.dart';
 import '../../../widgets/filament_color_picker.dart';
 
 class PricingDraftState {
@@ -30,6 +32,7 @@ class PricingDraftState {
   static bool tempoFatiadorIncluiTrocas = false;
   static String? arquivoImportadoNome;
   static SlicerTechnicalSheet? fichaTecnica;
+  static Uint8List? thumbnailBytes;
 
   static void reset() {
     hasDraft = false;
@@ -52,6 +55,7 @@ class PricingDraftState {
     tempoFatiadorIncluiTrocas = false;
     arquivoImportadoNome = null;
     fichaTecnica = null;
+    thumbnailBytes = null;
   }
 
   /// Carrega um produto salvo no Catálogo de Produtos de volta para a Calculadora de Precificação.
@@ -112,6 +116,13 @@ class PricingDraftState {
       fichaTecnica = SlicerTechnicalSheet.fromMap(
         Map<String, dynamic>.from(extra['techSheet'] as Map),
       );
+    }
+    if (extra['thumbnailBase64'] is String && (extra['thumbnailBase64'] as String).isNotEmpty) {
+      try {
+        thumbnailBytes = base64Decode(extra['thumbnailBase64'] as String);
+      } catch (_) {
+        thumbnailBytes = null;
+      }
     }
 
     final restoredSlots = <FilamentCostItem>[];
@@ -221,6 +232,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
   bool _isLoading = true;
   String? _arquivoImportadoNome;
   SlicerTechnicalSheet? _fichaTecnica;
+  Uint8List? _thumbnailBytes;
 
   bool _restoringDraft = false;
 
@@ -331,6 +343,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     PricingDraftState.tempoFatiadorIncluiTrocas = _tempoFatiadorIncluiTrocas;
     PricingDraftState.arquivoImportadoNome = _arquivoImportadoNome;
     PricingDraftState.fichaTecnica = _fichaTecnica;
+    PricingDraftState.thumbnailBytes = _thumbnailBytes;
   }
 
   @override
@@ -400,6 +413,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       _tempoFatiadorIncluiTrocas = PricingDraftState.tempoFatiadorIncluiTrocas;
       _arquivoImportadoNome = PricingDraftState.arquivoImportadoNome;
       _fichaTecnica = PricingDraftState.fichaTecnica;
+      _thumbnailBytes = PricingDraftState.thumbnailBytes;
       _syncPercentControllers();
 
       if (_impressoras.any((i) => i['id'] == PricingDraftState.impressoraSelecionadaId)) {
@@ -884,6 +898,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       _modoArredondamento = CommercialRoundingMode.none;
       _tempoFatiadorIncluiTrocas = false;
       _fichaTecnica = null;
+      _thumbnailBytes = null;
       _syncPercentControllers();
       if (_impressoras.isNotEmpty) {
         _impressoraSelecionadaId = _impressoras.first['id']?.toString();
@@ -996,6 +1011,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       _nomeItemController.text = cleanName;
       _pecasNaMesaController.text = parseResult.plateCopies.toString();
       _fichaTecnica = parseResult.techSheet;
+      _thumbnailBytes = parseResult.thumbnailBytes;
       if (parseResult.totalTimeMinutes > 0) {
         final h = parseResult.totalTimeMinutes ~/ 60;
         final m = parseResult.totalTimeMinutes % 60;
@@ -1209,6 +1225,8 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
               );
               final fichaPayload = {
                 if (_fichaTecnica != null) 'techSheet': _fichaTecnica!.toMap(),
+                if (_thumbnailBytes != null && _thumbnailBytes!.length <= 250000)
+                  'thumbnailBase64': base64Encode(_thumbnailBytes!),
                 'resumoMateriais': _buildResumoMateriaisConsolidado(),
                 'canalNome': (canal['nome'] ?? 'Venda Direta').toString(),
                 'formaPagamento': (fp['nome'] ?? 'Pix').toString(),
@@ -1316,6 +1334,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       quantidadePecas: calc.quantidadePecasNaMesa,
       valorUnitario: precoUnit,
       alturaMm: _fichaTecnica?.maxHeightMm,
+      thumbnailBytes: _thumbnailBytes,
     );
   }
 
@@ -1547,27 +1566,76 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFEEF2FF),
+                    color: context.appTint(AppColors.primary, lightAlpha: 0.08, darkAlpha: 0.16),
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
-                      color: const Color(0xFFA5B4FC),
+                      color: context.appTintBorder(AppColors.primary, lightAlpha: 0.35, darkAlpha: 0.50),
                       width: 1.5,
                     ),
                   ),
                   child: Row(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF4F46E5),
-                          borderRadius: BorderRadius.circular(12),
+                      if (_thumbnailBytes != null)
+                        GestureDetector(
+                          onTap: () {
+                            showDialog(
+                              context: context,
+                              builder: (ctx) => Dialog(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(14),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(12),
+                                        child: Image.memory(
+                                          _thumbnailBytes!,
+                                          fit: BoxFit.contain,
+                                          height: 280,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 10),
+                                      Text(
+                                        _nomeItemController.text,
+                                        style: const TextStyle(fontWeight: FontWeight.w700),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      TextButton(
+                                        onPressed: () => Navigator.pop(ctx),
+                                        child: const Text('Fechar'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                          child: Container(
+                            key: const Key('preview_3mf_thumbnail'),
+                            width: 54,
+                            height: 54,
+                            decoration: BoxDecoration(
+                              color: context.appCardBg,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: context.appBorder),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: Image.memory(_thumbnailBytes!, fit: BoxFit.cover),
+                          ),
+                        )
+                      else
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppColors.primary,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Icon(
+                            Icons.cloud_upload_outlined,
+                            color: Colors.white,
+                            size: 22,
+                          ),
                         ),
-                        child: const Icon(
-                          Icons.cloud_upload_outlined,
-                          color: Colors.white,
-                          size: 22,
-                        ),
-                      ),
                       const SizedBox(width: 14),
                       Expanded(
                         child: Column(
@@ -1575,9 +1643,9 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                           children: [
                             Text(
                               _arquivoImportadoNome ?? 'Carregar .3MF ou .GCODE',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontWeight: FontWeight.w700,
-                                color: Color(0xFF1E1B4B),
+                                color: context.appTextPrimary,
                                 fontSize: 14,
                               ),
                               maxLines: 1,
@@ -1587,18 +1655,20 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                             Text(
                               _arquivoImportadoNome == null
                                   ? 'Bambu Studio, OrcaSlicer, PrusaSlicer ou Cura'
-                                  : 'Arquivo importado • toque para substituir',
-                              style: const TextStyle(
+                                  : _thumbnailBytes != null
+                                      ? 'Preview 3D carregado • toque na foto para ampliar'
+                                      : 'Arquivo importado • toque para substituir',
+                              style: TextStyle(
                                 fontSize: 12,
-                                color: Color(0xFF4F46E5),
+                                color: context.appPrimary,
                               ),
                             ),
                           ],
                         ),
                       ),
-                      const Icon(
+                      Icon(
                         Icons.chevron_right_rounded,
-                        color: Color(0xFF4F46E5),
+                        color: context.appPrimary,
                       ),
                     ],
                   ),

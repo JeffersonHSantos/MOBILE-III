@@ -115,8 +115,6 @@ class _BackupScreenState extends State<BackupScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Backup & Restauração (.JSON)'),
-        backgroundColor: const Color(0xFF4F46E5),
-        foregroundColor: Colors.white,
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(20),

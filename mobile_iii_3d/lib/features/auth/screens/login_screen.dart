@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../services/auth_service.dart';
+import '../../../widgets/app_ui.dart';
 import '../../../widgets/social_brand_icons.dart';
 import '../../home/screens/home_screen.dart';
 
@@ -348,19 +349,19 @@ class _LoginScreenState extends State<LoginScreen> {
                               hintText: 'seuemail@exemplo.com',
                               prefixIcon: const Icon(Icons.email_outlined),
                               filled: true,
-                              fillColor: theme.inputDecorationTheme.fillColor ?? const Color(0xFFF8FAFC),
+                              fillColor: theme.inputDecorationTheme.fillColor ?? context.appSurfaceAlt,
                               border: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(14),
-                                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                                borderSide: BorderSide(color: context.appBorder),
                               ),
                               enabledBorder: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(14),
-                                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                                borderSide: BorderSide(color: context.appBorder),
                               ),
                               focusedBorder: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(14),
-                                borderSide: const BorderSide(
-                                  color: Color(0xFF4F46E5),
+                                borderSide: BorderSide(
+                                  color: context.appPrimary,
                                   width: 1.5,
                                 ),
                               ),
@@ -396,19 +397,19 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ),
                               ),
                               filled: true,
-                              fillColor: theme.inputDecorationTheme.fillColor ?? const Color(0xFFF8FAFC),
+                              fillColor: theme.inputDecorationTheme.fillColor ?? context.appSurfaceAlt,
                               border: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(14),
-                                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                                borderSide: BorderSide(color: context.appBorder),
                               ),
                               enabledBorder: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(14),
-                                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                                borderSide: BorderSide(color: context.appBorder),
                               ),
                               focusedBorder: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(14),
-                                borderSide: const BorderSide(
-                                  color: Color(0xFF4F46E5),
+                                borderSide: BorderSide(
+                                  color: context.appPrimary,
                                   width: 1.5,
                                 ),
                               ),
@@ -427,14 +428,14 @@ class _LoginScreenState extends State<LoginScreen> {
                                       _rememberMe = value ?? false;
                                     });
                                   },
-                                  activeColor: const Color(0xFF4F46E5),
+                                  activeColor: AppColors.primary,
                                 ),
                               ),
                               const SizedBox(width: 8),
-                              const Expanded(
+                              Expanded(
                                 child: Text(
                                   'Lembrar de mim',
-                                  style: TextStyle(fontSize: 13, color: Color(0xFF334155)),
+                                  style: TextStyle(fontSize: 13, color: context.appTextSecondary),
                                 ),
                               ),
                               TextButton(
@@ -452,10 +453,10 @@ class _LoginScreenState extends State<LoginScreen> {
                                   minimumSize: Size.zero,
                                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                                 ),
-                                child: const Text(
+                                child: Text(
                                   'Esqueci a senha',
                                   style: TextStyle(
-                                    color: Color(0xFF4F46E5),
+                                    color: context.appPrimary,
                                     fontWeight: FontWeight.w600,
                                     fontSize: 13,
                                   ),
@@ -469,7 +470,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             child: ElevatedButton(
                               onPressed: _isLoading ? null : _handleLogin,
                               style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF4F46E5),
+                                backgroundColor: AppColors.primary,
                                 foregroundColor: Colors.white,
                                 elevation: 0,
                                 shape: RoundedRectangleBorder(
@@ -497,21 +498,21 @@ class _LoginScreenState extends State<LoginScreen> {
                             ),
                           ),
                           const SizedBox(height: 20),
-                          const Row(
+                          Row(
                             children: [
-                              Expanded(child: Divider(color: Color(0xFFE2E8F0))),
+                              Expanded(child: Divider(color: context.appBorder)),
                               Padding(
-                                padding: EdgeInsets.symmetric(horizontal: 12),
+                                padding: const EdgeInsets.symmetric(horizontal: 12),
                                 child: Text(
                                   'ou continue com',
                                   style: TextStyle(
-                                    color: Color(0xFF64748B),
+                                    color: context.appTextSecondary,
                                     fontSize: 12,
                                     fontWeight: FontWeight.w500,
                                   ),
                                 ),
                               ),
-                              Expanded(child: Divider(color: Color(0xFFE2E8F0))),
+                              Expanded(child: Divider(color: context.appBorder)),
                             ],
                           ),
                           const SizedBox(height: 16),
@@ -617,9 +618,9 @@ class _SocialLoginButton extends StatelessWidget {
     return OutlinedButton(
       onPressed: onPressed,
       style: OutlinedButton.styleFrom(
-        backgroundColor: Colors.white,
+        backgroundColor: context.isDark ? AppColors.darkSurfaceAlt : Colors.white,
         padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
-        side: const BorderSide(color: Color(0xFFE2E8F0)),
+        side: BorderSide(color: context.appBorder),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),
       child: FittedBox(
@@ -631,8 +632,8 @@ class _SocialLoginButton extends StatelessWidget {
             const SizedBox(width: 7),
             Text(
               label,
-              style: const TextStyle(
-                color: Color(0xFF0F172A),
+              style: TextStyle(
+                color: context.appTextPrimary,
                 fontWeight: FontWeight.w600,
                 fontSize: 13,
               ),

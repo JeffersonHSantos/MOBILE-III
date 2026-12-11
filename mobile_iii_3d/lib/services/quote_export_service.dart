@@ -19,6 +19,7 @@ class QuoteExportData {
   final int quantidadePecas;
   final double? valorUnitario;
   final double? alturaMm;
+  final Uint8List? thumbnailBytes;
 
   const QuoteExportData({
     required this.projeto,
@@ -31,6 +32,7 @@ class QuoteExportData {
     this.quantidadePecas = 1,
     this.valorUnitario,
     this.alturaMm,
+    this.thumbnailBytes,
   });
 
   String? get alturaFormatadaCm {
@@ -212,6 +214,14 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
         .format(DateTime.now().add(Duration(days: data.validadeDias)));
     final pw.MemoryImage? logoImage =
         company.logoBytes != null ? pw.MemoryImage(company.logoBytes!) : null;
+    pw.MemoryImage? thumbImage;
+    if (data.thumbnailBytes != null && data.thumbnailBytes!.isNotEmpty) {
+      try {
+        thumbImage = pw.MemoryImage(data.thumbnailBytes!);
+      } catch (_) {
+        thumbImage = null;
+      }
+    }
 
     doc.addPage(
       pw.Page(
@@ -321,33 +331,56 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
                       border: pw.Border.all(color: PdfColor.fromHex('#CBD5E1')),
                       borderRadius: pw.BorderRadius.circular(8),
                     ),
-                    child: pw.Column(
+                    child: pw.Row(
                       crossAxisAlignment: pw.CrossAxisAlignment.start,
                       children: [
-                        _pdfRow('Projeto / Peça:', data.projeto),
-                        if (data.quantidadePecas > 1) ...[
-                          pw.SizedBox(height: 8),
-                          _pdfRow(
-                            'Quantidade / Unitário:',
-                            '${data.quantidadePecas} unidades'
-                                '${data.valorUnitario != null ? " • ${_currency.format(data.valorUnitario!)} / un" : ""}',
+                        if (thumbImage != null) ...[
+                          pw.Container(
+                            width: 96,
+                            height: 96,
+                            padding: const pw.EdgeInsets.all(4),
+                            decoration: pw.BoxDecoration(
+                              color: PdfColor.fromHex('#F8FAFC'),
+                              borderRadius: pw.BorderRadius.circular(8),
+                              border: pw.Border.all(color: PdfColor.fromHex('#E2E8F0')),
+                            ),
+                            child: pw.Center(
+                              child: pw.Image(thumbImage, fit: pw.BoxFit.contain),
+                            ),
                           ),
+                          pw.SizedBox(width: 14),
                         ],
-                        if (data.alturaFormatadaCm != null) ...[
-                          pw.SizedBox(height: 8),
-                          _pdfRow('Tamanho (altura):', data.alturaFormatadaCm!),
-                        ],
-                        pw.SizedBox(height: 8),
-                        _pdfRow(
-                          'Material / Cores:',
-                          data.materiaisResumo.isEmpty
-                              ? 'Conforme especificação'
-                              : data.materiaisResumo,
+                        pw.Expanded(
+                          child: pw.Column(
+                            crossAxisAlignment: pw.CrossAxisAlignment.start,
+                            children: [
+                              _pdfRow('Projeto / Peça:', data.projeto),
+                              if (data.quantidadePecas > 1) ...[
+                                pw.SizedBox(height: 8),
+                                _pdfRow(
+                                  'Quantidade / Unitário:',
+                                  '${data.quantidadePecas} unidades'
+                                      '${data.valorUnitario != null ? " • ${_currency.format(data.valorUnitario!)} / un" : ""}',
+                                ),
+                              ],
+                              if (data.alturaFormatadaCm != null) ...[
+                                pw.SizedBox(height: 8),
+                                _pdfRow('Tamanho (altura):', data.alturaFormatadaCm!),
+                              ],
+                              pw.SizedBox(height: 8),
+                              _pdfRow(
+                                'Material / Cores:',
+                                data.materiaisResumo.isEmpty
+                                    ? 'Conforme especificação'
+                                    : data.materiaisResumo,
+                              ),
+                              pw.SizedBox(height: 8),
+                              _pdfRow('Tempo estimado:', _formatTempo(data.tempoMinutos)),
+                              pw.SizedBox(height: 8),
+                              _pdfRow('Pagamento / Canal:', '${data.formaPagamento} (${data.canalNome})'),
+                            ],
+                          ),
                         ),
-                        pw.SizedBox(height: 8),
-                        _pdfRow('Tempo estimado:', _formatTempo(data.tempoMinutos)),
-                        pw.SizedBox(height: 8),
-                        _pdfRow('Pagamento / Canal:', '${data.formaPagamento} (${data.canalNome})'),
                       ],
                     ),
                   ),

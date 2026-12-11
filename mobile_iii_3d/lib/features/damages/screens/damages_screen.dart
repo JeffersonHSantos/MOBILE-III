@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
+import '../../../widgets/app_ui.dart';
 
 class DamagesScreen extends StatefulWidget {
   const DamagesScreen({super.key});
@@ -30,13 +31,15 @@ class _DamagesScreenState extends State<DamagesScreen> {
     final ins = await DbHelper.getAll('insumos');
     final prods = await DbHelper.getAll('produtos');
 
-    setState(() {
-      _avarias = avs;
-      _filamentos = fils;
-      _insumos = ins;
-      _produtos = prods;
-      _isLoading = false;
-    });
+    if (mounted) {
+      setState(() {
+        _avarias = avs;
+        _filamentos = fils;
+        _insumos = ins;
+        _produtos = prods;
+        _isLoading = false;
+      });
+    }
   }
 
   double _calcularTotalPrejuizo() {
@@ -47,11 +50,8 @@ class _DamagesScreenState extends State<DamagesScreen> {
     return total;
   }
 
-  // ==========================================
-  // MODAL PARA REGISTRAR NOVA AVARIA
-  // ==========================================
   Future<void> _abrirModalNovaAvaria() async {
-    String tipoSelecionado = 'FILAMENTO'; // 'FILAMENTO', 'INSUMO', 'PRODUTO'
+    String tipoSelecionado = 'FILAMENTO';
     String? itemIdSelecionado;
     final qtdController = TextEditingController(text: '50');
     final motivoController = TextEditingController(text: 'Falha de impressão / clog');
@@ -66,12 +66,11 @@ class _DamagesScreenState extends State<DamagesScreen> {
       builder: (ctx) {
         return StatefulBuilder(
           builder: (context, setDlgState) {
-            // Obter nome e calcular custo estimado
             double custoEstimado = 0.0;
             String unidade = 'g';
             String itemNome = 'Item Selecionado';
 
-            final qtd = double.tryParse(qtdController.text) ?? 0.0;
+            final qtd = double.tryParse(qtdController.text.replaceAll(',', '.')) ?? 0.0;
 
             if (tipoSelecionado == 'FILAMENTO') {
               unidade = 'g';
@@ -105,9 +104,11 @@ class _DamagesScreenState extends State<DamagesScreen> {
               );
               if (prod.isNotEmpty) {
                 itemNome = prod['nome'] ?? '';
-                custoEstimado = qtd * 15.0; // estimativa
+                custoEstimado = qtd * ((prod['precoVendaSugerido'] as num?)?.toDouble() ?? 15.0);
               }
             }
+
+            final dangerFg = context.isDark ? const Color(0xFFFCA5A5) : const Color(0xFF991B1B);
 
             return AlertDialog(
               title: const Text('Registrar Avaria / Baixa por Perda'),
@@ -142,16 +143,18 @@ class _DamagesScreenState extends State<DamagesScreen> {
                       },
                     ),
                     const SizedBox(height: 14),
-
-                    // Seleção do Item específico
                     if (tipoSelecionado == 'FILAMENTO')
                       DropdownButtonFormField<String>(
                         value: itemIdSelecionado,
-                        decoration: const InputDecoration(labelText: 'Carretel de Filamento', border: OutlineInputBorder()),
+                        isExpanded: true,
+                        decoration: const InputDecoration(labelText: 'Carretel de Filamento'),
                         items: _filamentos.map((f) {
                           return DropdownMenuItem<String>(
                             value: f['id'],
-                            child: Text('${f['corNome']} (${f['material']} - Saldo: ${f['pesoAtualGramas']}g)'),
+                            child: Text(
+                              '${f['corNome']} (${f['material']} - Saldo: ${f['pesoAtualGramas']}g)',
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           );
                         }).toList(),
                         onChanged: (val) => setDlgState(() => itemIdSelecionado = val),
@@ -159,56 +162,52 @@ class _DamagesScreenState extends State<DamagesScreen> {
                     if (tipoSelecionado == 'INSUMO')
                       DropdownButtonFormField<String>(
                         value: itemIdSelecionado,
-                        decoration: const InputDecoration(labelText: 'Insumo / Embalagem', border: OutlineInputBorder()),
+                        isExpanded: true,
+                        decoration: const InputDecoration(labelText: 'Insumo / Embalagem'),
                         items: _insumos.map((i) {
                           return DropdownMenuItem<String>(
                             value: i['id'],
-                            child: Text('${i['nome']} (Saldo: ${i['quantidadeAtual']} un)'),
+                            child: Text(
+                              '${i['nome']} (Saldo: ${i['quantidadeAtual']} un)',
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           );
                         }).toList(),
                         onChanged: (val) => setDlgState(() => itemIdSelecionado = val),
                       ),
-
                     const SizedBox(height: 12),
-
-                    // Quantidade perdida
                     TextFormField(
                       controller: qtdController,
                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      decoration: InputDecoration(
-                        labelText: 'Quantidade Perdida ($unidade)',
-                        border: const OutlineInputBorder(),
-                      ),
+                      decoration: InputDecoration(labelText: 'Quantidade Perdida ($unidade)'),
                       onChanged: (_) => setDlgState(() {}),
                     ),
                     const SizedBox(height: 12),
-
-                    // Motivo
                     TextFormField(
                       controller: motivoController,
                       decoration: const InputDecoration(
                         labelText: 'Motivo da Perda / Avaria',
                         hintText: 'Ex: Carretel embolou, umidade, deslocou camada...',
-                        border: OutlineInputBorder(),
                       ),
                     ),
                     const SizedBox(height: 14),
-
-                    // Prejuízo estimado calculado
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFFEF2F2),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0xFFFECACA)),
+                        color: context.appTint(AppColors.danger, lightAlpha: 0.09, darkAlpha: 0.16),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: context.appTintBorder(AppColors.danger)),
                       ),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text('Custo Estimado da Perda:', style: TextStyle(color: Color(0xFF991B1B))),
+                          Text('Custo Estimado da Perda:', style: TextStyle(color: dangerFg, fontWeight: FontWeight.w600)),
                           Text(
                             _currencyFormat.format(custoEstimado),
-                            style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFDC2626)),
+                            style: tabularStyle(
+                              const TextStyle(fontWeight: FontWeight.w800),
+                              color: AppColors.danger,
+                            ),
                           ),
                         ],
                       ),
@@ -244,11 +243,11 @@ class _DamagesScreenState extends State<DamagesScreen> {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
                         content: Text('Avaria registrada com sucesso! Baixa de $qtd$unidade efetuada no estoque.'),
-                        backgroundColor: const Color(0xFFDC2626),
+                        backgroundColor: AppColors.dangerDark,
                       ),
                     );
                   },
-                  style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFDC2626), foregroundColor: Colors.white),
+                  style: ElevatedButton.styleFrom(backgroundColor: AppColors.dangerDark, foregroundColor: Colors.white),
                   child: const Text('Confirmar Baixa por Avaria'),
                 ),
               ],
@@ -262,16 +261,17 @@ class _DamagesScreenState extends State<DamagesScreen> {
   @override
   Widget build(BuildContext context) {
     final totalPrejuizo = _calcularTotalPrejuizo();
+    final isDark = context.isDark;
+    final dangerTitle = isDark ? const Color(0xFFFCA5A5) : const Color(0xFF991B1B);
+    final dangerValue = isDark ? const Color(0xFFFEE2E2) : const Color(0xFF7F1D1D);
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Gestão de Avarias e Perdas'),
-        backgroundColor: const Color(0xFFDC2626),
-        foregroundColor: Colors.white,
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _abrirModalNovaAvaria,
-        backgroundColor: const Color(0xFFDC2626),
+        backgroundColor: AppColors.dangerDark,
         foregroundColor: Colors.white,
         icon: const Icon(Icons.warning_amber_rounded),
         label: const Text('Registrar Avaria'),
@@ -280,72 +280,66 @@ class _DamagesScreenState extends State<DamagesScreen> {
           ? const Center(child: CircularProgressIndicator())
           : Column(
               children: [
-                // Card Resumo de Prejuízos Acumulados
                 Container(
                   margin: const EdgeInsets.all(16),
                   padding: const EdgeInsets.all(18),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFFEF2F2),
+                    color: context.appTint(AppColors.danger, lightAlpha: 0.08, darkAlpha: 0.14),
                     borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: const Color(0xFFFCA5A5)),
+                    border: Border.all(color: context.appTintBorder(AppColors.danger)),
                   ),
                   child: Row(
                     children: [
                       Container(
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: Colors.white,
+                          color: context.appCardBg,
                           borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: context.appTintBorder(AppColors.danger)),
                         ),
-                        child: const Icon(Icons.trending_down_rounded, color: Color(0xFFDC2626), size: 32),
+                        child: const Icon(Icons.trending_down_rounded, color: AppColors.danger, size: 28),
                       ),
                       const SizedBox(width: 16),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text(
+                            Text(
                               'Total de Prejuízo Acumulado (Avarias)',
-                              style: TextStyle(color: Color(0xFF991B1B), fontSize: 13, fontWeight: FontWeight.w600),
+                              style: TextStyle(color: dangerTitle, fontSize: 13, fontWeight: FontWeight.w600),
                             ),
                             const SizedBox(height: 4),
                             Text(
                               _currencyFormat.format(totalPrejuizo),
-                              style: const TextStyle(
-                                fontSize: 24,
-                                fontWeight: FontWeight.w800,
-                                color: Color(0xFF7F1D1D),
+                              style: tabularStyle(
+                                TextStyle(
+                                  fontSize: 24,
+                                  fontWeight: FontWeight.w900,
+                                  color: dangerValue,
+                                ),
                               ),
                             ),
                           ],
                         ),
                       ),
-                      Text(
-                        '${_avarias.length} ocorrência(s)',
-                        style: const TextStyle(color: Color(0xFFB91C1C), fontWeight: FontWeight.w500),
+                      AppStatusBadge(
+                        label: '${_avarias.length} ocorrência(s)',
+                        color: AppColors.danger,
+                        compact: true,
                       ),
                     ],
                   ),
                 ),
-
-                // Lista de Avarias
                 Expanded(
                   child: _avarias.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.verified_rounded, size: 64, color: Colors.green[300]),
-                              const SizedBox(height: 12),
-                              Text(
-                                'Nenhuma avaria registrada. Operação 100% eficiente!',
-                                style: TextStyle(color: Colors.grey[600], fontSize: 15),
-                              ),
-                            ],
-                          ),
+                      ? const AppEmptyState(
+                          icon: Icons.verified_rounded,
+                          iconColor: AppColors.success,
+                          title: 'Nenhuma avaria registrada.',
+                          subtitle: 'Operação 100% eficiente até o momento!',
                         )
                       : ListView.builder(
-                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 88),
                           itemCount: _avarias.length,
                           itemBuilder: (context, index) {
                             final av = _avarias[index];
@@ -363,24 +357,24 @@ class _DamagesScreenState extends State<DamagesScreen> {
                               margin: const EdgeInsets.only(bottom: 12),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(14),
-                                side: const BorderSide(color: Color(0xFFFEE2E2)),
+                                side: BorderSide(color: context.appTintBorder(AppColors.danger, lightAlpha: 0.25, darkAlpha: 0.35)),
                               ),
                               child: ListTile(
                                 leading: CircleAvatar(
-                                  backgroundColor: const Color(0xFFFEE2E2),
+                                  backgroundColor: context.appTint(AppColors.danger),
                                   child: Icon(
                                     tipo == 'FILAMENTO'
                                         ? Icons.album_rounded
                                         : tipo == 'INSUMO'
                                             ? Icons.inventory_2_rounded
                                             : Icons.view_in_ar_rounded,
-                                    color: const Color(0xFFDC2626),
+                                    color: AppColors.danger,
                                     size: 20,
                                   ),
                                 ),
                                 title: Text(
                                   itemNome,
-                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
                                 ),
                                 subtitle: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -388,15 +382,17 @@ class _DamagesScreenState extends State<DamagesScreen> {
                                     const SizedBox(height: 4),
                                     Text('Perda: $qtd$unidade | Motivo: $motivo'),
                                     if (dataStr.isNotEmpty)
-                                      Text(dataStr, style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                                      Text(dataStr, style: TextStyle(fontSize: 11, color: context.appTextSecondary)),
                                   ],
                                 ),
                                 trailing: Text(
                                   _currencyFormat.format(custo),
-                                  style: const TextStyle(
-                                    color: Color(0xFFDC2626),
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 16,
+                                  style: tabularStyle(
+                                    const TextStyle(
+                                      color: AppColors.danger,
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 15.5,
+                                    ),
                                   ),
                                 ),
                               ),

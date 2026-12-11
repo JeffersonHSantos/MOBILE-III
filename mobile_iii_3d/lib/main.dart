@@ -1,8 +1,10 @@
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'database/db_helper.dart';
 import 'features/auth/screens/login_screen.dart';
+import 'features/quotes/screens/public_quote_screen.dart';
 import 'firebase_options.dart';
 import 'services/theme_service.dart';
 
@@ -17,7 +19,51 @@ void main() async {
 }
 
 class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+  final String? initialRouteOverride;
+
+  const MyApp({super.key, this.initialRouteOverride});
+
+  static String? _extractQuotePayloadFromUri(Uri uri) {
+    final direct = uri.queryParameters['q'];
+    if (direct != null && direct.isNotEmpty) return direct;
+    if (uri.fragment.contains('?')) {
+      final fragUri = Uri.tryParse(uri.fragment);
+      final fromFrag = fragUri?.queryParameters['q'];
+      if (fromFrag != null && fromFrag.isNotEmpty) return fromFrag;
+    }
+    return null;
+  }
+
+  static Route<dynamic> generateRoute(RouteSettings settings) {
+    final routeName = settings.name ?? '/';
+    final routeUri = Uri.tryParse(routeName);
+    if (routeUri != null &&
+        (routeUri.path.contains('/orcamento') || routeUri.queryParameters.containsKey('q'))) {
+      return MaterialPageRoute(
+        settings: settings,
+        builder: (_) => PublicQuoteScreen(
+          encodedPayload: _extractQuotePayloadFromUri(routeUri),
+        ),
+      );
+    }
+
+    if (kIsWeb &&
+        (Uri.base.path.contains('/orcamento') ||
+            Uri.base.queryParameters.containsKey('q') ||
+            Uri.base.fragment.contains('/orcamento'))) {
+      return MaterialPageRoute(
+        settings: settings,
+        builder: (_) => PublicQuoteScreen(
+          encodedPayload: _extractQuotePayloadFromUri(Uri.base),
+        ),
+      );
+    }
+
+    return MaterialPageRoute(
+      settings: settings,
+      builder: (_) => const LoginScreen(),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -30,7 +76,8 @@ class MyApp extends StatelessWidget {
           themeMode: mode,
           theme: ThemeService.lightTheme,
           darkTheme: ThemeService.darkTheme,
-          home: const LoginScreen(),
+          initialRoute: initialRouteOverride,
+          onGenerateRoute: generateRoute,
         );
       },
     );
