@@ -1,9 +1,14 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
+import '../../../services/cloud_sync_service.dart';
+import '../../../services/image_paste_service.dart';
+import '../../../services/public_quote_service.dart';
 import '../../../services/quote_export_service.dart';
 import '../../../utils/number_parser.dart';
 import '../../../widgets/app_ui.dart';
+import '../../../widgets/project_photo_picker.dart';
 import '../../pricing/screens/pricing_calculator_screen.dart';
 
 class QuotesScreen extends StatefulWidget {
@@ -28,14 +33,20 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
   void initState() {
     super.initState();
     _tabController = TabController(length: 4, vsync: this);
+    CloudSyncService.dataVersion.addListener(_onCloudSync);
     _carregarDados();
   }
 
   @override
   void dispose() {
+    CloudSyncService.dataVersion.removeListener(_onCloudSync);
     _buscaCtrl.dispose();
     _tabController.dispose();
     super.dispose();
+  }
+
+  void _onCloudSync() {
+    if (mounted) _carregarDados();
   }
 
   Future<void> _carregarDados() async {
@@ -107,6 +118,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     }
 
     final valorFinal = (orc['valorTotal'] as num?)?.toDouble() ?? 0.0;
+    final thumbBytes = ImagePasteService.decodeBase64Safe(orc['thumbnailBase64']);
     return QuoteExportData(
       projeto: projeto,
       materiaisResumo: materiaisResumo,
@@ -118,6 +130,12 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       quantidadePecas: quantidadePecas,
       valorUnitario: quantidadePecas > 1 ? (valorFinal / quantidadePecas) : null,
       alturaMm: alturaMm,
+      thumbnailBytes: thumbBytes,
+      vendaId: orc['id']?.toString(),
+      codigoOrcamento: orc['codigoOrcamento']?.toString(),
+      clienteNome: _getNomeCliente(orc['clienteId']),
+      publicQuoteId: orc['publicQuoteId']?.toString(),
+      statusOrcamento: (orc['statusOrcamento'] ?? 'PENDENTE').toString(),
     );
   }
 
@@ -145,6 +163,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       text: ((orc['valorJaPago'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2),
     );
     final obsCtrl = TextEditingController(text: (orc['observacoes'] ?? '').toString());
+    Uint8List? fotoBytes = ImagePasteService.decodeBase64Safe(orc['thumbnailBase64']);
 
     await showDialog(
       context: context,
@@ -279,6 +298,14 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                     maxLines: 3,
                     decoration: const InputDecoration(labelText: 'Detalhes / Observações'),
                   ),
+                  const SizedBox(height: 12),
+                  ProjectPhotoPickerCard(
+                    imageBytes: fotoBytes,
+                    compact: true,
+                    title: 'Foto do Orçamento',
+                    subtitle: 'Cole com Ctrl+V ou escolha uma foto para sair no .PDF e no Link.',
+                    onChanged: (bytes) => setDlgState(() => fotoBytes = bytes),
+                  ),
                 ],
               ),
             ),
@@ -305,6 +332,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                   updated['valorJaPago'] = novoSinal;
                   updated['statusPagamento'] = statusPag;
                   updated['observacoes'] = obsCtrl.text.trim();
+                  updated['thumbnailBase64'] = ImagePasteService.encodeBase64IfValid(fotoBytes);
 
                   await DbHelper.update('vendas', updated, orc['id']);
                   if (!ctx.mounted) return;
@@ -352,6 +380,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       'observacoes': orc['observacoes'] ?? '',
       'filamentosJson': orc['filamentosJson'],
       'insumosJson': orc['insumosJson'],
+      if (orc['thumbnailBase64'] != null) 'thumbnailBase64': orc['thumbnailBase64'],
     });
     await _carregarDados();
     if (mounted) {
@@ -414,6 +443,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     updated['statusOrcamento'] = 'CANCELADO';
     updated['statusProducao'] = 'CANCELADO';
     await DbHelper.update('vendas', updated, orcamentoId);
+    await PublicQuoteService.syncStatusFromErp(orcamento['publicQuoteId']?.toString(), 'CANCELADO');
 
     final producoes = await DbHelper.getAll('historico_producao');
     for (final prod in producoes) {
@@ -449,6 +479,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     final updated = Map<String, dynamic>.from(venda);
     updated['statusOrcamento'] = novoStatus;
     await DbHelper.update('vendas', updated, orcamentoId);
+    await PublicQuoteService.syncStatusFromErp(venda['publicQuoteId']?.toString(), novoStatus);
 
     await _carregarDados();
 
@@ -603,6 +634,9 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
         final valor = (orc['valorTotal'] as num?)?.toDouble() ?? 0.0;
         final jaPago = (orc['valorJaPago'] as num?)?.toDouble() ?? 0.0;
         final nomeCliente = _getNomeCliente(orc['clienteId']);
+        final thumbBytes = ImagePasteService.decodeBase64Safe(orc['thumbnailBase64']);
+        final publicQuoteId = (orc['publicQuoteId'] ?? '').toString().trim();
+        final clientFeedback = (orc['clientFeedback'] ?? '').toString().trim();
 
         Color badgeColor = AppColors.warningDark;
         if (statusOrc == 'APROVADO') badgeColor = AppColors.success;
@@ -660,26 +694,102 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                   ],
                 ),
                 const SizedBox(height: 6),
-                Text(
-                  'Cliente: $nomeCliente',
-                  style: TextStyle(fontWeight: FontWeight.w700, color: context.appTextPrimary),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (thumbBytes != null) ...[
+                      InkWell(
+                        onTap: () => _editarOrcamento(orc),
+                        borderRadius: BorderRadius.circular(10),
+                        child: Container(
+                          key: Key('thumb_orc_${orc['id']}'),
+                          width: 54,
+                          height: 54,
+                          decoration: BoxDecoration(
+                            color: context.appSurfaceAlt,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: context.appBorder),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: Image.memory(thumbBytes, fit: BoxFit.cover),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                    ],
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Cliente: $nomeCliente',
+                            style: TextStyle(fontWeight: FontWeight.w700, color: context.appTextPrimary),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            orc['observacoes'] ?? 'Sem detalhes',
+                            style: TextStyle(color: context.appTextSecondary, fontSize: 13),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  orc['observacoes'] ?? 'Sem detalhes',
-                  style: TextStyle(color: context.appTextSecondary, fontSize: 13),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                if (jaPago > 0 || statusPag == 'PAGO') ...[
+                if (clientFeedback.isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  AppStatusBadge(
-                    label: statusPag == 'PAGO'
-                        ? 'Pago integralmente'
-                        : 'Sinal recebido: ${_currencyFormat.format(jaPago)}',
-                    color: statusPag == 'PAGO' ? AppColors.successDark : AppColors.info,
-                    icon: Icons.payments_outlined,
-                    compact: true,
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: context.appTint(badgeColor, lightAlpha: 0.10, darkAlpha: 0.18),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: context.appTintBorder(badgeColor)),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          statusOrc == 'APROVADO' ? Icons.verified_rounded : Icons.feedback_outlined,
+                          size: 15,
+                          color: badgeColor,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            clientFeedback,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: context.appTextPrimary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                if (jaPago > 0 || statusPag == 'PAGO' || publicQuoteId.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      if (jaPago > 0 || statusPag == 'PAGO')
+                        AppStatusBadge(
+                          label: statusPag == 'PAGO'
+                              ? 'Pago integralmente'
+                              : 'Sinal recebido: ${_currencyFormat.format(jaPago)}',
+                          color: statusPag == 'PAGO' ? AppColors.successDark : AppColors.info,
+                          icon: Icons.payments_outlined,
+                          compact: true,
+                        ),
+                      if (publicQuoteId.isNotEmpty)
+                        AppStatusBadge(
+                          label: 'Link Interativo ($publicQuoteId)',
+                          color: AppColors.cyan,
+                          icon: Icons.bolt_rounded,
+                          compact: true,
+                        ),
+                    ],
                   ),
                 ],
                 const SizedBox(height: 12),

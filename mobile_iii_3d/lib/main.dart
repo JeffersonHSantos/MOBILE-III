@@ -35,6 +35,17 @@ class MyApp extends StatelessWidget {
     return null;
   }
 
+  static String? _extractQuoteIdFromUri(Uri uri) {
+    final direct = uri.queryParameters['id'];
+    if (direct != null && direct.trim().isNotEmpty) return direct.trim();
+    if (uri.fragment.contains('?')) {
+      final fragUri = Uri.tryParse(uri.fragment);
+      final fromFrag = fragUri?.queryParameters['id'];
+      if (fromFrag != null && fromFrag.trim().isNotEmpty) return fromFrag.trim();
+    }
+    return null;
+  }
+
   static String? _extractInviteCodeFromUri(Uri uri) {
     final direct = uri.queryParameters['c'] ?? uri.queryParameters['convite'];
     if (direct != null && direct.trim().isNotEmpty) {
@@ -67,10 +78,13 @@ class MyApp extends StatelessWidget {
     }
 
     if (routeUri != null &&
-        (routeUri.path.contains('/orcamento') || routeUri.queryParameters.containsKey('q'))) {
+        (routeUri.path.contains('/orcamento') ||
+            routeUri.queryParameters.containsKey('q') ||
+            routeUri.queryParameters.containsKey('id'))) {
       return MaterialPageRoute(
         settings: settings,
         builder: (_) => PublicQuoteScreen(
+          quoteId: _extractQuoteIdFromUri(routeUri),
           encodedPayload: _extractQuotePayloadFromUri(routeUri),
         ),
       );
@@ -79,10 +93,12 @@ class MyApp extends StatelessWidget {
     if (kIsWeb &&
         (Uri.base.path.contains('/orcamento') ||
             Uri.base.queryParameters.containsKey('q') ||
+            Uri.base.queryParameters.containsKey('id') ||
             Uri.base.fragment.contains('/orcamento'))) {
       return MaterialPageRoute(
         settings: settings,
         builder: (_) => PublicQuoteScreen(
+          quoteId: _extractQuoteIdFromUri(Uri.base),
           encodedPayload: _extractQuotePayloadFromUri(Uri.base),
         ),
       );

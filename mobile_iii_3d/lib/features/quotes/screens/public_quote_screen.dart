@@ -1,99 +1,38 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
+
 import '../../../services/company_settings_service.dart';
+import '../../../services/public_quote_service.dart';
+import '../../../services/quote_export_service.dart';
+import '../../../services/theme_service.dart';
 import '../../../widgets/app_ui.dart';
 import '../../auth/screens/login_screen.dart';
 
-/// Dados públicos decodificados do link compartilhável `/orcamento?q=<base64url>`.
-class PublicQuoteData {
-  final String projeto;
-  final String materiaisResumo;
-  final int tempoMinutos;
-  final double valorFinal;
-  final int quantidadePecas;
-  final double? valorUnitario;
-  final double? alturaMm;
-  final String formaPagamento;
-  final int validadeDias;
-
-  const PublicQuoteData({
-    required this.projeto,
-    required this.materiaisResumo,
-    required this.tempoMinutos,
-    required this.valorFinal,
-    this.quantidadePecas = 1,
-    this.valorUnitario,
-    this.alturaMm,
-    this.formaPagamento = 'Pix',
-    this.validadeDias = 15,
-  });
-
-  String? get alturaFormatadaCm {
-    if (alturaMm == null || alturaMm! <= 0) return null;
-    final cm = alturaMm! / 10.0;
-    return '${cm.toStringAsFixed(1).replaceAll('.', ',')} cm';
-  }
-
-  String get tempoFormatado {
-    final h = tempoMinutos ~/ 60;
-    final m = tempoMinutos % 60;
-    if (h == 0) return '$m min';
-    if (m == 0) return '${h}h';
-    return '${h}h ${m}min';
-  }
-
-  static PublicQuoteData? tryDecode(String? encodedQ) {
-    if (encodedQ == null || encodedQ.trim().isEmpty) return null;
-    try {
-      final normalized = base64Url.normalize(encodedQ.trim());
-      final jsonStr = utf8.decode(base64Url.decode(normalized));
-      final decoded = jsonDecode(jsonStr);
-      if (decoded is! Map) return null;
-      final map = Map<String, dynamic>.from(decoded);
-      final projeto = (map['p'] ?? '').toString().trim();
-      final valor = (map['v'] as num?)?.toDouble();
-      if (projeto.isEmpty || valor == null) return null;
-
-      final qtd = ((map['q'] as num?)?.toInt() ?? 1).clamp(1, 9999);
-      return PublicQuoteData(
-        projeto: projeto,
-        materiaisResumo: (map['m'] ?? '').toString().trim(),
-        tempoMinutos: (map['t'] as num?)?.toInt() ?? 0,
-        valorFinal: valor,
-        quantidadePecas: qtd,
-        valorUnitario: (map['vu'] as num?)?.toDouble(),
-        alturaMm: (map['h'] as num?)?.toDouble(),
-        formaPagamento: (map['fp'] ?? 'Pix').toString().trim(),
-        validadeDias: ((map['val'] as num?)?.toInt() ?? 15).clamp(1, 365),
-      );
-    } catch (_) {
-      return null;
-    }
-  }
-
-  static PublicQuoteData? fromUri(Uri uri) {
-    final direct = uri.queryParameters['q'];
-    if (direct != null && direct.isNotEmpty) {
-      return tryDecode(direct);
-    }
-    if (uri.fragment.contains('?')) {
-      final fragUri = Uri.tryParse(uri.fragment);
-      if (fragUri != null) {
-        return tryDecode(fragUri.queryParameters['q']);
-      }
-    }
-    return null;
-  }
-}
+export '../../../services/public_quote_service.dart' show PublicQuoteData;
 
 /// Página pública (sem necessidade de login) exibida quando o cliente abre o link do orçamento.
+/// Suporta propostas interativas do Firebase (`/orcamento?id=...`) com foto e botões Aprovar/Recusar,
+/// mantendo retrocompatibilidade total com links offline (`/orcamento?q=...`).
 class PublicQuoteScreen extends StatefulWidget {
+  final String? quoteId;
   final String? encodedPayload;
+  final PublicQuoteData? initialData;
+  final Future<String?> Function({
+    required String quoteId,
+    required bool approved,
+    String? clientName,
+    String? note,
+  })? onSubmitDecisionOverride;
 
-  const PublicQuoteScreen({super.key, this.encodedPayload});
+  const PublicQuoteScreen({
+    super.key,
+    this.quoteId,
+    this.encodedPayload,
+    this.initialData,
+    this.onSubmitDecisionOverride,
+  });
 
   @override
   State<PublicQuoteScreen> createState() => _PublicQuoteScreenState();
@@ -101,74 +40,322 @@ class PublicQuoteScreen extends StatefulWidget {
 
 class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
   final _currency = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
-  CompanySettings? _company;
+  CompanySettings? _localCompany;
+  PublicQuoteData? _quote;
+  bool _isLoading = false;
+  bool _isSubmitting = false;
 
   @override
   void initState() {
     super.initState();
-    _loadCompany();
+    _initData();
   }
 
-  Future<void> _loadCompany() async {
-    final c = await CompanySettingsService.load();
-    if (mounted) {
-      setState(() => _company = c);
+  Future<void> _initData() async {
+    if (widget.initialData != null) {
+      _quote = widget.initialData;
+      _loadLocalCompany();
+      return;
+    }
+
+    final decodedOffline = PublicQuoteData.tryDecode(widget.encodedPayload);
+    if (decodedOffline != null) {
+      _quote = decodedOffline;
+      _loadLocalCompany();
+      return;
+    }
+
+    final qId = widget.quoteId?.trim();
+    if (qId != null && qId.isNotEmpty) {
+      setState(() => _isLoading = true);
+      final fetched = await PublicQuoteService.fetchById(qId);
+      if (mounted) {
+        setState(() {
+          _quote = fetched;
+          _isLoading = false;
+        });
+      }
+      _loadLocalCompany();
     }
   }
 
-  Future<void> _aprovarViaWhatsApp(PublicQuoteData data) async {
-    final qtdTxt = data.quantidadePecas > 1 ? ' (${data.quantidadePecas} un)' : '';
-    final msg = 'Olá! Gostaria de *aprovar* o orçamento de impressão 3D:\n'
-        '• Projeto: ${data.projeto}$qtdTxt\n'
-        '• Valor: ${_currency.format(data.valorFinal)}\n'
-        '• Pagamento: ${data.formaPagamento}';
+  Future<void> _loadLocalCompany() async {
+    final c = await CompanySettingsService.load();
+    if (mounted) {
+      setState(() => _localCompany = c);
+    }
+  }
+
+  String _resolvedCompanyName(PublicQuoteData quote) {
+    if (quote.empresaNome != null && quote.empresaNome!.trim().isNotEmpty) {
+      return quote.empresaNome!.trim();
+    }
+    return _localCompany?.empresaNome ?? 'Impressão 3D Profissional';
+  }
+
+  Uint8List? _resolvedCompanyLogo(PublicQuoteData quote) {
+    return quote.empresaLogoBytes ?? _localCompany?.logoBytes;
+  }
+
+  List<Map<String, String>> _resolvedSocials(PublicQuoteData quote) {
+    if (quote.empresaRedes.isNotEmpty) return quote.empresaRedes;
+    if (_localCompany == null) return const [];
+    return _localCompany!.activeSocials
+        .map((s) => {'key': s.key, 'label': s.label, 'handle': s.handle.trim()})
+        .toList();
+  }
+
+  String? _resolvedWhatsApp(PublicQuoteData quote) {
+    if (quote.empresaWhatsApp != null && quote.empresaWhatsApp!.trim().isNotEmpty) {
+      return quote.empresaWhatsApp!.trim();
+    }
+    final w = _localCompany?.socials['whatsapp'];
+    if (w != null && w.enabled && w.handle.trim().isNotEmpty) {
+      return w.handle.trim();
+    }
+    return null;
+  }
+
+  Future<void> _abrirWhatsApp(PublicQuoteData quote) async {
+    final qtdTxt = quote.quantidadePecas > 1 ? ' (${quote.quantidadePecas} un)' : '';
+    final statusMsg = switch (quote.status) {
+      'APROVADO' => 'Acabei de *aprovar* o orçamento',
+      'RECUSADO' => 'Gostaria de conversar sobre um ajuste no orçamento',
+      _ => 'Olá! Gostaria de falar/aprovar o orçamento',
+    };
+    final codTxt = (quote.codigoOrcamento != null && quote.codigoOrcamento!.isNotEmpty)
+        ? ' (${quote.codigoOrcamento})'
+        : '';
+    final msg = '$statusMsg de impressão 3D$codTxt:\n'
+        '• Projeto: ${quote.projeto}$qtdTxt\n'
+        '• Valor: ${_currency.format(quote.valorFinal)}\n'
+        '• Pagamento: ${quote.formaPagamento}';
 
     await Clipboard.setData(ClipboardData(text: msg));
-    final uri = Uri.parse('https://wa.me/?text=${Uri.encodeComponent(msg)}');
+    final phoneDigits = PublicQuoteService.normalizeWhatsAppDigits(_resolvedWhatsApp(quote));
+    final base = phoneDigits != null ? 'https://wa.me/$phoneDigits' : 'https://wa.me/';
+    final uri = Uri.parse('$base?text=${Uri.encodeComponent(msg)}');
     await launchUrl(uri, mode: LaunchMode.externalApplication);
 
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text('Mensagem de aprovação pronta no WhatsApp (também copiada)!'),
+        content: Text('Mensagem pronta no WhatsApp (também copiada)!'),
         backgroundColor: AppColors.successDark,
       ),
     );
   }
 
+  Future<void> _baixarPdf(PublicQuoteData quote) async {
+    final exportData = QuoteExportData(
+      projeto: quote.projeto,
+      materiaisResumo: quote.materiaisResumo,
+      tempoMinutos: quote.tempoMinutos,
+      valorFinal: quote.valorFinal,
+      canalNome: quote.canalNome,
+      formaPagamento: quote.formaPagamento,
+      validadeDias: quote.validadeDias,
+      quantidadePecas: quote.quantidadePecas,
+      valorUnitario: quote.valorUnitario,
+      alturaMm: quote.alturaMm,
+      pesoGramas: quote.pesoGramas,
+      thumbnailBytes: quote.thumbnailBytes,
+      codigoOrcamento: quote.codigoOrcamento,
+    );
+
+    await QuoteExportService.exportPdf(
+      context,
+      exportData,
+      overrideCompanyName: _resolvedCompanyName(quote),
+      overrideCompanyLogoBytes: _resolvedCompanyLogo(quote),
+      overrideSocials: _resolvedSocials(quote),
+    );
+  }
+
+  Future<void> _abrirDialogDecisao(PublicQuoteData quote, {required bool approved}) async {
+    if (!quote.isInteractive) return;
+
+    final result = await showDialog<({String name, String note})>(
+      context: context,
+      builder: (_) => _ClientDecisionDialog(
+        approved: approved,
+        initialName: quote.clienteNome ?? '',
+      ),
+    );
+
+    if (result == null || !mounted) return;
+
+    setState(() => _isSubmitting = true);
+    final submitFn = widget.onSubmitDecisionOverride ?? PublicQuoteService.submitClientDecision;
+    final err = await submitFn(
+      quoteId: quote.id!,
+      approved: approved,
+      clientName: result.name,
+      note: result.note,
+    );
+
+    if (!mounted) return;
+    setState(() => _isSubmitting = false);
+
+    if (err != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(err), backgroundColor: AppColors.dangerDark),
+      );
+      return;
+    }
+
+    setState(() {
+      _quote = quote.copyWith(
+        status: approved ? 'APROVADO' : 'RECUSADO',
+        clientDecisionAt: DateTime.now(),
+        clientDecisionBy: result.name,
+        clientDecisionNote: result.note,
+      );
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          approved
+              ? 'Orçamento aprovado! O estúdio foi notificado automaticamente.'
+              : 'Resposta registrada. Obrigado pelo retorno!',
+        ),
+        backgroundColor: approved ? AppColors.successDark : AppColors.navy,
+      ),
+    );
+  }
+
+  void _abrirZoomFoto(BuildContext context, Uint8List bytes) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(20),
+        child: Stack(
+          alignment: Alignment.topRight,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(18),
+              child: Container(
+                color: Colors.black87,
+                constraints: const BoxConstraints(maxWidth: 760, maxHeight: 620),
+                child: InteractiveViewer(child: Image.memory(bytes, fit: BoxFit.contain)),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: CircleAvatar(
+                backgroundColor: Colors.black54,
+                child: IconButton(
+                  icon: const Icon(Icons.close_rounded, color: Colors.white),
+                  onPressed: () => Navigator.pop(ctx),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  IconData _iconForSocial(String key) {
+    switch (key) {
+      case 'instagram':
+        return Icons.camera_alt_outlined;
+      case 'whatsapp':
+        return Icons.chat_rounded;
+      case 'facebook':
+        return Icons.facebook_rounded;
+      case 'discord':
+        return Icons.headset_mic_rounded;
+      case 'tiktok':
+        return Icons.music_note_rounded;
+      default:
+        return Icons.language_rounded;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final quote = PublicQuoteData.tryDecode(widget.encodedPayload);
-    final companyName = _company?.empresaNome ?? 'Impressão 3D Profissional';
+    final quote = _quote;
+    final companyName = quote != null ? _resolvedCompanyName(quote) : (_localCompany?.empresaNome ?? 'Proposta 3D');
+    final companyLogo = quote != null ? _resolvedCompanyLogo(quote) : _localCompany?.logoBytes;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Proposta de Impressão 3D'),
         automaticallyImplyLeading: false,
+        title: Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(9),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: companyLogo != null
+                  ? Image.memory(companyLogo, fit: BoxFit.contain)
+                  : const Icon(Icons.view_in_ar_rounded, color: AppColors.primary, size: 20),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                companyName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+              ),
+            ),
+          ],
+        ),
         actions: [
+          ValueListenableBuilder<ThemeMode>(
+            valueListenable: ThemeService.themeMode,
+            builder: (_, mode, _) => IconButton(
+              tooltip: mode == ThemeMode.dark ? 'Modo Claro' : 'Modo Escuro',
+              icon: Icon(
+                mode == ThemeMode.dark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
+                color: AppColors.cyanBright,
+                size: 20,
+              ),
+              onPressed: () => ThemeService.toggle(),
+            ),
+          ),
           TextButton.icon(
             onPressed: () {
               Navigator.of(context).pushReplacement(
                 MaterialPageRoute(builder: (_) => const LoginScreen()),
               );
             },
-            icon: const Icon(Icons.lock_open_rounded, color: Colors.white70, size: 17),
-            label: const Text('Área do Gestor', style: TextStyle(color: Colors.white70)),
+            icon: const Icon(Icons.lock_open_rounded, color: Colors.white70, size: 16),
+            label: const Text('Área do Gestor', style: TextStyle(color: Colors.white70, fontSize: 12.5)),
           ),
         ],
       ),
       body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 560),
-              child: quote == null
-                  ? _buildInvalidState(context)
-                  : _buildQuoteCard(context, quote, companyName),
-            ),
-          ),
-        ),
+        child: _isLoading
+            ? const Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircularProgressIndicator(),
+                    SizedBox(height: 14),
+                    Text('Carregando proposta de impressão 3D...'),
+                  ],
+                ),
+              )
+            : Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(18, 20, 18, 36),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 660),
+                    child: quote == null
+                        ? _buildInvalidState(context)
+                        : _buildProposalBody(context, quote, companyName),
+                  ),
+                ),
+              ),
       ),
     );
   }
@@ -201,230 +388,667 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
     );
   }
 
-  Widget _buildQuoteCard(BuildContext context, PublicQuoteData quote, String companyName) {
+  Widget _buildProposalBody(BuildContext context, PublicQuoteData quote, String companyName) {
     final unitValue = quote.valorUnitario ??
         (quote.quantidadePecas > 1 ? quote.valorFinal / quote.quantidadePecas : null);
+    final createdAt = quote.createdAt ?? DateTime.now();
+    final expiresAt = quote.expiresAt ?? createdAt.add(Duration(days: quote.validadeDias));
+    final dateFmt = DateFormat('dd/MM/yyyy');
+    final socials = _resolvedSocials(quote);
+
+    final (statusLabel, statusColor, statusIcon) = switch (quote.status) {
+      'APROVADO' => ('Orçamento Aprovado', AppColors.success, Icons.check_circle_rounded),
+      'RECUSADO' => ('Orçamento Recusado', AppColors.danger, Icons.cancel_rounded),
+      'CANCELADO' => ('Cancelado', const Color(0xFF64748B), Icons.block_rounded),
+      _ => quote.isExpired
+          ? ('Validade Expirada', AppColors.warningDark, Icons.timer_off_rounded)
+          : ('Aguardando Aprovação', AppColors.warningDark, Icons.hourglass_top_rounded),
+    };
+
+    final specItems = <_SpecTileData>[
+      _SpecTileData(
+        icon: Icons.layers_rounded,
+        color: AppColors.primary,
+        label: 'Quantidade',
+        value: quote.quantidadePecas > 1
+            ? '${quote.quantidadePecas} unidades'
+            : '1 unidade',
+        subValue: (quote.quantidadePecas > 1 && unitValue != null)
+            ? '${_currency.format(unitValue)} / un'
+            : null,
+      ),
+      _SpecTileData(
+        icon: Icons.palette_outlined,
+        color: AppColors.cyan,
+        label: 'Material / Cores',
+        value: quote.materiaisResumo.isEmpty ? 'Conforme especificação' : quote.materiaisResumo,
+      ),
+      if (quote.alturaFormatadaCm != null)
+        _SpecTileData(
+          icon: Icons.height_rounded,
+          color: AppColors.purple,
+          label: 'Tamanho (Altura)',
+          value: 'Altura ${quote.alturaFormatadaCm}',
+        ),
+      if (quote.pesoGramas != null && quote.pesoGramas! > 0)
+        _SpecTileData(
+          icon: Icons.scale_outlined,
+          color: AppColors.info,
+          label: 'Peso Estimado',
+          value: '${quote.pesoGramas!.toStringAsFixed(1).replaceAll('.', ',')} g',
+        ),
+      if (quote.tempoMinutos > 0)
+        _SpecTileData(
+          icon: Icons.schedule_rounded,
+          color: AppColors.warningDark,
+          label: 'Tempo de Produção',
+          value: quote.tempoFormatado,
+        ),
+      _SpecTileData(
+        icon: Icons.payments_outlined,
+        color: AppColors.success,
+        label: 'Pagamento',
+        value: quote.formaPagamento,
+      ),
+    ];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Cabeçalho comercial
+        // 1. HERO EDITORIAL COM FOTO DA PEÇA E STATUS AO VIVO
+        Card(
+          margin: EdgeInsets.zero,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+            side: BorderSide(color: context.appBorder),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Faixa superior de assinatura visual
+              Container(
+                height: 6,
+                decoration: const BoxDecoration(gradient: AppColors.accentGradient),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        AppStatusBadge(
+                          label: quote.codigoOrcamento != null && quote.codigoOrcamento!.isNotEmpty
+                              ? 'PROPOSTA ${quote.codigoOrcamento}'
+                              : 'PROPOSTA DE IMPRESSÃO 3D',
+                          color: AppColors.primary,
+                          icon: Icons.auto_awesome_rounded,
+                        ),
+                        AppStatusBadge(
+                          key: const Key('badge_public_quote_status'),
+                          label: statusLabel,
+                          color: statusColor,
+                          icon: statusIcon,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      quote.projeto,
+                      style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: -0.4,
+                            color: context.appTextPrimary,
+                          ),
+                    ),
+                    if (quote.clienteNome != null && quote.clienteNome!.trim().isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Preparado especialmente para ${quote.clienteNome}',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: context.appPrimary,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 6),
+                    Text(
+                      'Emissão: ${dateFmt.format(createdAt)}  •  Validade: ${quote.validadeDias} dias (até ${dateFmt.format(expiresAt)})',
+                      style: TextStyle(fontSize: 12, color: context.appTextSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              if (quote.thumbnailBytes != null && quote.thumbnailBytes!.isNotEmpty) ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                  child: InkWell(
+                    key: const Key('public_quote_photo'),
+                    onTap: () => _abrirZoomFoto(context, quote.thumbnailBytes!),
+                    borderRadius: BorderRadius.circular(18),
+                    child: Container(
+                      height: 230,
+                      width: double.infinity,
+                      decoration: BoxDecoration(
+                        color: context.appSurfaceAlt,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: context.appBorder),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Image.memory(quote.thumbnailBytes!, fit: BoxFit.contain),
+                          Positioned(
+                            right: 10,
+                            bottom: 10,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.62),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.zoom_in_rounded, color: Colors.white, size: 14),
+                                  SizedBox(width: 4),
+                                  Text(
+                                    'Ampliar foto',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // 2. GRADE BENTO DE ESPECIFICAÇÕES DO PEDIDO
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final twoCols = constraints.maxWidth >= 420;
+            final tileWidth = twoCols ? (constraints.maxWidth - 10) / 2 : constraints.maxWidth;
+            return Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: specItems
+                  .map((item) => SizedBox(width: tileWidth, child: _SpecBentoTile(item: item)))
+                  .toList(),
+            );
+          },
+        ),
+        const SizedBox(height: 16),
+
+        // 3. BANNER DE INVESTIMENTO FINAL
         Container(
           padding: const EdgeInsets.all(22),
           decoration: BoxDecoration(
             gradient: const LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [Color(0xFF0F172A), Color(0xFF312E81), Color(0xFF4F46E5)],
+              colors: [Color(0xFF0F172A), Color(0xFF1E1B4B), Color(0xFF3730A3)],
             ),
             borderRadius: BorderRadius.circular(22),
             boxShadow: [
               BoxShadow(
-                color: AppColors.primary.withValues(alpha: 0.25),
-                blurRadius: 22,
-                offset: const Offset(0, 10),
+                color: AppColors.primary.withValues(alpha: 0.24),
+                blurRadius: 20,
+                offset: const Offset(0, 8),
               ),
             ],
           ),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  Container(
-                    width: 46,
-                    height: 46,
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: _company?.logoBytes != null
-                        ? Image.memory(_company!.logoBytes!, fit: BoxFit.contain)
-                        : const Icon(Icons.view_in_ar_rounded, color: AppColors.primary, size: 26),
-                  ),
-                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          'ORÇAMENTO DE IMPRESSÃO 3D',
+                          'VALOR FINAL DO ORÇAMENTO',
                           style: TextStyle(
                             color: AppColors.cyanBright,
-                            fontSize: 10.5,
+                            fontSize: 11,
                             fontWeight: FontWeight.w800,
-                            letterSpacing: 1.1,
+                            letterSpacing: 1.0,
                           ),
                         ),
-                        const SizedBox(height: 2),
+                        const SizedBox(height: 4),
                         Text(
-                          companyName,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
-                          ),
+                          quote.quantidadePecas > 1 && unitValue != null
+                              ? '${quote.quantidadePecas}x de ${_currency.format(unitValue)} (${quote.formaPagamento})'
+                              : 'Condição: ${quote.formaPagamento}',
+                          style: const TextStyle(color: Color(0xFFC7D2FE), fontSize: 12.5),
                         ),
                       ],
                     ),
                   ),
+                  const SizedBox(width: 12),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        _currency.format(quote.valorFinal),
+                        style: tabularStyle(
+                          const TextStyle(
+                            fontSize: 30,
+                            fontWeight: FontWeight.w900,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
-              const SizedBox(height: 18),
-              Text(
-                quote.projeto,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 22,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: -0.3,
-                ),
-              ),
+              const SizedBox(height: 12),
+              Divider(color: Colors.white.withValues(alpha: 0.16), height: 1),
               const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  if (quote.quantidadePecas > 1)
-                    _HeaderPill(
-                      icon: Icons.layers_rounded,
-                      label: '${quote.quantidadePecas} unidades',
-                    ),
-                  if (quote.alturaFormatadaCm != null)
-                    _HeaderPill(
-                      icon: Icons.height_rounded,
-                      label: 'Altura ${quote.alturaFormatadaCm}',
-                    ),
-                  _HeaderPill(
-                    icon: Icons.schedule_rounded,
-                    label: 'Validade: ${quote.validadeDias} dias',
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-
-        // Detalhes comerciais (sem expor custos internos)
-        Card(
-          margin: EdgeInsets.zero,
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Especificações do Pedido',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
-                ),
-                const SizedBox(height: 14),
-                if (quote.quantidadePecas > 1 && unitValue != null)
-                  _DetailRow(
-                    icon: Icons.confirmation_number_outlined,
-                    label: 'Quantidade / Unitário',
-                    value: '${quote.quantidadePecas} un • ${_currency.format(unitValue)} / un',
-                  ),
-                if (quote.alturaFormatadaCm != null)
-                  _DetailRow(
-                    icon: Icons.straighten_rounded,
-                    label: 'Tamanho aproximado (altura)',
-                    value: quote.alturaFormatadaCm!,
-                  ),
-                _DetailRow(
-                  icon: Icons.palette_outlined,
-                  label: 'Material / Cores',
-                  value: quote.materiaisResumo.isEmpty
-                      ? 'Conforme especificação'
-                      : quote.materiaisResumo,
-                ),
-                if (quote.tempoMinutos > 0)
-                  _DetailRow(
-                    icon: Icons.timer_outlined,
-                    label: 'Tempo estimado de produção',
-                    value: quote.tempoFormatado,
-                  ),
-                _DetailRow(
-                  icon: Icons.payments_outlined,
-                  label: 'Forma de pagamento',
-                  value: quote.formaPagamento,
-                  isLast: true,
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
-
-        // Destaque de Valor Total
-        Container(
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            color: context.appTint(AppColors.primary, lightAlpha: 0.08, darkAlpha: 0.18),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: context.appTintBorder(AppColors.primary, lightAlpha: 0.35, darkAlpha: 0.55),
-            ),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'VALOR FINAL DO ORÇAMENTO',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.6,
-                        color: context.appTextSecondary,
-                      ),
-                    ),
-                    if (quote.quantidadePecas > 1 && unitValue != null) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        '${quote.quantidadePecas}x de ${_currency.format(unitValue)}',
-                        style: TextStyle(fontSize: 12.5, color: context.appTextSecondary),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              Flexible(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerRight,
-                  child: Text(
-                    _currency.format(quote.valorFinal),
-                    style: tabularStyle(
-                      TextStyle(
-                        fontSize: 28,
-                        fontWeight: FontWeight.w900,
-                        color: context.appPrimary,
-                      ),
-                    ),
-                  ),
-                ),
+              const Text(
+                'Valores sujeitos à disponibilidade de filamento em estoque. Prazo de entrega combinado diretamente após a aprovação.',
+                style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 11.5, height: 1.4),
               ),
             ],
           ),
         ),
         const SizedBox(height: 18),
 
-        // Botão Aprovar via WhatsApp
+        // 4. PAINEL INTERATIVO DE DECISÃO DO CLIENTE (APROVAR / RECUSAR VIA FIREBASE)
+        if (quote.isInteractive) ...[
+          if (quote.status == 'PENDENTE' && !quote.isExpired)
+            Card(
+              key: const Key('card_client_decision'),
+              margin: const EdgeInsets.only(bottom: 14),
+              child: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'Aprovar ou solicitar ajuste neste orçamento?',
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Sua escolha é enviada automaticamente para o estúdio, sem precisar fazer login.',
+                      style: TextStyle(fontSize: 12.5, color: context.appTextSecondary),
+                    ),
+                    const SizedBox(height: 14),
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        final sideBySide = constraints.maxWidth >= 400;
+                        final btnApprove = ElevatedButton.icon(
+                          key: const Key('btn_public_quote_aprovar'),
+                          onPressed: _isSubmitting
+                              ? null
+                              : () => _abrirDialogDecisao(quote, approved: true),
+                          icon: const Icon(Icons.check_circle_rounded, size: 20),
+                          label: const Text('Aprovar Orçamento'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppColors.successDark,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 15),
+                            textStyle: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
+                          ),
+                        );
+                        final btnReject = OutlinedButton.icon(
+                          key: const Key('btn_public_quote_recusar'),
+                          onPressed: _isSubmitting
+                              ? null
+                              : () => _abrirDialogDecisao(quote, approved: false),
+                          icon: const Icon(Icons.cancel_outlined, size: 19, color: AppColors.danger),
+                          label: const Text(
+                            'Recusar / Ajuste',
+                            style: TextStyle(color: AppColors.danger, fontWeight: FontWeight.w800),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            side: const BorderSide(color: AppColors.danger),
+                            padding: const EdgeInsets.symmetric(vertical: 15),
+                          ),
+                        );
+
+                        if (sideBySide) {
+                          return Row(
+                            children: [
+                              Expanded(flex: 3, child: btnApprove),
+                              const SizedBox(width: 10),
+                              Expanded(flex: 2, child: btnReject),
+                            ],
+                          );
+                        }
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            btnApprove,
+                            const SizedBox(height: 10),
+                            btnReject,
+                          ],
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else if (quote.status == 'APROVADO' || quote.status == 'RECUSADO')
+            Container(
+              key: const Key('card_client_decision_receipt'),
+              margin: const EdgeInsets.only(bottom: 14),
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: context.appTint(statusColor, lightAlpha: 0.10, darkAlpha: 0.18),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: context.appTintBorder(statusColor)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(statusIcon, color: statusColor, size: 28),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          quote.status == 'APROVADO'
+                              ? 'Orçamento Aprovado com Sucesso!'
+                              : 'Resposta Enviada — Orçamento Recusado',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: context.appTextPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          quote.status == 'APROVADO'
+                              ? 'O estúdio já recebeu sua confirmação automaticamente. Se quiser combinar pagamento ou entrega agora, toque em Falar no WhatsApp abaixo.'
+                              : 'Sua resposta foi registrada e o estúdio já foi avisado. Caso queira um novo orçamento ajustado, chame no WhatsApp.',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: context.appTextSecondary,
+                            height: 1.4,
+                          ),
+                        ),
+                        if ((quote.clientDecisionBy ?? '').trim().isNotEmpty ||
+                            (quote.clientDecisionNote ?? '').trim().isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            [
+                              if ((quote.clientDecisionBy ?? '').trim().isNotEmpty)
+                                'Por: ${quote.clientDecisionBy}',
+                              if ((quote.clientDecisionNote ?? '').trim().isNotEmpty)
+                                '"${quote.clientDecisionNote}"',
+                            ].join(' • '),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: context.appTextPrimary,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+
+        // 5. AÇÕES COMPLEMENTARES (WHATSAPP + PDF)
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                key: const Key('btn_public_quote_aprovar_whatsapp'),
+                onPressed: () => _abrirWhatsApp(quote),
+                icon: const Icon(Icons.chat_rounded),
+                label: Text(
+                  quote.isInteractive
+                      ? 'Falar no WhatsApp do Estúdio'
+                      : 'Aprovar Orçamento via WhatsApp',
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF16A34A),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  textStyle: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                key: const Key('btn_public_quote_pdf'),
+                onPressed: () => _baixarPdf(quote),
+                icon: const Icon(Icons.picture_as_pdf_outlined, size: 19),
+                label: const Text('Baixar / Imprimir Proposta (.PDF)'),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 13),
+                ),
+              ),
+            ),
+          ],
+        ),
+
+        // 6. RODAPÉ WHITE-LABEL DO SEU ESTÚDIO (REDES SOCIAIS)
+        if (socials.isNotEmpty) ...[
+          const SizedBox(height: 20),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
+            children: socials.map((s) {
+              return Container(
+                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                decoration: BoxDecoration(
+                  color: context.appCardBg,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: context.appBorder),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(_iconForSocial(s['key'] ?? ''), size: 15, color: context.appPrimary),
+                    const SizedBox(width: 6),
+                    Text(
+                      s['handle'] ?? '',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: context.appTextPrimary,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }).toList(),
+          ),
+        ],
+        const SizedBox(height: 16),
+        Text(
+          'Proposta comercial emitida por $companyName',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
+        ),
+      ],
+    );
+  }
+}
+
+class _ClientDecisionDialog extends StatefulWidget {
+  final bool approved;
+  final String initialName;
+
+  const _ClientDecisionDialog({
+    required this.approved,
+    required this.initialName,
+  });
+
+  @override
+  State<_ClientDecisionDialog> createState() => _ClientDecisionDialogState();
+}
+
+class _ClientDecisionDialogState extends State<_ClientDecisionDialog> {
+  late final TextEditingController _nameCtrl;
+  final TextEditingController _noteCtrl = TextEditingController();
+  String? _selectedReason;
+
+  static const _rejectReasons = [
+    'Preço acima do esperado',
+    'Preciso de prazo menor',
+    'Quero alterar cor ou tamanho',
+    'Apenas pesquisando no momento',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.initialName);
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _noteCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final approved = widget.approved;
+    return AlertDialog(
+      title: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: (approved ? AppColors.success : AppColors.danger).withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(
+              approved ? Icons.check_circle_rounded : Icons.cancel_outlined,
+              color: approved ? AppColors.success : AppColors.danger,
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              approved ? 'Aprovar Orçamento?' : 'Recusar / Pedir Ajuste?',
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              approved
+                  ? 'Ao confirmar, o estúdio receberá sua aprovação automaticamente no sistema para dar andamento ao pedido.'
+                  : 'Informe se deseja algum ajuste ou o motivo da recusa (opcional). O estúdio será atualizado automaticamente.',
+              style: TextStyle(fontSize: 12.5, color: context.appTextSecondary, height: 1.4),
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              key: const Key('input_client_decision_name'),
+              controller: _nameCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Seu nome (opcional)',
+                hintText: 'Ex: Maria Silva',
+                prefixIcon: Icon(Icons.person_outline_rounded),
+              ),
+            ),
+            if (!approved) ...[
+              const SizedBox(height: 12),
+              const Text(
+                'Motivo rápido:',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: _rejectReasons.map((r) {
+                  final active = _selectedReason == r;
+                  return ChoiceChip(
+                    label: Text(r, style: const TextStyle(fontSize: 11.5)),
+                    selected: active,
+                    onSelected: (v) {
+                      setState(() {
+                        _selectedReason = v ? r : null;
+                        if (v && _noteCtrl.text.trim().isEmpty) {
+                          _noteCtrl.text = r;
+                        }
+                      });
+                    },
+                  );
+                }).toList(),
+              ),
+            ],
+            const SizedBox(height: 12),
+            TextFormField(
+              key: const Key('input_client_decision_note'),
+              controller: _noteCtrl,
+              maxLines: 2,
+              decoration: InputDecoration(
+                labelText: approved ? 'Observação (opcional)' : 'Comentário / sugestão (opcional)',
+                hintText: approved
+                    ? 'Ex: Pode produzir na cor preta, retiro na sexta.'
+                    : 'Ex: Se conseguir fazer em 2 dias, fechamos!',
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Voltar'),
+        ),
         ElevatedButton.icon(
-          key: const Key('btn_public_quote_aprovar_whatsapp'),
-          onPressed: () => _aprovarViaWhatsApp(quote),
-          icon: const Icon(Icons.chat_rounded),
-          label: const Text('Aprovar Orçamento via WhatsApp'),
+          key: const Key('btn_confirmar_decisao_cliente'),
+          onPressed: () {
+            final finalName = _nameCtrl.text.trim();
+            final finalNote = _noteCtrl.text.trim().isNotEmpty
+                ? _noteCtrl.text.trim()
+                : (_selectedReason ?? '');
+            Navigator.pop(context, (name: finalName, note: finalNote));
+          },
+          icon: Icon(approved ? Icons.check_rounded : Icons.send_rounded, size: 18),
+          label: Text(approved ? 'Confirmar Aprovação' : 'Confirmar Recusa'),
           style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFF16A34A),
+            backgroundColor: approved ? AppColors.successDark : AppColors.dangerDark,
             foregroundColor: Colors.white,
-            padding: const EdgeInsets.symmetric(vertical: 15),
-            textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
           ),
         ),
       ],
@@ -432,71 +1056,81 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
   }
 }
 
-class _HeaderPill extends StatelessWidget {
+class _SpecTileData {
   final IconData icon;
+  final Color color;
   final String label;
+  final String value;
+  final String? subValue;
 
-  const _HeaderPill({required this.icon, required this.label});
+  const _SpecTileData({
+    required this.icon,
+    required this.color,
+    required this.label,
+    required this.value,
+    this.subValue,
+  });
+}
+
+class _SpecBentoTile extends StatelessWidget {
+  final _SpecTileData item;
+
+  const _SpecBentoTile({required this.item});
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.2)),
+        color: context.appCardBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: context.appBorder),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 14, color: AppColors.cyanBright),
-          const SizedBox(width: 5),
-          Text(
-            label,
-            style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _DetailRow extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final String value;
-  final bool isLast;
-
-  const _DetailRow({
-    required this.icon,
-    required this.label,
-    required this.value,
-    this.isLast = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.only(bottom: isLast ? 0 : 12),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 18, color: context.appPrimary),
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: context.appTint(item.color),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(item.icon, size: 18, color: item.color),
+          ),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  label,
-                  style: TextStyle(fontSize: 11.5, color: context.appTextSecondary, fontWeight: FontWeight.w600),
+                  item.label.toUpperCase(),
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.5,
+                    color: context.appTextSecondary,
+                  ),
                 ),
-                const SizedBox(height: 2),
+                const SizedBox(height: 3),
                 Text(
-                  value,
-                  style: TextStyle(fontSize: 14, color: context.appTextPrimary, fontWeight: FontWeight.w700),
+                  item.value,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w800,
+                    color: context.appTextPrimary,
+                  ),
                 ),
+                if (item.subValue != null) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    item.subValue!,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: context.appPrimary,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),

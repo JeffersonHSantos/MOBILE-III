@@ -4,10 +4,13 @@ import 'package:barcode_widget/barcode_widget.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
+import '../../../services/cloud_sync_service.dart';
+import '../../../services/image_paste_service.dart';
 import '../../../services/quote_export_service.dart';
 import '../../../services/slicer_parser_service.dart';
 import '../../../widgets/app_ui.dart';
 import '../../../widgets/barcode_scanner_modal.dart';
+import '../../../widgets/project_photo_picker.dart';
 import '../../pricing/screens/pricing_calculator_screen.dart';
 
 class ProductsScreen extends StatefulWidget {
@@ -27,13 +30,19 @@ class _ProductsScreenState extends State<ProductsScreen> {
   @override
   void initState() {
     super.initState();
+    CloudSyncService.dataVersion.addListener(_onCloudSync);
     _carregarProdutos();
   }
 
   @override
   void dispose() {
+    CloudSyncService.dataVersion.removeListener(_onCloudSync);
     _buscaCtrl.dispose();
     super.dispose();
+  }
+
+  void _onCloudSync() {
+    if (mounted) _carregarProdutos();
   }
 
   Future<void> _carregarProdutos() async {
@@ -385,6 +394,78 @@ class _ProductsScreenState extends State<ProductsScreen> {
     await QuoteExportService.showExportBottomSheet(context, exportData);
   }
 
+  Future<void> _editarFotoProduto(Map<String, dynamic> produto) async {
+    final extra = _parseFichaExtra(produto);
+    Uint8List? fotoBytes = _decodeThumbnail(extra);
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) => AlertDialog(
+          title: Row(
+            children: [
+              const Icon(Icons.photo_camera_outlined, color: AppColors.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Foto • ${produto['nome'] ?? 'Produto'}',
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 440,
+            child: ProjectPhotoPickerCard(
+              imageBytes: fotoBytes,
+              title: 'Foto do Produto no Catálogo',
+              subtitle: 'Dê Ctrl+V para colar um print/foto da peça impressa ou escolha da galeria.',
+              onChanged: (bytes) => setDlgState(() => fotoBytes = bytes),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar'),
+            ),
+            ElevatedButton.icon(
+              key: const Key('btn_salvar_foto_produto'),
+              onPressed: () async {
+                final updatedExtra = Map<String, dynamic>.from(extra);
+                final encoded = ImagePasteService.encodeBase64IfValid(fotoBytes);
+                if (encoded != null) {
+                  updatedExtra['thumbnailBase64'] = encoded;
+                } else {
+                  updatedExtra.remove('thumbnailBase64');
+                }
+                final updatedProd = Map<String, dynamic>.from(produto);
+                updatedProd['fichaTecnicaJson'] = jsonEncode(updatedExtra);
+                await DbHelper.update('produtos', updatedProd, produto['id']);
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+                await _carregarProdutos();
+                if (mounted) {
+                  ScaffoldMessenger.of(this.context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Foto do produto atualizada no catálogo!'),
+                      backgroundColor: AppColors.success,
+                    ),
+                  );
+                }
+              },
+              icon: const Icon(Icons.save_rounded, size: 18),
+              label: const Text('Salvar Foto'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _excluirProduto(Map<String, dynamic> produto) async {
     final ok = await showConfirmDeleteDialog(
       context,
@@ -497,17 +578,21 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
                                         if (thumbBytes != null) ...[
-                                          Container(
-                                            key: Key('thumb_produto_${p['id']}'),
-                                            width: 56,
-                                            height: 56,
-                                            decoration: BoxDecoration(
-                                              color: context.appSurfaceAlt,
-                                              borderRadius: BorderRadius.circular(12),
-                                              border: Border.all(color: context.appBorder),
+                                          InkWell(
+                                            onTap: () => _editarFotoProduto(p),
+                                            borderRadius: BorderRadius.circular(12),
+                                            child: Container(
+                                              key: Key('thumb_produto_${p['id']}'),
+                                              width: 56,
+                                              height: 56,
+                                              decoration: BoxDecoration(
+                                                color: context.appSurfaceAlt,
+                                                borderRadius: BorderRadius.circular(12),
+                                                border: Border.all(color: context.appBorder),
+                                              ),
+                                              clipBehavior: Clip.antiAlias,
+                                              child: Image.memory(thumbBytes, fit: BoxFit.cover),
                                             ),
-                                            clipBehavior: Clip.antiAlias,
-                                            child: Image.memory(thumbBytes, fit: BoxFit.cover),
                                           ),
                                           const SizedBox(width: 12),
                                         ],
@@ -631,6 +716,12 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                                 foregroundColor: Colors.white,
                                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                               ),
+                                            ),
+                                            OutlinedButton.icon(
+                                              key: Key('btn_foto_produto_${p['id']}'),
+                                              onPressed: () => _editarFotoProduto(p),
+                                              icon: const Icon(Icons.add_a_photo_outlined, size: 17),
+                                              label: Text(thumbBytes != null ? 'Trocar Foto' : 'Foto'),
                                             ),
                                             OutlinedButton.icon(
                                               key: Key('btn_enviar_orcamento_${p['id']}'),

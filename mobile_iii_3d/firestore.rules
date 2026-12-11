@@ -141,6 +141,37 @@ service cloud.firestore {
       allow delete: if isSignedIn() && resource.data.createdByUid == request.auth.uid;
     }
 
+    // 4. Propostas públicas de orçamento (`/orcamento?id=...`):
+    //    Não-listáveis; cliente com o link visualiza e pode responder APENAS PENDENTE -> APROVADO/RECUSADO.
+    match /public_quotes/{quoteId} {
+      allow list: if false;
+      allow get: if true;
+
+      allow create: if isSignedIn()
+        && request.resource.data.workspaceId is string
+        && canWriteWorkspaceData(request.resource.data.workspaceId);
+
+      allow delete: if isSignedIn()
+        && resource.data.workspaceId is string
+        && canWriteWorkspaceData(resource.data.workspaceId);
+
+      allow update: if (
+        (
+          isSignedIn()
+          && resource.data.workspaceId is string
+          && canWriteWorkspaceData(resource.data.workspaceId)
+        )
+        || (
+          resource.data.status == 'PENDENTE'
+          && request.resource.data.status in ['APROVADO', 'RECUSADO']
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['status', 'clientDecisionAt', 'clientDecisionBy', 'clientDecisionNote'])
+          && request.resource.data.valorFinal == resource.data.valorFinal
+          && request.resource.data.workspaceId == resource.data.workspaceId
+        )
+      );
+    }
+
     // Bloqueia qualquer outra coleção
     match /{document=**} {
       allow read, write: if false;

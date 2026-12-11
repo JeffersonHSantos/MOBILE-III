@@ -4,12 +4,15 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
+import '../../../services/cloud_sync_service.dart';
+import '../../../services/image_paste_service.dart';
 import '../../../services/pricing_calculator_service.dart';
 import '../../../services/quote_export_service.dart';
 import '../../../services/slicer_parser_service.dart';
 import '../../../utils/number_parser.dart';
 import '../../../widgets/app_ui.dart';
 import '../../../widgets/filament_color_picker.dart';
+import '../../../widgets/project_photo_picker.dart';
 
 class PricingDraftState {
   static bool hasDraft = false;
@@ -1228,10 +1231,10 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                 (f) => f['id'] == _formaPagamentoSelecionadaId,
                 orElse: () => {'nome': 'Pix'},
               );
+              final encodedThumb = ImagePasteService.encodeBase64IfValid(_thumbnailBytes);
               final fichaPayload = {
                 if (_fichaTecnica != null) 'techSheet': _fichaTecnica!.toMap(),
-                if (_thumbnailBytes != null && _thumbnailBytes!.length <= 250000)
-                  'thumbnailBase64': base64Encode(_thumbnailBytes!),
+                'thumbnailBase64': ?encodedThumb,
                 'resumoMateriais': _buildResumoMateriaisConsolidado(),
                 'canalNome': (canal['nome'] ?? 'Venda Direta').toString(),
                 'formaPagamento': (fp['nome'] ?? 'Pix').toString(),
@@ -1326,6 +1329,9 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     final precoUnit = calc.quantidadePecasNaMesa > 1
         ? precoMesa / calc.quantidadePecasNaMesa
         : null;
+    final pesoTotalGramas =
+        _filamentosSlots.fold<double>(0.0, (s, f) => s + f.pesoGramas) +
+            NumberParser.parseDouble(_pesoPurgaController.text, 0.0);
 
     return QuoteExportData(
       projeto: _nomeItemController.text.trim().isEmpty
@@ -1339,13 +1345,81 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       quantidadePecas: calc.quantidadePecasNaMesa,
       valorUnitario: precoUnit,
       alturaMm: _fichaTecnica?.maxHeightMm,
+      pesoGramas: pesoTotalGramas > 0 ? pesoTotalGramas : null,
       thumbnailBytes: _thumbnailBytes,
     );
   }
 
+  Future<QuoteExportData> _garantirOrcamentoParaLinkInterativo(
+    PricingCalculationResult calc,
+    QuoteExportData baseData,
+  ) async {
+    if (!CloudSyncService.isCloudEnabledForUser) return baseData;
+    final vendaId = 'venda_${DateTime.now().millisecondsSinceEpoch}';
+    final stamp = DateTime.now().millisecondsSinceEpoch.toString();
+    final numOrc = stamp.substring(stamp.length - 6);
+    final codigo = 'ORC-$numOrc';
+    final precoMesa = _precoCanalMesaExibido(calc);
+    final unitario = calc.quantidadePecasNaMesa > 1 ? precoMesa / calc.quantidadePecasNaMesa : precoMesa;
+
+    final pesoPurga = NumberParser.parseDouble(_pesoPurgaController.text, 0.0);
+    final filamentosPayload = <Map<String, dynamic>>[];
+    bool purgaAplicada = false;
+    for (final f in _filamentosSlots) {
+      if (f.filamentoId != null && !f.filamentoId!.startsWith('manual_')) {
+        double pesoTotalSlot = f.pesoGramas;
+        if (!purgaAplicada && pesoPurga > 0) {
+          pesoTotalSlot += pesoPurga;
+          purgaAplicada = true;
+        }
+        filamentosPayload.add({
+          'filamentoId': f.filamentoId,
+          'nome': f.nomeCor,
+          'pesoGramas': pesoTotalSlot,
+        });
+      }
+    }
+    final insumosPayload = _insumosAdicionados
+        .where((i) => i.insumoId != null && i.quantidade > 0)
+        .map((i) => {'insumoId': i.insumoId, 'nome': i.nome, 'quantidade': i.quantidade})
+        .toList();
+
+    await DbHelper.insert('vendas', {
+      'id': vendaId,
+      'codigoOrcamento': codigo,
+      'clienteId': null,
+      'canalVendaId': _canalVendaSelecionadoId,
+      'formaPagamentoId': _formaPagamentoSelecionadaId,
+      'dataCriacao': DateTime.now().toIso8601String(),
+      'dataValidade': DateTime.now().add(const Duration(days: 15)).toIso8601String(),
+      'valorTotal': precoMesa,
+      'descontoAplicado': 0.0,
+      'valorJaPago': 0.0,
+      'statusOrcamento': 'PENDENTE',
+      'statusProducao': 'ORCAMENTO',
+      'statusPagamento': 'PENDENTE',
+      'observacoes': 'Item: ${_nomeItemController.text} | '
+          '${calc.quantidadePecasNaMesa > 1 ? "Qtd: ${calc.quantidadePecasNaMesa} un (${_currencyFormat.format(unitario)}/un) | " : ""}'
+          '${_fichaTecnica?.alturaFormatadaCm != null ? "Altura: ${_fichaTecnica!.alturaFormatadaCm} | " : ""}'
+          'Tempo: ${calc.tempoTotalEfetivoMinutos} min | '
+          'Filamentos: ${_buildResumoMateriaisConsolidado()}'
+          '${_insumosAdicionados.isNotEmpty ? " | Insumos: ${_insumosAdicionados.map((i) => "${i.quantidade}x ${i.nome}").join(", ")}" : ""}',
+      'filamentosJson': jsonEncode(filamentosPayload),
+      'insumosJson': jsonEncode(insumosPayload),
+      if (ImagePasteService.encodeBase64IfValid(_thumbnailBytes) != null)
+        'thumbnailBase64': ImagePasteService.encodeBase64IfValid(_thumbnailBytes),
+    });
+
+    return baseData.copyWith(vendaId: vendaId, codigoOrcamento: codigo);
+  }
+
   Future<void> _abrirMenuExportacaoCliente(PricingCalculationResult calc) async {
     final exportData = _buildExportData(calc);
-    await QuoteExportService.showExportBottomSheet(context, exportData);
+    await QuoteExportService.showExportBottomSheet(
+      context,
+      exportData,
+      onPrepareInteractiveLink: () => _garantirOrcamentoParaLinkInterativo(calc, exportData),
+    );
   }
 
   // ==========================================
@@ -1500,6 +1574,8 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                           '${_insumosAdicionados.isNotEmpty ? " | Insumos: ${_insumosAdicionados.map((i) => "${i.quantidade}x ${i.nome}").join(", ")}" : ""}',
                       'filamentosJson': jsonEncode(filamentosPayload),
                       'insumosJson': jsonEncode(insumosPayload),
+                      if (ImagePasteService.encodeBase64IfValid(_thumbnailBytes) != null)
+                        'thumbnailBase64': ImagePasteService.encodeBase64IfValid(_thumbnailBytes),
                     });
 
                     if (!ctx.mounted) return;
@@ -1932,6 +2008,17 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
               ),
             ],
           ),
+        ),
+        const SizedBox(height: 14),
+
+        // FOTO DA PEÇA / IMPRESSÃO (Ctrl+V ou Galeria)
+        ProjectPhotoPickerCard(
+          imageBytes: _thumbnailBytes,
+          onChanged: (bytes) {
+            setState(() => _thumbnailBytes = bytes);
+            _salvarRascunho();
+          },
+          compact: isCompact,
         ),
         const SizedBox(height: 14),
 

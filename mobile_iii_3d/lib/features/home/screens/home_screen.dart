@@ -44,6 +44,36 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   int _selectedIndex = 0;
 
+  @override
+  void initState() {
+    super.initState();
+    CloudSyncService.lastClientQuoteEvent.addListener(_onClientQuoteDecision);
+  }
+
+  @override
+  void dispose() {
+    CloudSyncService.lastClientQuoteEvent.removeListener(_onClientQuoteDecision);
+    super.dispose();
+  }
+
+  void _onClientQuoteDecision() {
+    final ev = CloudSyncService.lastClientQuoteEvent.value;
+    if (!mounted || ev == null) return;
+    final isApproved = ev.status == 'APROVADO';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('${ev.codigoOrcamento}: ${ev.feedback}'),
+        backgroundColor: isApproved ? AppColors.successDark : AppColors.warningDark,
+        duration: const Duration(seconds: 6),
+        action: SnackBarAction(
+          label: 'Ver Orçamentos',
+          textColor: Colors.white,
+          onPressed: () => _navigateTo(2),
+        ),
+      ),
+    );
+  }
+
   static const _destinations = <_NavDestination>[
     _NavDestination(
       index: 0,

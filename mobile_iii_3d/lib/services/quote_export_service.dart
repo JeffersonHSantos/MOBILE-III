@@ -7,6 +7,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'company_settings_service.dart';
+import 'public_quote_service.dart';
 
 class QuoteExportData {
   final String projeto;
@@ -19,7 +20,13 @@ class QuoteExportData {
   final int quantidadePecas;
   final double? valorUnitario;
   final double? alturaMm;
+  final double? pesoGramas;
   final Uint8List? thumbnailBytes;
+  final String? vendaId;
+  final String? codigoOrcamento;
+  final String? clienteNome;
+  final String? publicQuoteId;
+  final String statusOrcamento;
 
   const QuoteExportData({
     required this.projeto,
@@ -32,8 +39,42 @@ class QuoteExportData {
     this.quantidadePecas = 1,
     this.valorUnitario,
     this.alturaMm,
+    this.pesoGramas,
     this.thumbnailBytes,
+    this.vendaId,
+    this.codigoOrcamento,
+    this.clienteNome,
+    this.publicQuoteId,
+    this.statusOrcamento = 'PENDENTE',
   });
+
+  QuoteExportData copyWith({
+    String? vendaId,
+    String? codigoOrcamento,
+    String? publicQuoteId,
+    String? clienteNome,
+    Uint8List? thumbnailBytes,
+  }) {
+    return QuoteExportData(
+      projeto: projeto,
+      materiaisResumo: materiaisResumo,
+      tempoMinutos: tempoMinutos,
+      valorFinal: valorFinal,
+      canalNome: canalNome,
+      formaPagamento: formaPagamento,
+      validadeDias: validadeDias,
+      quantidadePecas: quantidadePecas,
+      valorUnitario: valorUnitario,
+      alturaMm: alturaMm,
+      pesoGramas: pesoGramas,
+      thumbnailBytes: thumbnailBytes ?? this.thumbnailBytes,
+      vendaId: vendaId ?? this.vendaId,
+      codigoOrcamento: codigoOrcamento ?? this.codigoOrcamento,
+      clienteNome: clienteNome ?? this.clienteNome,
+      publicQuoteId: publicQuoteId ?? this.publicQuoteId,
+      statusOrcamento: statusOrcamento,
+    );
+  }
 
   String? get alturaFormatadaCm {
     if (alturaMm == null || alturaMm! <= 0) return null;
@@ -110,6 +151,8 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
         'vu': double.parse(data.valorUnitario!.toStringAsFixed(2)),
       if (data.alturaMm != null && data.alturaMm! > 0)
         'h': double.parse(data.alturaMm!.toStringAsFixed(1)),
+      if (data.pesoGramas != null && data.pesoGramas! > 0)
+        'g': double.parse(data.pesoGramas!.toStringAsFixed(2)),
       'fp': data.formaPagamento,
       'val': data.validadeDias,
     };
@@ -118,11 +161,42 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
   }
 
   /// Copia e exibe o link compartilhável do orçamento ao cliente.
+  /// Quando conectado ao Firebase, publica uma proposta interativa curta (`/orcamento?id=...`)
+  /// com foto da peça e botões Aprovar/Recusar sincronizados com o ERP.
   static Future<void> shareViaLink(
     BuildContext context,
-    QuoteExportData data,
-  ) async {
-    final link = buildShareableLink(data);
+    QuoteExportData data, {
+    Future<QuoteExportData> Function()? onPrepareInteractiveLink,
+  }) async {
+    var effectiveData = data;
+    if (onPrepareInteractiveLink != null) {
+      try {
+        effectiveData = await onPrepareInteractiveLink();
+      } catch (_) {}
+    }
+
+    final published = await PublicQuoteService.publishInteractiveQuote(
+      projeto: effectiveData.projeto,
+      materiaisResumo: effectiveData.materiaisResumo,
+      tempoMinutos: effectiveData.tempoMinutos,
+      valorFinal: effectiveData.valorFinal,
+      canalNome: effectiveData.canalNome,
+      formaPagamento: effectiveData.formaPagamento,
+      validadeDias: effectiveData.validadeDias,
+      quantidadePecas: effectiveData.quantidadePecas,
+      valorUnitario: effectiveData.valorUnitario,
+      alturaMm: effectiveData.alturaMm,
+      pesoGramas: effectiveData.pesoGramas,
+      thumbnailBytes: effectiveData.thumbnailBytes,
+      vendaId: effectiveData.vendaId,
+      codigoOrcamento: effectiveData.codigoOrcamento,
+      clienteNome: effectiveData.clienteNome,
+      existingPublicQuoteId: effectiveData.publicQuoteId,
+      initialStatus: effectiveData.statusOrcamento,
+    );
+
+    final isInteractive = published != null && published.isInteractiveCloud;
+    final link = published?.url ?? buildShareableLink(effectiveData);
     await Clipboard.setData(ClipboardData(text: link));
 
     if (!context.mounted) return;
@@ -137,19 +211,47 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
         final summaryColor = isDark ? Colors.white : const Color(0xFF1E1B4B);
 
         return AlertDialog(
-          title: const Row(
+          title: Row(
             children: [
-              Icon(Icons.link_rounded, color: Color(0xFF22D3EE)),
-              SizedBox(width: 8),
-              Expanded(child: Text('Link do Orçamento')),
+              Icon(
+                isInteractive ? Icons.verified_rounded : Icons.link_rounded,
+                color: isInteractive ? const Color(0xFF10B981) : const Color(0xFF22D3EE),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(isInteractive ? 'Link Interativo do Orçamento' : 'Link do Orçamento'),
+              ),
             ],
           ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (isInteractive) ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF10B981).withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.4)),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.bolt_rounded, size: 16, color: Color(0xFF10B981)),
+                      SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Com foto, marca do estúdio e botões Aprovar/Recusar sincronizados ao vivo!',
+                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
               Text(
-                'Link copiado para a área de transferência. Apenas os dados comerciais finais são incluídos:',
+                'Link copiado para a área de transferência. Apenas os dados comerciais finais são exibidos ao cliente:',
                 style: TextStyle(fontSize: 13, color: subtitleColor),
               ),
               const SizedBox(height: 12),
@@ -172,7 +274,7 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
               ),
               const SizedBox(height: 12),
               Text(
-                'Resumo: ${data.projeto} • ${_currency.format(data.valorFinal)}',
+                'Resumo: ${effectiveData.projeto} • ${_currency.format(effectiveData.valorFinal)}',
                 style: TextStyle(
                   fontWeight: FontWeight.w700,
                   color: summaryColor,
@@ -196,6 +298,21 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
               },
               child: const Text('Copiar & Fechar'),
             ),
+            ElevatedButton.icon(
+              onPressed: () async {
+                final waText =
+                    'Olá! Segue a proposta interativa do seu orçamento de impressão 3D (*${effectiveData.projeto}* — ${_currency.format(effectiveData.valorFinal)}):\n$link\n\nVocê pode visualizar os detalhes e aprovar direto pelo link!';
+                final uri = Uri.parse('https://wa.me/?text=${Uri.encodeComponent(waText)}');
+                await launchUrl(uri, mode: LaunchMode.externalApplication);
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              icon: const Icon(Icons.chat_rounded, size: 17),
+              label: const Text('Enviar no WhatsApp'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF16A34A),
+                foregroundColor: Colors.white,
+              ),
+            ),
           ],
         );
       },
@@ -205,15 +322,33 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
   /// Gera e abre/baixa o PDF comercial do orçamento para o cliente.
   static Future<void> exportPdf(
     BuildContext context,
-    QuoteExportData data,
-  ) async {
+    QuoteExportData data, {
+    String? overrideCompanyName,
+    Uint8List? overrideCompanyLogoBytes,
+    List<Map<String, String>>? overrideSocials,
+  }) async {
     final company = await CompanySettingsService.load();
+    final empresaNome = (overrideCompanyName != null && overrideCompanyName.trim().isNotEmpty)
+        ? overrideCompanyName.trim()
+        : company.empresaNome;
+    final logoBytes = overrideCompanyLogoBytes ?? company.logoBytes;
+    final activeSocialsList = overrideSocials ??
+        company.activeSocials
+            .map((s) => {'key': s.key, 'label': s.label, 'handle': s.handle.trim()})
+            .toList();
+
     final doc = pw.Document();
     final agora = DateFormat('dd/MM/yyyy HH:mm').format(DateTime.now());
     final validade = DateFormat('dd/MM/yyyy')
         .format(DateTime.now().add(Duration(days: data.validadeDias)));
-    final pw.MemoryImage? logoImage =
-        company.logoBytes != null ? pw.MemoryImage(company.logoBytes!) : null;
+    pw.MemoryImage? logoImage;
+    if (logoBytes != null && logoBytes.isNotEmpty) {
+      try {
+        logoImage = pw.MemoryImage(logoBytes);
+      } catch (_) {
+        logoImage = null;
+      }
+    }
     pw.MemoryImage? thumbImage;
     if (data.thumbnailBytes != null && data.thumbnailBytes!.isNotEmpty) {
       try {
@@ -291,7 +426,7 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
                                 ),
                                 pw.SizedBox(height: 4),
                                 pw.Text(
-                                  company.empresaNome,
+                                  empresaNome,
                                   style: pw.TextStyle(
                                     color: PdfColor.fromHex('#E0E7FF'),
                                     fontSize: 12,
@@ -418,23 +553,23 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
                   pw.Spacer(),
                   pw.Divider(color: PdfColor.fromHex('#E2E8F0')),
                   pw.SizedBox(height: 8),
-                  if (company.activeSocials.isNotEmpty) ...[
+                  if (activeSocialsList.isNotEmpty) ...[
                     pw.Wrap(
                       spacing: 14,
                       runSpacing: 6,
-                      children: company.activeSocials.map((s) {
+                      children: activeSocialsList.map((s) {
                         return pw.Row(
                           mainAxisSize: pw.MainAxisSize.min,
                           crossAxisAlignment: pw.CrossAxisAlignment.center,
                           children: [
                             pw.SvgImage(
-                              svg: _socialSvgIcon(s.key),
+                              svg: _socialSvgIcon(s['key'] ?? ''),
                               width: 12,
                               height: 12,
                             ),
                             pw.SizedBox(width: 4),
                             pw.Text(
-                              s.handle.trim(),
+                              (s['handle'] ?? '').trim(),
                               style: pw.TextStyle(
                                 fontSize: 9.5,
                                 fontWeight: pw.FontWeight.bold,
@@ -448,7 +583,7 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
                     pw.SizedBox(height: 6),
                   ],
                   pw.Text(
-                    '${company.empresaNome} • Orçamento válido por ${data.validadeDias} dias.',
+                    '$empresaNome • Orçamento válido por ${data.validadeDias} dias.',
                     style: pw.TextStyle(fontSize: 9.5, color: PdfColor.fromHex('#64748B')),
                   ),
                 ],
@@ -512,8 +647,9 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
   /// Exibe o menu inferior de compartilhamento (WhatsApp, .PDF e Link).
   static Future<void> showExportBottomSheet(
     BuildContext context,
-    QuoteExportData exportData,
-  ) async {
+    QuoteExportData exportData, {
+    Future<QuoteExportData> Function()? onPrepareInteractiveLink,
+  }) async {
     await showModalBottomSheet(
       context: context,
       shape: const RoundedRectangleBorder(
@@ -574,7 +710,11 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
                     child: ElevatedButton.icon(
                       onPressed: () {
                         Navigator.pop(ctx);
-                        shareViaLink(context, exportData);
+                        shareViaLink(
+                          context,
+                          exportData,
+                          onPrepareInteractiveLink: onPrepareInteractiveLink,
+                        );
                       },
                       icon: const Icon(Icons.link_rounded, size: 18),
                       label: const Text('Link'),

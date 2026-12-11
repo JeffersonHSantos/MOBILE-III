@@ -233,7 +233,7 @@ class DbHelper {
     final path = join(await getDatabasesPath(), 'app_faculdade_v3.db');
     _authDb = await openDatabase(
       path,
-      version: 6,
+      version: 7,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -260,7 +260,7 @@ class DbHelper {
 
     _db = await openDatabase(
       path,
-      version: 6,
+      version: 7,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -447,7 +447,10 @@ class DbHelper {
         statusProducao TEXT DEFAULT 'ORCAMENTO',
         observacoes TEXT,
         filamentosJson TEXT,
-        insumosJson TEXT
+        insumosJson TEXT,
+        thumbnailBase64 TEXT,
+        publicQuoteId TEXT,
+        clientFeedback TEXT
       )
     ''');
 
@@ -539,6 +542,17 @@ class DbHelper {
       } catch (_) {}
       try {
         await db.execute('ALTER TABLE produtos ADD COLUMN fichaTecnicaJson TEXT');
+      } catch (_) {}
+    }
+    if (oldVersion < 7) {
+      try {
+        await db.execute('ALTER TABLE vendas ADD COLUMN thumbnailBase64 TEXT');
+      } catch (_) {}
+      try {
+        await db.execute('ALTER TABLE vendas ADD COLUMN publicQuoteId TEXT');
+      } catch (_) {}
+      try {
+        await db.execute('ALTER TABLE vendas ADD COLUMN clientFeedback TEXT');
       } catch (_) {}
     }
   }

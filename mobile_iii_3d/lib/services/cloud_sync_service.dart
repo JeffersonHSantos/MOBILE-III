@@ -85,6 +85,22 @@ class WorkspaceInvite {
   });
 }
 
+class ClientQuoteDecisionEvent {
+  final String vendaId;
+  final String codigoOrcamento;
+  final String status; // APROVADO | RECUSADO
+  final String feedback;
+  final DateTime timestamp;
+
+  const ClientQuoteDecisionEvent({
+    required this.vendaId,
+    required this.codigoOrcamento,
+    required this.status,
+    required this.feedback,
+    required this.timestamp,
+  });
+}
+
 /// Sincronização híbrida (offline-first) baseada em Estúdio Compartilhado (`workspaces/{workspaceId}`).
 ///
 /// Estrutura na nuvem (protegida por `firestore.rules`):
@@ -99,6 +115,7 @@ class CloudSyncService {
   static final ValueNotifier<String?> statusMessage = ValueNotifier(null);
   static final ValueNotifier<WorkspaceInfo?> activeWorkspace = ValueNotifier(null);
   static final ValueNotifier<int> dataVersion = ValueNotifier(0);
+  static final ValueNotifier<ClientQuoteDecisionEvent?> lastClientQuoteEvent = ValueNotifier(null);
 
   /// Código de convite capturado de um link `/convite?c=3D-XXXXXX` antes do login.
   static String? pendingInviteCode;
@@ -109,6 +126,7 @@ class CloudSyncService {
   static bool _isSyncing = false;
   static String? _lastLocalChangeToken;
   static StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _workspaceSub;
+  static final Map<String, StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>> _publicQuoteSubs = {};
 
   static String? get activeUid => _activeUid;
   static String? get activeWorkspaceId => _activeWorkspaceId;
@@ -240,7 +258,9 @@ _(Válido por 24 horas • uso único)_''';
     _unbindWriteHooks();
     await _workspaceSub?.cancel();
     _workspaceSub = null;
+    await _cancelPublicQuoteListeners();
     activeWorkspace.value = null;
+    lastClientQuoteEvent.value = null;
     CompanySettingsService.setActiveUserScope(null);
     await DbHelper.setActiveUserScope(null);
     status.value = CloudSyncStatus.localOnly;
@@ -447,6 +467,7 @@ _(Válido por 24 horas • uso único)_''';
       }
 
       _listenWorkspaceUpdates(targetWsId);
+      unawaited(refreshPublicQuoteListeners());
 
       status.value = CloudSyncStatus.synced;
       lastSyncedAt.value = DateTime.now();
@@ -487,6 +508,7 @@ _(Válido por 24 horas • uso único)_''';
             lastSyncedAt.value = DateTime.now();
             status.value = CloudSyncStatus.synced;
             dataVersion.value++;
+            unawaited(refreshPublicQuoteListeners());
           } catch (e) {
             debugPrint('Aviso no pull em tempo real: $e');
           }
@@ -547,6 +569,7 @@ _(Válido por 24 horas • uso único)_''';
       statusMessage.value =
           'Estúdio "${activeWorkspace.value?.name ?? '3D'}" sincronizado na nuvem.';
       dataVersion.value++;
+      unawaited(refreshPublicQuoteListeners());
       return true;
     } catch (e) {
       _handleFirestoreError(e, 'syncNow');
@@ -908,5 +931,116 @@ _(Válido por 24 horas • uso único)_''';
     } catch (e) {
       return 'Não foi possível sair do estúdio: $e';
     }
+  }
+
+  // ==========================================
+  // RESPOSTA DO CLIENTE EM TEMPO REAL (PUBLIC QUOTES)
+  // ==========================================
+  static Future<void> _cancelPublicQuoteListeners() async {
+    for (final sub in _publicQuoteSubs.values) {
+      await sub.cancel();
+    }
+    _publicQuoteSubs.clear();
+  }
+
+  /// Monitora em tempo real todos os orçamentos PENDENTES com link público ativo.
+  /// Quando o cliente aprova ou recusa no celular, move automaticamente para Aprovados/Recusados.
+  static Future<void> refreshPublicQuoteListeners() async {
+    if (!isCloudEnabledForUser || !canEditCurrentWorkspace) {
+      await _cancelPublicQuoteListeners();
+      return;
+    }
+
+    try {
+      final vendas = await DbHelper.getAll('vendas');
+      final activePending = <String, String>{};
+      for (final v in vendas) {
+        final statusOrc = (v['statusOrcamento'] ?? 'PENDENTE').toString().toUpperCase();
+        final pqId = (v['publicQuoteId'] ?? '').toString().trim();
+        final vendaId = (v['id'] ?? '').toString().trim();
+        if (statusOrc == 'PENDENTE' && pqId.isNotEmpty && vendaId.isNotEmpty) {
+          activePending[pqId] = vendaId;
+        }
+      }
+
+      // Cancela listeners de orçamentos que não estão mais pendentes
+      final toRemove = _publicQuoteSubs.keys.where((k) => !activePending.containsKey(k)).toList();
+      for (final key in toRemove) {
+        await _publicQuoteSubs.remove(key)?.cancel();
+      }
+
+      for (final entry in activePending.entries) {
+        final pqId = entry.key;
+        final vendaId = entry.value;
+        if (_publicQuoteSubs.containsKey(pqId)) continue;
+
+        final sub = FirebaseFirestore.instance
+            .collection('public_quotes')
+            .doc(pqId)
+            .snapshots()
+            .listen(
+          (snap) async {
+            if (!snap.exists || snap.data() == null) return;
+            final data = snap.data()!;
+            final remoteStatus = (data['status'] ?? 'PENDENTE').toString().toUpperCase();
+            if (remoteStatus != 'APROVADO' && remoteStatus != 'RECUSADO') return;
+
+            final applied = await applyClientDecisionLocally(
+              vendaId: vendaId,
+              newStatus: remoteStatus,
+              clientName: data['clientDecisionBy']?.toString(),
+              note: data['clientDecisionNote']?.toString(),
+            );
+            if (applied) {
+              await _publicQuoteSubs.remove(pqId)?.cancel();
+            }
+          },
+          onError: (Object e) {
+            debugPrint('Aviso listener proposta pública ($pqId): $e');
+          },
+        );
+        _publicQuoteSubs[pqId] = sub;
+      }
+    } catch (e) {
+      debugPrint('Aviso ao atualizar listeners de propostas públicas: $e');
+    }
+  }
+
+  /// Aplica a decisão do cliente (`APROVADO` / `RECUSADO`) sobre o orçamento pendente no ERP.
+  static Future<bool> applyClientDecisionLocally({
+    required String vendaId,
+    required String newStatus,
+    String? clientName,
+    String? note,
+  }) async {
+    final normalized = newStatus.trim().toUpperCase();
+    if (normalized != 'APROVADO' && normalized != 'RECUSADO') return false;
+
+    final venda = await DbHelper.getById('vendas', vendaId);
+    if (venda == null) return false;
+    final currentStatus = (venda['statusOrcamento'] ?? 'PENDENTE').toString().toUpperCase();
+    if (currentStatus != 'PENDENTE') return false;
+
+    final cleanName = (clientName ?? '').trim();
+    final cleanNote = (note ?? '').trim();
+    final actionWord = normalized == 'APROVADO' ? 'Aprovado' : 'Recusado';
+    final whoPart = cleanName.isNotEmpty ? ' ($cleanName)' : '';
+    final notePart = cleanNote.isNotEmpty ? ': $cleanNote' : '';
+    final feedback = '$actionWord pelo cliente via link$whoPart$notePart';
+
+    final updated = Map<String, dynamic>.from(venda);
+    updated['statusOrcamento'] = normalized;
+    updated['clientFeedback'] = feedback;
+    await DbHelper.update('vendas', updated, vendaId);
+
+    lastClientQuoteEvent.value = ClientQuoteDecisionEvent(
+      vendaId: vendaId,
+      codigoOrcamento: (venda['codigoOrcamento'] ?? 'Orçamento').toString(),
+      status: normalized,
+      feedback: feedback,
+      timestamp: DateTime.now(),
+    );
+    dataVersion.value++;
+    return true;
   }
 }
