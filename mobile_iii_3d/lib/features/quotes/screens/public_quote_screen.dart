@@ -152,6 +152,8 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
       materiaisResumo: quote.materiaisResumo,
       tempoMinutos: quote.tempoMinutos,
       valorFinal: quote.valorFinal,
+      valorOriginalSemDesconto: quote.valorOriginalSemDesconto,
+      kitItems: quote.kitItems,
       canalNome: quote.canalNome,
       formaPagamento: quote.formaPagamento,
       validadeDias: quote.validadeDias,
@@ -161,6 +163,7 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
       pesoGramas: quote.pesoGramas,
       thumbnailBytes: quote.thumbnailBytes,
       codigoOrcamento: quote.codigoOrcamento,
+      clienteNome: quote.clienteNome,
     );
 
     await QuoteExportService.exportPdf(
@@ -582,6 +585,79 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
         ),
         const SizedBox(height: 16),
 
+        // 1.5 ITENS DO CONJUNTO / KIT (quando aplicável)
+        if (quote.kitItems.isNotEmpty) ...[
+          Card(
+            key: const Key('card_public_quote_kit_items'),
+            margin: const EdgeInsets.only(bottom: 16),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.inventory_2_rounded, size: 18, color: AppColors.primary),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Peças incluídas neste Conjunto',
+                          style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                      AppStatusBadge(
+                        label: '${quote.kitItems.fold<int>(0, (s, i) => s + i.quantidade)} itens',
+                        color: AppColors.primary,
+                        compact: true,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  for (int i = 0; i < quote.kitItems.length; i++) ...[
+                    if (i > 0) Divider(height: 12, color: context.appBorder),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: context.appTint(AppColors.primary),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '${quote.kitItems[i].quantidade}x',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 12,
+                              color: context.appPrimary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            quote.kitItems[i].nome,
+                            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                          ),
+                        ),
+                        Text(
+                          _currency.format(quote.kitItems[i].subtotal),
+                          style: tabularStyle(
+                            TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: context.appTextSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+
         // 2. GRADE BENTO DE ESPECIFICAÇÕES DO PEDIDO
         LayoutBuilder(
           builder: (context, constraints) {
@@ -636,6 +712,18 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
                           ),
                         ),
                         const SizedBox(height: 4),
+                        if (quote.valorOriginalSemDesconto != null &&
+                            quote.valorOriginalSemDesconto! > quote.valorFinal + 0.01) ...[
+                          Text(
+                            'De ${_currency.format(quote.valorOriginalSemDesconto!)} • Economia de ${_currency.format(quote.valorOriginalSemDesconto! - quote.valorFinal)} no conjunto',
+                            style: const TextStyle(
+                              color: Color(0xFF34D399),
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                        ],
                         Text(
                           quote.quantidadePecas > 1 && unitValue != null
                               ? '${quote.quantidadePecas}x de ${_currency.format(unitValue)} (${quote.formaPagamento})'

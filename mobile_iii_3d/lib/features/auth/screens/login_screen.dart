@@ -643,6 +643,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             children: [
                               Expanded(
                                 child: _SocialLoginButton(
+                                  key: const Key('btn_social_google'),
                                   icon: const GoogleBrandIcon(size: 19),
                                   label: 'Google',
                                   onPressed: _isLoading
@@ -656,7 +657,11 @@ class _LoginScreenState extends State<LoginScreen> {
                               const SizedBox(width: 10),
                               Expanded(
                                 child: _SocialLoginButton(
-                                  icon: const AppleBrandIcon(size: 19),
+                                  key: const Key('btn_social_apple'),
+                                  icon: AppleBrandIcon(
+                                    size: 19,
+                                    color: context.isDark ? Colors.white : const Color(0xFF111827),
+                                  ),
                                   label: 'Apple',
                                   onPressed: _isLoading
                                       ? null
@@ -669,7 +674,11 @@ class _LoginScreenState extends State<LoginScreen> {
                               const SizedBox(width: 10),
                               Expanded(
                                 child: _SocialLoginButton(
-                                  icon: const GitHubBrandIcon(size: 19),
+                                  key: const Key('btn_social_github'),
+                                  icon: GitHubBrandIcon(
+                                    size: 19,
+                                    color: context.isDark ? Colors.white : const Color(0xFF181717),
+                                  ),
                                   label: 'GitHub',
                                   onPressed: _isLoading
                                       ? null
@@ -686,9 +695,9 @@ class _LoginScreenState extends State<LoginScreen> {
                             alignment: WrapAlignment.center,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              const Text(
+                              Text(
                                 'Ainda não tem conta?',
-                                style: TextStyle(color: Color(0xFF64748B), fontSize: 13),
+                                style: TextStyle(color: context.appTextSecondary, fontSize: 13),
                               ),
                               TextButton(
                                 key: const Key('btn_ir_para_cadastro'),
@@ -732,6 +741,7 @@ class _SocialLoginButton extends StatelessWidget {
   final VoidCallback? onPressed;
 
   const _SocialLoginButton({
+    super.key,
     required this.icon,
     required this.label,
     required this.onPressed,
@@ -739,12 +749,17 @@ class _SocialLoginButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = context.isDark;
     return OutlinedButton(
       onPressed: onPressed,
       style: OutlinedButton.styleFrom(
-        backgroundColor: context.isDark ? AppColors.darkSurfaceAlt : Colors.white,
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
-        side: BorderSide(color: context.appBorder),
+        backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+        foregroundColor: isDark ? Colors.white : const Color(0xFF0F172A),
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+        side: BorderSide(
+          color: isDark ? const Color(0xFF475569) : const Color(0xFFCBD5E1),
+          width: 1.2,
+        ),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),
       child: FittedBox(
@@ -757,8 +772,8 @@ class _SocialLoginButton extends StatelessWidget {
             Text(
               label,
               style: TextStyle(
-                color: context.appTextPrimary,
-                fontWeight: FontWeight.w600,
+                color: isDark ? Colors.white : const Color(0xFF0F172A),
+                fontWeight: FontWeight.w700,
                 fontSize: 13,
               ),
             ),

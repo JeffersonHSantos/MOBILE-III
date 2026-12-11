@@ -1239,6 +1239,8 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                 'canalNome': (canal['nome'] ?? 'Venda Direta').toString(),
                 'formaPagamento': (fp['nome'] ?? 'Pix').toString(),
                 'valorMesaTotal': _precoCanalMesaExibido(calc),
+                'custoBaseUnitario': calc.custoUnitarioComFalha,
+                'custoBaseTotal': calc.custoComMargemFalha,
                 'margemLucro': _margemLucro,
                 'taxaFalha': _taxaFalha,
                 'modoArredondamento': _modoArredondamento.name,
@@ -1354,7 +1356,6 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
     PricingCalculationResult calc,
     QuoteExportData baseData,
   ) async {
-    if (!CloudSyncService.isCloudEnabledForUser) return baseData;
     final vendaId = 'venda_${DateTime.now().millisecondsSinceEpoch}';
     final stamp = DateTime.now().millisecondsSinceEpoch.toString();
     final numOrc = stamp.substring(stamp.length - 6);
@@ -1409,6 +1410,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
       if (ImagePasteService.encodeBase64IfValid(_thumbnailBytes) != null)
         'thumbnailBase64': ImagePasteService.encodeBase64IfValid(_thumbnailBytes),
     });
+    CloudSyncService.dataVersion.value++;
 
     return baseData.copyWith(vendaId: vendaId, codigoOrcamento: codigo);
   }
@@ -3090,50 +3092,62 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Row(
-                      children: [
-                        Icon(Icons.track_changes_rounded, color: Color(0xFFF59E0B), size: 18),
-                        SizedBox(width: 8),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'ROI (PAYBACK)',
-                              style: TextStyle(
+                    const Expanded(
+                      child: Row(
+                        children: [
+                          Icon(Icons.track_changes_rounded, color: Color(0xFFF59E0B), size: 18),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'ROI (PAYBACK)',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                Text(
+                                  'Pague a impressora vendendo:',
+                                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerRight,
+                            child: Text(
+                              paybackUnidades > 0 ? '$paybackUnidades UNID.' : '-',
+                              style: const TextStyle(
                                 color: Colors.white,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w800,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w900,
                               ),
                             ),
+                          ),
+                          if (isLoteMesa && paybackMesas > 0)
                             Text(
-                              'Pague a impressora vendendo:',
-                              style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                              '($paybackMesas ${paybackMesas == 1 ? "mesa" : "mesas"})',
+                              style: const TextStyle(
+                                color: Color(0xFFF59E0B),
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text(
-                          paybackUnidades > 0 ? '$paybackUnidades UNID.' : '-',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 17,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                        if (isLoteMesa && paybackMesas > 0)
-                          Text(
-                            '($paybackMesas ${paybackMesas == 1 ? "mesa" : "mesas"})',
-                            style: const TextStyle(
-                              color: Color(0xFFF59E0B),
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -3165,10 +3179,16 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                         const SizedBox(width: 8),
                         Expanded(
                           child: OutlinedButton.icon(
-                            onPressed: () => QuoteExportService.shareViaLink(
-                              context,
-                              _buildExportData(calc),
-                            ),
+                            key: const Key('btn_pricing_share_link'),
+                            onPressed: () {
+                              final data = _buildExportData(calc);
+                              QuoteExportService.shareViaLink(
+                                context,
+                                data,
+                                onPrepareInteractiveLink: () =>
+                                    _garantirOrcamentoParaLinkInterativo(calc, data),
+                              );
+                            },
                             icon: const Icon(Icons.link_rounded, size: 15, color: Color(0xFF38BDF8)),
                             label: const Text('Link', style: TextStyle(fontSize: 11.5, color: Colors.white)),
                             style: OutlinedButton.styleFrom(

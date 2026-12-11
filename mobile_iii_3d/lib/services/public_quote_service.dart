@@ -10,6 +10,34 @@ import 'cloud_sync_service.dart';
 import 'company_settings_service.dart';
 import 'image_paste_service.dart';
 
+class PublicQuoteKitItem {
+  final String nome;
+  final int quantidade;
+  final double precoUnitario;
+
+  const PublicQuoteKitItem({
+    required this.nome,
+    required this.quantidade,
+    required this.precoUnitario,
+  });
+
+  double get subtotal => precoUnitario * quantidade;
+
+  Map<String, dynamic> toMap() => {
+        'nome': nome,
+        'quantidade': quantidade,
+        'precoUnitario': double.parse(precoUnitario.toStringAsFixed(2)),
+      };
+
+  static PublicQuoteKitItem fromMap(Map<String, dynamic> map) {
+    return PublicQuoteKitItem(
+      nome: (map['nome'] ?? 'Peça 3D').toString(),
+      quantidade: ((map['quantidade'] as num?)?.toInt() ?? 1).clamp(1, 9999),
+      precoUnitario: (map['precoUnitario'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
 /// Modelo comercial público (sem custos internos) exibido na página `/orcamento`.
 /// Suporta tanto propostas interativas do Firebase (`?id=...`) quanto links offline (`?q=...`).
 class PublicQuoteData {
@@ -21,6 +49,8 @@ class PublicQuoteData {
   final double? pesoGramas;
   final int tempoMinutos;
   final double valorFinal;
+  final double? valorOriginalSemDesconto;
+  final List<PublicQuoteKitItem> kitItems;
   final int quantidadePecas;
   final double? valorUnitario;
   final double? alturaMm;
@@ -48,6 +78,8 @@ class PublicQuoteData {
     this.pesoGramas,
     required this.tempoMinutos,
     required this.valorFinal,
+    this.valorOriginalSemDesconto,
+    this.kitItems = const [],
     this.quantidadePecas = 1,
     this.valorUnitario,
     this.alturaMm,
@@ -104,6 +136,8 @@ class PublicQuoteData {
       pesoGramas: pesoGramas,
       tempoMinutos: tempoMinutos,
       valorFinal: valorFinal,
+      valorOriginalSemDesconto: valorOriginalSemDesconto,
+      kitItems: kitItems,
       quantidadePecas: quantidadePecas,
       valorUnitario: valorUnitario,
       alturaMm: alturaMm,
@@ -151,6 +185,16 @@ class PublicQuoteData {
       }
     }
 
+    final kitItems = <PublicQuoteKitItem>[];
+    final rawKit = map['kitItems'];
+    if (rawKit is List) {
+      for (final item in rawKit) {
+        if (item is Map) {
+          kitItems.add(PublicQuoteKitItem.fromMap(Map<String, dynamic>.from(item)));
+        }
+      }
+    }
+
     final qtd = ((map['quantidadePecas'] as num?)?.toInt() ?? 1).clamp(1, 9999);
     return PublicQuoteData(
       id: docId,
@@ -161,6 +205,8 @@ class PublicQuoteData {
       pesoGramas: (map['pesoGramas'] as num?)?.toDouble(),
       tempoMinutos: (map['tempoMinutos'] as num?)?.toInt() ?? 0,
       valorFinal: valor,
+      valorOriginalSemDesconto: (map['valorOriginalSemDesconto'] as num?)?.toDouble(),
+      kitItems: kitItems,
       quantidadePecas: qtd,
       valorUnitario: (map['valorUnitario'] as num?)?.toDouble(),
       alturaMm: (map['alturaMm'] as num?)?.toDouble(),
@@ -274,6 +320,8 @@ class PublicQuoteService {
     required String materiaisResumo,
     required int tempoMinutos,
     required double valorFinal,
+    double? valorOriginalSemDesconto,
+    List<PublicQuoteKitItem> kitItems = const [],
     required String canalNome,
     required String formaPagamento,
     int validadeDias = 15,
@@ -340,6 +388,10 @@ class PublicQuoteService {
         'pesoGramas': pesoGramas != null && pesoGramas > 0 ? double.parse(pesoGramas.toStringAsFixed(2)) : null,
         'tempoMinutos': tempoMinutos,
         'valorFinal': double.parse(valorFinal.toStringAsFixed(2)),
+        if (valorOriginalSemDesconto != null && valorOriginalSemDesconto > valorFinal)
+          'valorOriginalSemDesconto': double.parse(valorOriginalSemDesconto.toStringAsFixed(2)),
+        if (kitItems.isNotEmpty)
+          'kitItems': kitItems.map((e) => e.toMap()).toList(),
         'quantidadePecas': quantidadePecas.clamp(1, 9999),
         'valorUnitario': (valorUnitario != null && quantidadePecas > 1)
             ? double.parse(valorUnitario.toStringAsFixed(2))

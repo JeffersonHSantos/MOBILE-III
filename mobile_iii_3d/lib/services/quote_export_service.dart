@@ -14,6 +14,8 @@ class QuoteExportData {
   final String materiaisResumo;
   final int tempoMinutos;
   final double valorFinal;
+  final double? valorOriginalSemDesconto;
+  final List<PublicQuoteKitItem> kitItems;
   final String canalNome;
   final String formaPagamento;
   final int validadeDias;
@@ -33,6 +35,8 @@ class QuoteExportData {
     required this.materiaisResumo,
     required this.tempoMinutos,
     required this.valorFinal,
+    this.valorOriginalSemDesconto,
+    this.kitItems = const [],
     required this.canalNome,
     required this.formaPagamento,
     this.validadeDias = 15,
@@ -60,6 +64,8 @@ class QuoteExportData {
       materiaisResumo: materiaisResumo,
       tempoMinutos: tempoMinutos,
       valorFinal: valorFinal,
+      valorOriginalSemDesconto: valorOriginalSemDesconto,
+      kitItems: kitItems,
       canalNome: canalNome,
       formaPagamento: formaPagamento,
       validadeDias: validadeDias,
@@ -104,13 +110,20 @@ class QuoteExportService {
         : '';
     final alturaCm = data.alturaFormatadaCm;
     final linhaTamanho = alturaCm != null ? '\n*Tamanho aproximado (altura):* $alturaCm' : '';
+    final linhasKit = data.kitItems.isNotEmpty
+        ? '\n*Itens do Conjunto:*\n${data.kitItems.map((i) => '  • ${i.quantidade}x ${i.nome}').join('\n')}'
+        : '';
+    final linhaDesconto = (data.valorOriginalSemDesconto != null &&
+            data.valorOriginalSemDesconto! > data.valorFinal + 0.01)
+        ? '\n*De:* ~${_currency.format(data.valorOriginalSemDesconto!)}~ (Economia de ${_currency.format(data.valorOriginalSemDesconto! - data.valorFinal)})'
+        : '';
     return '''*ORÇAMENTO DE IMPRESSÃO 3D*
 ━━━━━━━━━━━━━━━━━━━━
-*Projeto:* ${data.projeto}$linhaQtd$linhaTamanho
+*Projeto:* ${data.projeto}$linhasKit$linhaQtd$linhaTamanho
 *Material/Cores:* ${data.materiaisResumo.isEmpty ? 'Conforme especificação' : data.materiaisResumo}
 *Tempo estimado de produção:* $tempo
 *Forma de pagamento:* ${data.formaPagamento} (${data.canalNome})
-━━━━━━━━━━━━━━━━━━━━
+━━━━━━━━━━━━━━━━━━━━$linhaDesconto
 *Valor Final:* $valor
 _Validade do orçamento: ${data.validadeDias} dias._''';
   }
@@ -139,7 +152,7 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
     );
   }
 
-  /// Gera link compartilhável com os dados públicos do orçamento.
+  /// Gera link compartilhável com os dados públicos do orçamento (fallback offline).
   static String buildShareableLink(QuoteExportData data) {
     final payload = {
       'p': data.projeto,
@@ -169,9 +182,12 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
     Future<QuoteExportData> Function()? onPrepareInteractiveLink,
   }) async {
     var effectiveData = data;
+    bool autoSavedPending = false;
     if (onPrepareInteractiveLink != null) {
       try {
-        effectiveData = await onPrepareInteractiveLink();
+        final prepared = await onPrepareInteractiveLink();
+        autoSavedPending = data.vendaId == null && prepared.vendaId != null;
+        effectiveData = prepared;
       } catch (_) {}
     }
 
@@ -180,6 +196,8 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
       materiaisResumo: effectiveData.materiaisResumo,
       tempoMinutos: effectiveData.tempoMinutos,
       valorFinal: effectiveData.valorFinal,
+      valorOriginalSemDesconto: effectiveData.valorOriginalSemDesconto,
+      kitItems: effectiveData.kitItems,
       canalNome: effectiveData.canalNome,
       formaPagamento: effectiveData.formaPagamento,
       validadeDias: effectiveData.validadeDias,
@@ -229,20 +247,26 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
             children: [
               if (isInteractive) ...[
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   decoration: BoxDecoration(
                     color: const Color(0xFF10B981).withValues(alpha: 0.14),
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.4)),
                   ),
-                  child: const Row(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(Icons.bolt_rounded, size: 16, color: Color(0xFF10B981)),
-                      SizedBox(width: 6),
+                      const Padding(
+                        padding: EdgeInsets.only(top: 1),
+                        child: Icon(Icons.bolt_rounded, size: 16, color: Color(0xFF10B981)),
+                      ),
+                      const SizedBox(width: 6),
                       Expanded(
                         child: Text(
-                          'Com foto, marca do estúdio e botões Aprovar/Recusar sincronizados ao vivo!',
-                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                          autoSavedPending && effectiveData.codigoOrcamento != null
+                              ? 'Salvo automaticamente em Orçamentos (Pendentes) como ${effectiveData.codigoOrcamento}! Quando o cliente aprovar ou recusar, o status muda sozinho.'
+                              : 'Com foto, marca do estúdio e botões Aprovar/Recusar sincronizados ao vivo!',
+                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, height: 1.35),
                         ),
                       ),
                     ],
@@ -319,9 +343,8 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
     );
   }
 
-  /// Gera e abre/baixa o PDF comercial do orçamento para o cliente.
-  static Future<void> exportPdf(
-    BuildContext context,
+  /// Gera os bytes do PDF comercial executivo (testável isoladamente).
+  static Future<Uint8List> buildPdfBytes(
     QuoteExportData data, {
     String? overrideCompanyName,
     Uint8List? overrideCompanyLogoBytes,
@@ -338,9 +361,11 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
             .toList();
 
     final doc = pw.Document();
-    final agora = DateFormat('dd/MM/yyyy HH:mm').format(DateTime.now());
+    final agora = DateFormat('dd/MM/yyyy').format(DateTime.now());
+    final horaAgora = DateFormat('HH:mm').format(DateTime.now());
     final validade = DateFormat('dd/MM/yyyy')
         .format(DateTime.now().add(Duration(days: data.validadeDias)));
+
     pw.MemoryImage? logoImage;
     if (logoBytes != null && logoBytes.isNotEmpty) {
       try {
@@ -358,233 +383,668 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
       }
     }
 
+    final navy = PdfColor.fromHex('#0F172A');
+    final slateDark = PdfColor.fromHex('#1E293B');
+    final indigo = PdfColor.fromHex('#4F46E5');
+    final indigoSoft = PdfColor.fromHex('#EEF2FF');
+    final cyan = PdfColor.fromHex('#06B6D4');
+    final cyanBright = PdfColor.fromHex('#22D3EE');
+    final emerald = PdfColor.fromHex('#10B981');
+    final surface = PdfColor.fromHex('#F8FAFC');
+    final surfaceAlt = PdfColor.fromHex('#F1F5F9');
+    final border = PdfColor.fromHex('#E2E8F0');
+    final textPrimary = PdfColor.fromHex('#0F172A');
+    final textMuted = PdfColor.fromHex('#64748B');
+
+    final hasDiscount = data.valorOriginalSemDesconto != null &&
+        data.valorOriginalSemDesconto! > data.valorFinal + 0.01;
+    final economia = hasDiscount ? (data.valorOriginalSemDesconto! - data.valorFinal) : 0.0;
+    final isKit = data.kitItems.isNotEmpty;
+    final clienteValido = data.clienteNome != null &&
+        data.clienteNome!.trim().isNotEmpty &&
+        !data.clienteNome!.toLowerCase().contains('avulso');
+
     doc.addPage(
       pw.Page(
         pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.all(32),
+        margin: const pw.EdgeInsets.all(28),
         build: (pw.Context ctx) {
           return pw.Stack(
             children: [
+              // Marca d'água sutil da empresa ao centro
               if (logoImage != null)
                 pw.Positioned.fill(
                   child: pw.Center(
                     child: pw.Opacity(
-                      opacity: 0.06,
+                      opacity: 0.045,
                       child: pw.Image(
                         logoImage,
-                        width: 280,
-                        height: 280,
+                        width: 260,
+                        height: 260,
                         fit: pw.BoxFit.contain,
                       ),
                     ),
                   ),
                 ),
+
               pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                crossAxisAlignment: pw.CrossAxisAlignment.stretch,
                 children: [
+                  // 1. FAIXA SUPERIOR DE IDENTIDADE + CABEÇALHO EXECUTIVO
                   pw.Container(
-                    padding: const pw.EdgeInsets.all(18),
                     decoration: pw.BoxDecoration(
-                      color: PdfColor.fromHex('#4F46E5'),
-                      borderRadius: pw.BorderRadius.circular(10),
+                      color: navy,
+                      borderRadius: pw.BorderRadius.circular(12),
                     ),
-                    child: pw.Row(
-                      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                    child: pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
                       children: [
                         pw.Row(
                           children: [
-                            if (logoImage != null) ...[
-                              pw.Container(
-                                width: 44,
-                                height: 44,
-                                alignment: pw.Alignment.center,
+                            pw.Expanded(
+                              flex: 3,
+                              child: pw.Container(
+                                height: 5,
                                 decoration: pw.BoxDecoration(
-                                  color: PdfColors.white,
-                                  borderRadius: pw.BorderRadius.circular(8),
-                                ),
-                                padding: const pw.EdgeInsets.all(3),
-                                child: pw.Center(
-                                  child: pw.Image(
-                                    logoImage,
-                                    fit: pw.BoxFit.contain,
-                                    alignment: pw.Alignment.center,
+                                  color: indigo,
+                                  borderRadius: const pw.BorderRadius.only(
+                                    topLeft: pw.Radius.circular(12),
                                   ),
                                 ),
                               ),
-                              pw.SizedBox(width: 12),
-                            ],
-                            pw.Column(
-                              crossAxisAlignment: pw.CrossAxisAlignment.start,
-                              children: [
-                                pw.Text(
-                                  'ORÇAMENTO DE IMPRESSÃO 3D',
-                                  style: pw.TextStyle(
-                                    color: PdfColors.white,
-                                    fontSize: 16,
-                                    fontWeight: pw.FontWeight.bold,
+                            ),
+                            pw.Expanded(
+                              flex: 2,
+                              child: pw.Container(
+                                height: 5,
+                                decoration: pw.BoxDecoration(
+                                  color: cyan,
+                                  borderRadius: const pw.BorderRadius.only(
+                                    topRight: pw.Radius.circular(12),
                                   ),
                                 ),
-                                pw.SizedBox(height: 4),
-                                pw.Text(
-                                  empresaNome,
-                                  style: pw.TextStyle(
-                                    color: PdfColor.fromHex('#E0E7FF'),
-                                    fontSize: 12,
-                                    fontWeight: pw.FontWeight.bold,
-                                  ),
-                                ),
-                              ],
+                              ),
                             ),
                           ],
                         ),
-                        pw.Column(
-                          crossAxisAlignment: pw.CrossAxisAlignment.end,
-                          children: [
-                            pw.Text(
-                              'Emissão: $agora',
-                              style: const pw.TextStyle(color: PdfColors.white, fontSize: 10),
-                            ),
-                            pw.Text(
-                              'Válido até: $validade',
-                              style: const pw.TextStyle(color: PdfColors.white, fontSize: 10),
-                            ),
-                          ],
+                        pw.Padding(
+                          padding: const pw.EdgeInsets.fromLTRB(18, 16, 18, 16),
+                          child: pw.Row(
+                            crossAxisAlignment: pw.CrossAxisAlignment.center,
+                            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                            children: [
+                              pw.Expanded(
+                                child: pw.Row(
+                                  crossAxisAlignment: pw.CrossAxisAlignment.center,
+                                  children: [
+                                    if (logoImage != null) ...[
+                                      pw.Container(
+                                        width: 48,
+                                        height: 48,
+                                        padding: const pw.EdgeInsets.all(4),
+                                        decoration: pw.BoxDecoration(
+                                          color: PdfColors.white,
+                                          borderRadius: pw.BorderRadius.circular(10),
+                                        ),
+                                        child: pw.Center(
+                                          child: pw.Image(logoImage, fit: pw.BoxFit.contain),
+                                        ),
+                                      ),
+                                      pw.SizedBox(width: 12),
+                                    ],
+                                    pw.Expanded(
+                                      child: pw.Column(
+                                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                                        children: [
+                                          pw.Text(
+                                            isKit
+                                                ? 'PROPOSTA COMERCIAL - CONJUNTO 3D'
+                                                : 'PROPOSTA COMERCIAL - IMPRESSÃO 3D',
+                                            style: pw.TextStyle(
+                                              color: cyanBright,
+                                              fontSize: 8.5,
+                                              fontWeight: pw.FontWeight.bold,
+                                              letterSpacing: 1.0,
+                                            ),
+                                          ),
+                                          pw.SizedBox(height: 3),
+                                          pw.Text(
+                                            empresaNome,
+                                            style: pw.TextStyle(
+                                              color: PdfColors.white,
+                                              fontSize: 16,
+                                              fontWeight: pw.FontWeight.bold,
+                                            ),
+                                          ),
+                                          if (clienteValido) ...[
+                                            pw.SizedBox(height: 2),
+                                            pw.Text(
+                                              'Preparado para: ${data.clienteNome!.trim()}',
+                                              style: pw.TextStyle(
+                                                color: PdfColor.fromHex('#C7D2FE'),
+                                                fontSize: 9.5,
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              pw.SizedBox(width: 12),
+                              pw.Container(
+                                padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                decoration: pw.BoxDecoration(
+                                  color: slateDark,
+                                  borderRadius: pw.BorderRadius.circular(8),
+                                  border: pw.Border.all(color: PdfColor.fromHex('#334155')),
+                                ),
+                                child: pw.Column(
+                                  crossAxisAlignment: pw.CrossAxisAlignment.end,
+                                  children: [
+                                    if (data.codigoOrcamento != null &&
+                                        data.codigoOrcamento!.trim().isNotEmpty) ...[
+                                      pw.Text(
+                                        data.codigoOrcamento!.trim(),
+                                        style: pw.TextStyle(
+                                          color: cyanBright,
+                                          fontSize: 10,
+                                          fontWeight: pw.FontWeight.bold,
+                                        ),
+                                      ),
+                                      pw.SizedBox(height: 2),
+                                    ],
+                                    pw.Text(
+                                      'Emissão: $agora às $horaAgora',
+                                      style: const pw.TextStyle(
+                                        color: PdfColors.white,
+                                        fontSize: 8.5,
+                                      ),
+                                    ),
+                                    pw.SizedBox(height: 2),
+                                    pw.Text(
+                                      'Válido até: $validade',
+                                      style: pw.TextStyle(
+                                        color: PdfColor.fromHex('#CBD5E1'),
+                                        fontSize: 8.5,
+                                        fontWeight: pw.FontWeight.bold,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ],
                     ),
                   ),
-                  pw.SizedBox(height: 24),
-                  pw.Text(
-                    'Detalhes do Projeto',
-                    style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold),
-                  ),
-                  pw.SizedBox(height: 10),
+
+                  pw.SizedBox(height: 16),
+
+                  // 2. HERO DO PROJETO COM FOTO EM DESTAQUE
                   pw.Container(
-                    width: double.infinity,
-                    padding: const pw.EdgeInsets.all(16),
                     decoration: pw.BoxDecoration(
-                      border: pw.Border.all(color: PdfColor.fromHex('#CBD5E1')),
-                      borderRadius: pw.BorderRadius.circular(8),
+                      color: surface,
+                      borderRadius: pw.BorderRadius.circular(10),
+                      border: pw.Border.all(color: border),
                     ),
                     child: pw.Row(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
                       children: [
-                        if (thumbImage != null) ...[
-                          pw.Container(
-                            width: 96,
-                            height: 96,
-                            padding: const pw.EdgeInsets.all(4),
-                            decoration: pw.BoxDecoration(
-                              color: PdfColor.fromHex('#F8FAFC'),
-                              borderRadius: pw.BorderRadius.circular(8),
-                              border: pw.Border.all(color: PdfColor.fromHex('#E2E8F0')),
-                            ),
-                            child: pw.Center(
-                              child: pw.Image(thumbImage, fit: pw.BoxFit.contain),
+                        pw.Container(
+                          width: 4,
+                          decoration: pw.BoxDecoration(
+                            color: indigo,
+                            borderRadius: const pw.BorderRadius.only(
+                              topLeft: pw.Radius.circular(10),
+                              bottomLeft: pw.Radius.circular(10),
                             ),
                           ),
-                          pw.SizedBox(width: 14),
+                        ),
+                        pw.Expanded(
+                          child: pw.Padding(
+                            padding: const pw.EdgeInsets.all(14),
+                            child: pw.Row(
+                              crossAxisAlignment: pw.CrossAxisAlignment.center,
+                              children: [
+                                if (thumbImage != null) ...[
+                                  pw.Container(
+                                    width: 112,
+                                    height: 112,
+                                    padding: const pw.EdgeInsets.all(5),
+                                    decoration: pw.BoxDecoration(
+                                      color: PdfColors.white,
+                                      borderRadius: pw.BorderRadius.circular(10),
+                                      border: pw.Border.all(color: border),
+                                    ),
+                                    child: pw.Center(
+                                      child: pw.Image(thumbImage, fit: pw.BoxFit.contain),
+                                    ),
+                                  ),
+                                  pw.SizedBox(width: 14),
+                                ],
+                                pw.Expanded(
+                                  child: pw.Column(
+                                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                                    children: [
+                                      pw.Text(
+                                        isKit ? 'CONJUNTO / KIT PERSONALIZADO' : 'PROJETO / PEÇA',
+                                        style: pw.TextStyle(
+                                          color: indigo,
+                                          fontSize: 8.5,
+                                          fontWeight: pw.FontWeight.bold,
+                                          letterSpacing: 0.8,
+                                        ),
+                                      ),
+                                      pw.SizedBox(height: 4),
+                                      pw.Text(
+                                        data.projeto,
+                                        style: pw.TextStyle(
+                                          color: textPrimary,
+                                          fontSize: 16.5,
+                                          fontWeight: pw.FontWeight.bold,
+                                        ),
+                                      ),
+                                      pw.SizedBox(height: 8),
+                                      pw.Wrap(
+                                        spacing: 6,
+                                        runSpacing: 6,
+                                        children: [
+                                          if (isKit)
+                                            _pdfBadge(
+                                              '${data.kitItems.fold<int>(0, (s, i) => s + i.quantidade)} itens no conjunto',
+                                              indigo,
+                                              indigoSoft,
+                                            )
+                                          else if (data.quantidadePecas > 1)
+                                            _pdfBadge(
+                                              'Lote: ${data.quantidadePecas} unidades',
+                                              indigo,
+                                              indigoSoft,
+                                            )
+                                          else
+                                            _pdfBadge('1 unidade', indigo, indigoSoft),
+                                          if (data.alturaFormatadaCm != null)
+                                            _pdfBadge(
+                                              'Altura: ${data.alturaFormatadaCm}',
+                                              PdfColor.fromHex('#0369A1'),
+                                              PdfColor.fromHex('#E0F2FE'),
+                                            ),
+                                          if (data.pesoGramas != null && data.pesoGramas! > 0)
+                                            _pdfBadge(
+                                              'Peso: ${data.pesoGramas!.toStringAsFixed(1).replaceAll('.', ',')} g',
+                                              PdfColor.fromHex('#0F766E'),
+                                              PdfColor.fromHex('#CCFBF1'),
+                                            ),
+                                          if (hasDiscount)
+                                            _pdfBadge(
+                                              'Economia: ${_currency.format(economia)}',
+                                              PdfColor.fromHex('#047857'),
+                                              PdfColor.fromHex('#D1FAE5'),
+                                            ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  // 3. TABELA DE ITENS DO CONJUNTO (quando for Kit/Conjunto)
+                  if (isKit) ...[
+                    pw.SizedBox(height: 14),
+                    pw.Text(
+                      'ITENS INCLUÍDOS NO CONJUNTO',
+                      style: pw.TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: pw.FontWeight.bold,
+                        color: textMuted,
+                        letterSpacing: 0.7,
+                      ),
+                    ),
+                    pw.SizedBox(height: 6),
+                    pw.Container(
+                      decoration: pw.BoxDecoration(
+                        border: pw.Border.all(color: border),
+                        borderRadius: pw.BorderRadius.circular(8),
+                      ),
+                      child: pw.Column(
+                        children: [
+                          pw.Container(
+                            padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                            decoration: pw.BoxDecoration(
+                              color: indigoSoft,
+                              borderRadius: const pw.BorderRadius.only(
+                                topLeft: pw.Radius.circular(8),
+                                topRight: pw.Radius.circular(8),
+                              ),
+                            ),
+                            child: pw.Row(
+                              children: [
+                                pw.Expanded(
+                                  flex: 5,
+                                  child: pw.Text(
+                                    'Peça / Produto',
+                                    style: pw.TextStyle(
+                                      fontSize: 9,
+                                      fontWeight: pw.FontWeight.bold,
+                                      color: navy,
+                                    ),
+                                  ),
+                                ),
+                                pw.Expanded(
+                                  flex: 1,
+                                  child: pw.Text(
+                                    'Qtd',
+                                    textAlign: pw.TextAlign.center,
+                                    style: pw.TextStyle(
+                                      fontSize: 9,
+                                      fontWeight: pw.FontWeight.bold,
+                                      color: navy,
+                                    ),
+                                  ),
+                                ),
+                                pw.Expanded(
+                                  flex: 2,
+                                  child: pw.Text(
+                                    'Unitário',
+                                    textAlign: pw.TextAlign.right,
+                                    style: pw.TextStyle(
+                                      fontSize: 9,
+                                      fontWeight: pw.FontWeight.bold,
+                                      color: navy,
+                                    ),
+                                  ),
+                                ),
+                                pw.Expanded(
+                                  flex: 2,
+                                  child: pw.Text(
+                                    'Subtotal',
+                                    textAlign: pw.TextAlign.right,
+                                    style: pw.TextStyle(
+                                      fontSize: 9,
+                                      fontWeight: pw.FontWeight.bold,
+                                      color: navy,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          for (int i = 0; i < data.kitItems.length; i++)
+                            pw.Container(
+                              padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                              decoration: pw.BoxDecoration(
+                                color: i.isOdd ? surface : PdfColors.white,
+                                border: pw.Border(
+                                  top: pw.BorderSide(color: border, width: 0.6),
+                                ),
+                              ),
+                              child: pw.Row(
+                                children: [
+                                  pw.Expanded(
+                                    flex: 5,
+                                    child: pw.Text(
+                                      data.kitItems[i].nome,
+                                      style: pw.TextStyle(
+                                        fontSize: 9.5,
+                                        fontWeight: pw.FontWeight.bold,
+                                        color: textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                  pw.Expanded(
+                                    flex: 1,
+                                    child: pw.Text(
+                                      '${data.kitItems[i].quantidade}x',
+                                      textAlign: pw.TextAlign.center,
+                                      style: pw.TextStyle(fontSize: 9.5, color: textMuted),
+                                    ),
+                                  ),
+                                  pw.Expanded(
+                                    flex: 2,
+                                    child: pw.Text(
+                                      _currency.format(data.kitItems[i].precoUnitario),
+                                      textAlign: pw.TextAlign.right,
+                                      style: pw.TextStyle(fontSize: 9.5, color: textMuted),
+                                    ),
+                                  ),
+                                  pw.Expanded(
+                                    flex: 2,
+                                    child: pw.Text(
+                                      _currency.format(data.kitItems[i].subtotal),
+                                      textAlign: pw.TextAlign.right,
+                                      style: pw.TextStyle(
+                                        fontSize: 9.5,
+                                        fontWeight: pw.FontWeight.bold,
+                                        color: textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                         ],
+                      ),
+                    ),
+                  ],
+
+                  pw.SizedBox(height: 14),
+
+                  // 4. GRADE 2x2 DE ESPECIFICAÇÕES COMERCIAIS
+                  pw.Text(
+                    'ESPECIFICAÇÕES DO PEDIDO',
+                    style: pw.TextStyle(
+                      fontSize: 9.5,
+                      fontWeight: pw.FontWeight.bold,
+                      color: textMuted,
+                      letterSpacing: 0.7,
+                    ),
+                  ),
+                  pw.SizedBox(height: 6),
+                  pw.Row(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Expanded(
+                        child: _pdfSpecCard(
+                          label: 'MATERIAL / CORES',
+                          value: data.materiaisResumo.isEmpty
+                              ? 'Conforme especificação'
+                              : data.materiaisResumo,
+                          border: border,
+                          textPrimary: textPrimary,
+                          textMuted: textMuted,
+                        ),
+                      ),
+                      pw.SizedBox(width: 10),
+                      pw.Expanded(
+                        child: _pdfSpecCard(
+                          label: data.tempoMinutos > 0 ? 'TEMPO ESTIMADO' : 'VALIDADE',
+                          value: data.tempoMinutos > 0
+                              ? _formatTempo(data.tempoMinutos)
+                              : '${data.validadeDias} dias (até $validade)',
+                          border: border,
+                          textPrimary: textPrimary,
+                          textMuted: textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                  pw.SizedBox(height: 10),
+                  pw.Row(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Expanded(
+                        child: _pdfSpecCard(
+                          label: 'PAGAMENTO / CANAL',
+                          value: '${data.formaPagamento} (${data.canalNome})',
+                          border: border,
+                          textPrimary: textPrimary,
+                          textMuted: textMuted,
+                        ),
+                      ),
+                      pw.SizedBox(width: 10),
+                      pw.Expanded(
+                        child: _pdfSpecCard(
+                          label: data.quantidadePecas > 1 && data.valorUnitario != null
+                              ? 'QUANTIDADE / UNITÁRIO'
+                              : 'VALIDADE DA PROPOSTA',
+                          value: data.quantidadePecas > 1 && data.valorUnitario != null
+                              ? '${data.quantidadePecas} un - ${_currency.format(data.valorUnitario!)} / un'
+                              : '${data.validadeDias} dias (até $validade)',
+                          border: border,
+                          textPrimary: textPrimary,
+                          textMuted: textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+
+                  pw.SizedBox(height: 16),
+
+                  // 5. CARD DE INVESTIMENTO TOTAL (DESTAQUE EXECUTIVO)
+                  pw.Container(
+                    padding: const pw.EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+                    decoration: pw.BoxDecoration(
+                      color: navy,
+                      borderRadius: pw.BorderRadius.circular(12),
+                      border: pw.Border.all(color: indigo, width: 1.5),
+                    ),
+                    child: pw.Row(
+                      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: pw.CrossAxisAlignment.center,
+                      children: [
                         pw.Expanded(
                           child: pw.Column(
                             crossAxisAlignment: pw.CrossAxisAlignment.start,
                             children: [
-                              _pdfRow('Projeto / Peça:', data.projeto),
-                              if (data.quantidadePecas > 1) ...[
-                                pw.SizedBox(height: 8),
-                                _pdfRow(
-                                  'Quantidade / Unitário:',
-                                  '${data.quantidadePecas} unidades'
-                                      '${data.valorUnitario != null ? " • ${_currency.format(data.valorUnitario!)} / un" : ""}',
+                              pw.Text(
+                                'VALOR FINAL DO ORÇAMENTO',
+                                style: pw.TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: pw.FontWeight.bold,
+                                  color: cyanBright,
+                                  letterSpacing: 0.9,
                                 ),
-                              ],
-                              if (data.alturaFormatadaCm != null) ...[
-                                pw.SizedBox(height: 8),
-                                _pdfRow('Tamanho (altura):', data.alturaFormatadaCm!),
-                              ],
-                              pw.SizedBox(height: 8),
-                              _pdfRow(
-                                'Material / Cores:',
-                                data.materiaisResumo.isEmpty
-                                    ? 'Conforme especificação'
-                                    : data.materiaisResumo,
                               ),
-                              pw.SizedBox(height: 8),
-                              _pdfRow('Tempo estimado:', _formatTempo(data.tempoMinutos)),
-                              pw.SizedBox(height: 8),
-                              _pdfRow('Pagamento / Canal:', '${data.formaPagamento} (${data.canalNome})'),
+                              pw.SizedBox(height: 4),
+                              if (hasDiscount)
+                                pw.Text(
+                                  'Valor avulso: ${_currency.format(data.valorOriginalSemDesconto!)}  |  Desconto no conjunto: -${_currency.format(economia)}',
+                                  style: pw.TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: pw.FontWeight.bold,
+                                    color: emerald,
+                                  ),
+                                )
+                              else if (data.quantidadePecas > 1 && data.valorUnitario != null)
+                                pw.Text(
+                                  '${data.quantidadePecas}x de ${_currency.format(data.valorUnitario!)} (${data.formaPagamento})',
+                                  style: pw.TextStyle(
+                                    fontSize: 9.5,
+                                    color: PdfColor.fromHex('#C7D2FE'),
+                                  ),
+                                )
+                              else
+                                pw.Text(
+                                  'Condição: ${data.formaPagamento} - válido até $validade',
+                                  style: pw.TextStyle(
+                                    fontSize: 9.5,
+                                    color: PdfColor.fromHex('#C7D2FE'),
+                                  ),
+                                ),
                             ],
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                  pw.SizedBox(height: 24),
-                  pw.Container(
-                    width: double.infinity,
-                    padding: const pw.EdgeInsets.all(20),
-                    decoration: pw.BoxDecoration(
-                      color: PdfColor.fromHex('#EEF2FF'),
-                      borderRadius: pw.BorderRadius.circular(10),
-                      border: pw.Border.all(color: PdfColor.fromHex('#A5B4FC')),
-                    ),
-                    child: pw.Row(
-                      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                      children: [
-                        pw.Text(
-                          'VALOR TOTAL DO ORÇAMENTO',
-                          style: pw.TextStyle(
-                            fontSize: 13,
-                            fontWeight: pw.FontWeight.bold,
-                            color: PdfColor.fromHex('#1E1B4B'),
-                          ),
-                        ),
+                        pw.SizedBox(width: 14),
                         pw.Text(
                           _currency.format(data.valorFinal),
                           style: pw.TextStyle(
-                            fontSize: 22,
+                            fontSize: 24,
                             fontWeight: pw.FontWeight.bold,
-                            color: PdfColor.fromHex('#4F46E5'),
+                            color: PdfColors.white,
                           ),
                         ),
                       ],
                     ),
                   ),
+
+                  pw.SizedBox(height: 12),
+
+                  // 6. CONDIÇÕES COMERCIAIS
+                  pw.Container(
+                    padding: const pw.EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    decoration: pw.BoxDecoration(
+                      color: surfaceAlt,
+                      borderRadius: pw.BorderRadius.circular(8),
+                    ),
+                    child: pw.Text(
+                      'Condições comerciais: valores sujeitos à confirmação de disponibilidade de filamento em estoque. Prazo de entrega e detalhes finais são combinados diretamente após a aprovação deste orçamento.',
+                      style: pw.TextStyle(fontSize: 8.5, color: textMuted, lineSpacing: 2),
+                    ),
+                  ),
+
                   pw.Spacer(),
-                  pw.Divider(color: PdfColor.fromHex('#E2E8F0')),
+
+                  // 7. RODAPÉ WHITE-LABEL COM REDES SOCIAIS
+                  pw.Divider(color: border, thickness: 0.8),
                   pw.SizedBox(height: 8),
                   if (activeSocialsList.isNotEmpty) ...[
                     pw.Wrap(
-                      spacing: 14,
+                      spacing: 10,
                       runSpacing: 6,
                       children: activeSocialsList.map((s) {
-                        return pw.Row(
-                          mainAxisSize: pw.MainAxisSize.min,
-                          crossAxisAlignment: pw.CrossAxisAlignment.center,
-                          children: [
-                            pw.SvgImage(
-                              svg: _socialSvgIcon(s['key'] ?? ''),
-                              width: 12,
-                              height: 12,
-                            ),
-                            pw.SizedBox(width: 4),
-                            pw.Text(
-                              (s['handle'] ?? '').trim(),
-                              style: pw.TextStyle(
-                                fontSize: 9.5,
-                                fontWeight: pw.FontWeight.bold,
-                                color: PdfColor.fromHex('#334155'),
+                        return pw.Container(
+                          padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: pw.BoxDecoration(
+                            color: surface,
+                            borderRadius: pw.BorderRadius.circular(99),
+                            border: pw.Border.all(color: border),
+                          ),
+                          child: pw.Row(
+                            mainAxisSize: pw.MainAxisSize.min,
+                            crossAxisAlignment: pw.CrossAxisAlignment.center,
+                            children: [
+                              pw.SvgImage(
+                                svg: _socialSvgIcon(s['key'] ?? ''),
+                                width: 11,
+                                height: 11,
                               ),
-                            ),
-                          ],
+                              pw.SizedBox(width: 4),
+                              pw.Text(
+                                (s['handle'] ?? '').trim(),
+                                style: pw.TextStyle(
+                                  fontSize: 8.8,
+                                  fontWeight: pw.FontWeight.bold,
+                                  color: slateDark,
+                                ),
+                              ),
+                            ],
+                          ),
                         );
                       }).toList(),
                     ),
-                    pw.SizedBox(height: 6),
+                    pw.SizedBox(height: 7),
                   ],
-                  pw.Text(
-                    '$empresaNome • Orçamento válido por ${data.validadeDias} dias.',
-                    style: pw.TextStyle(fontSize: 9.5, color: PdfColor.fromHex('#64748B')),
+                  pw.Row(
+                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                    children: [
+                      pw.Text(
+                        '$empresaNome - Orçamento válido por ${data.validadeDias} dias.',
+                        style: pw.TextStyle(fontSize: 8.5, color: textMuted),
+                      ),
+                      pw.Text(
+                        'Emitido em $agora',
+                        style: pw.TextStyle(fontSize: 8.5, color: textMuted),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -594,16 +1054,90 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
       ),
     );
 
+    return doc.save();
+  }
+
+  /// Gera e abre/baixa o PDF comercial do orçamento para o cliente.
+  static Future<void> exportPdf(
+    BuildContext context,
+    QuoteExportData data, {
+    String? overrideCompanyName,
+    Uint8List? overrideCompanyLogoBytes,
+    List<Map<String, String>>? overrideSocials,
+  }) async {
     final safeName = data.projeto
         .toLowerCase()
         .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
         .replaceAll(RegExp(r'^_+|_+$'), '');
     final fileName = 'orcamento_${safeName.isEmpty ? "projeto_3d" : safeName}.pdf';
-    final pdfBytes = await doc.save();
+    final pdfBytes = await buildPdfBytes(
+      data,
+      overrideCompanyName: overrideCompanyName,
+      overrideCompanyLogoBytes: overrideCompanyLogoBytes,
+      overrideSocials: overrideSocials,
+    );
 
     await Printing.sharePdf(
       bytes: pdfBytes,
       filename: fileName,
+    );
+  }
+
+  static pw.Widget _pdfBadge(String label, PdfColor fg, PdfColor bg) {
+    return pw.Container(
+      padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+      decoration: pw.BoxDecoration(
+        color: bg,
+        borderRadius: pw.BorderRadius.circular(99),
+      ),
+      child: pw.Text(
+        label,
+        style: pw.TextStyle(
+          color: fg,
+          fontSize: 8.5,
+          fontWeight: pw.FontWeight.bold,
+        ),
+      ),
+    );
+  }
+
+  static pw.Widget _pdfSpecCard({
+    required String label,
+    required String value,
+    required PdfColor border,
+    required PdfColor textPrimary,
+    required PdfColor textMuted,
+  }) {
+    return pw.Container(
+      padding: const pw.EdgeInsets.all(10),
+      decoration: pw.BoxDecoration(
+        color: PdfColors.white,
+        borderRadius: pw.BorderRadius.circular(8),
+        border: pw.Border.all(color: border),
+      ),
+      child: pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Text(
+            label,
+            style: pw.TextStyle(
+              fontSize: 7.5,
+              fontWeight: pw.FontWeight.bold,
+              color: textMuted,
+              letterSpacing: 0.6,
+            ),
+          ),
+          pw.SizedBox(height: 3),
+          pw.Text(
+            value,
+            style: pw.TextStyle(
+              fontSize: 10,
+              fontWeight: pw.FontWeight.bold,
+              color: textPrimary,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -731,31 +1265,6 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
           ),
         ),
       ),
-    );
-  }
-
-  static pw.Widget _pdfRow(String label, String value) {
-    return pw.Row(
-      crossAxisAlignment: pw.CrossAxisAlignment.start,
-      children: [
-        pw.SizedBox(
-          width: 140,
-          child: pw.Text(
-            label,
-            style: pw.TextStyle(
-              fontWeight: pw.FontWeight.bold,
-              color: PdfColor.fromHex('#475569'),
-              fontSize: 11,
-            ),
-          ),
-        ),
-        pw.Expanded(
-          child: pw.Text(
-            value,
-            style: const pw.TextStyle(fontSize: 11),
-          ),
-        ),
-      ],
     );
   }
 }

@@ -633,6 +633,9 @@ void main() {
 
     // 3. Catálogo exibe ficha técnica interna, permite reenviar orçamento e reabrir na precificação
     await tester.runAsync(() async {
+      for (final p in await DbHelper.getAll('produtos')) {
+        await DbHelper.delete('produtos', p['id']);
+      }
       await DbHelper.insert('produtos', {
         'id': 'prod_ficha_test',
         'nome': 'MINI_JESUS Catálogo',
