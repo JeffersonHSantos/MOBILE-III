@@ -31,15 +31,17 @@ service cloud.firestore {
       return isWorkspaceMember(workspaceId)
         && (
           isWorkspaceOwner(workspaceId)
+          || !('members' in workspaceData(workspaceId))
           || !(request.auth.uid in workspaceData(workspaceId).members)
           || workspaceData(workspaceId).members[request.auth.uid].role != 'viewer'
         );
     }
 
     function isValidInviteAcceptance(workspaceId) {
-      let code = request.resource.data.lastAcceptedInviteCode;
+      let code = request.resource.data.get('lastAcceptedInviteCode', '');
       return isSignedIn()
         && code is string
+        && code != ''
         && exists(/databases/$(database)/documents/invites/$(code))
         && get(/databases/$(database)/documents/invites/$(code)).data.workspaceId == workspaceId
         && get(/databases/$(database)/documents/invites/$(code)).data.used == false
@@ -48,7 +50,8 @@ service cloud.firestore {
         && request.auth.uid in request.resource.data.memberUids
         && request.resource.data.memberUids.hasAll(resource.data.memberUids)
         && request.resource.data.memberUids.size() == resource.data.memberUids.size() + 1
-        && request.resource.data.ownerUid == resource.data.ownerUid;
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.members[request.auth.uid].role == get(/databases/$(database)/documents/invites/$(code)).data.role;
     }
 
     function isMemberLeavingOwnSelf() {
@@ -68,7 +71,17 @@ service cloud.firestore {
 
     // 2. Estúdios compartilhados (Workspaces)
     match /workspaces/{workspaceId} {
-      allow read: if isSignedIn()
+      // Permite consultar o próprio estúdio pessoal mesmo antes de ele existir (resource == null)
+      allow get: if isSignedIn() && (
+        workspaceId == ('ws_' + request.auth.uid)
+        || (
+          resource != null
+          && resource.data.memberUids != null
+          && request.auth.uid in resource.data.memberUids
+        )
+      );
+
+      allow list: if isSignedIn()
         && resource.data.memberUids != null
         && request.auth.uid in resource.data.memberUids;
 
@@ -81,6 +94,11 @@ service cloud.firestore {
         resource.data.ownerUid == request.auth.uid
         || (
           request.auth.uid in resource.data.memberUids
+          && (
+            !('members' in resource.data)
+            || !(request.auth.uid in resource.data.members)
+            || resource.data.members[request.auth.uid].role != 'viewer'
+          )
           && request.resource.data.ownerUid == resource.data.ownerUid
           && request.resource.data.memberUids == resource.data.memberUids
         )

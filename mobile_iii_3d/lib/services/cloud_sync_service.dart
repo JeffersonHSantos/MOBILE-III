@@ -341,14 +341,18 @@ _(Válido por 24 horas • uso único)_''';
     final msg = error.toString();
     debugPrint('Aviso CloudSync ($action): $msg');
 
-    if (msg.contains('Cloud Firestore API has not been used') ||
-        msg.contains('PERMISSION_DENIED') ||
-        msg.contains('permission-denied') ||
-        msg.contains('NOT_FOUND') ||
-        msg.contains('not-found')) {
+    if (msg.contains('Cloud Firestore API has not been used')) {
       status.value = CloudSyncStatus.firestoreNotEnabled;
       statusMessage.value =
-          'Verifique se o Cloud Firestore e as regras de segurança foram publicados no projeto.';
+          'O Cloud Firestore ainda não está ativado no projeto Firebase.';
+    } else if (msg.contains('PERMISSION_DENIED') || msg.contains('permission-denied')) {
+      status.value = CloudSyncStatus.firestoreNotEnabled;
+      statusMessage.value =
+          'Permissão recusada no Firestore ($action). Recarregue a página ou faça login novamente.';
+    } else if (msg.contains('NOT_FOUND') || msg.contains('not-found')) {
+      status.value = CloudSyncStatus.firestoreNotEnabled;
+      statusMessage.value =
+          'Estúdio não encontrado na nuvem ($action). Toque em Sincronizar Agora para recriar.';
     } else {
       status.value = CloudSyncStatus.error;
       statusMessage.value =
@@ -512,11 +516,25 @@ _(Válido por 24 horas • uso único)_''';
     statusMessage.value = 'Sincronizando com o Firebase...';
 
     try {
-      final wsSnap = await _workspaceDoc(wsId).get();
-      if (wsSnap.exists && wsSnap.data() != null) {
+      DocumentSnapshot<Map<String, dynamic>>? wsSnap;
+      try {
+        wsSnap = await _workspaceDoc(wsId).get();
+      } catch (_) {
+        wsSnap = null;
+      }
+      if (wsSnap == null || !wsSnap.exists) {
+        _isSyncing = false;
+        await _resolveAndSyncWorkspace(user: user ?? _activeUser);
+        if (forcePushLocal && _activeWorkspaceId != null && status.value == CloudSyncStatus.synced) {
+          return await syncNow(user: user, forcePushLocal: true);
+        }
+        return status.value == CloudSyncStatus.synced;
+      }
+
+      if (wsSnap.data() != null) {
         activeWorkspace.value = _parseWorkspaceDoc(wsId, wsSnap.data()!);
       }
-      final cloudInitialized = wsSnap.exists && (wsSnap.data()?['initialized'] == true);
+      final cloudInitialized = wsSnap.data()?['initialized'] == true;
 
       if (!forcePushLocal && cloudInitialized) {
         await _pullAllFromCloud(wsId);
