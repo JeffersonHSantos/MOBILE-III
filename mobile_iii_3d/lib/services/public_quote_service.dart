@@ -67,6 +67,9 @@ class PublicQuoteData {
   final String? empresaNome;
   final Uint8List? empresaLogoBytes;
   final String? empresaWhatsApp;
+  final String? empresaPixChave;
+  final String? empresaPixCidade;
+  final String? empresaInfinitePay;
   final List<Map<String, String>> empresaRedes;
   final bool isCatalogItem;
   final int? estoqueDisponivel;
@@ -98,6 +101,9 @@ class PublicQuoteData {
     this.empresaNome,
     this.empresaLogoBytes,
     this.empresaWhatsApp,
+    this.empresaPixChave,
+    this.empresaPixCidade,
+    this.empresaInfinitePay,
     this.empresaRedes = const [],
     this.isCatalogItem = false,
     this.estoqueDisponivel,
@@ -105,6 +111,7 @@ class PublicQuoteData {
 
   bool get isInteractive => id != null && id!.isNotEmpty;
   bool get isSingleCatalogOffer => isCatalogItem && kitItems.isEmpty;
+  bool get isReadyToBuy => isCatalogItem && (estoqueDisponivel ?? 0) >= quantidadePecas;
 
   bool get isExpired {
     if (status == 'EXPIRADO') return true;
@@ -171,6 +178,9 @@ class PublicQuoteData {
       empresaNome: empresaNome,
       empresaLogoBytes: empresaLogoBytes,
       empresaWhatsApp: empresaWhatsApp,
+      empresaPixChave: empresaPixChave,
+      empresaPixCidade: empresaPixCidade,
+      empresaInfinitePay: empresaInfinitePay,
       empresaRedes: empresaRedes,
       isCatalogItem: isCatalogItem,
       estoqueDisponivel: estoqueDisponivel,
@@ -242,6 +252,9 @@ class PublicQuoteData {
       empresaNome: map['empresaNome']?.toString(),
       empresaLogoBytes: ImagePasteService.decodeBase64Safe(map['empresaLogoBase64']),
       empresaWhatsApp: map['empresaWhatsApp']?.toString(),
+      empresaPixChave: map['empresaPixChave']?.toString(),
+      empresaPixCidade: map['empresaPixCidade']?.toString(),
+      empresaInfinitePay: map['empresaInfinitePay']?.toString(),
       empresaRedes: redes,
       isCatalogItem: map['isCatalogItem'] == true,
       estoqueDisponivel: (map['estoqueDisponivel'] as num?)?.toInt(),
@@ -259,20 +272,24 @@ class PublicQuoteData {
       final map = Map<String, dynamic>.from(decoded);
       final projeto = (map['p'] ?? '').toString().trim();
       final valor = (map['v'] as num?)?.toDouble();
-      if (projeto.isEmpty || valor == null) return null;
+      if (projeto.isEmpty || valor == null || !valor.isFinite || valor < 0) return null;
 
       final qtd = ((map['q'] as num?)?.toInt() ?? 1).clamp(1, 9999);
       final isCat = map['cat'] == 1 || map['cat'] == true;
-      final est = (map['est'] as num?)?.toInt();
+      final estRaw = (map['est'] as num?)?.toInt();
+      final est = estRaw?.clamp(0, 999999);
+      final rawG = (map['g'] as num?)?.toDouble();
+      final rawH = (map['h'] as num?)?.toDouble();
+      final rawVu = (map['vu'] as num?)?.toDouble();
       return PublicQuoteData(
-        projeto: projeto,
+        projeto: projeto.length > 200 ? projeto.substring(0, 200) : projeto,
         materiaisResumo: (map['m'] ?? '').toString().trim(),
-        pesoGramas: (map['g'] as num?)?.toDouble(),
-        tempoMinutos: (map['t'] as num?)?.toInt() ?? 0,
+        pesoGramas: (rawG != null && rawG.isFinite && rawG > 0) ? rawG : null,
+        tempoMinutos: ((map['t'] as num?)?.toInt() ?? 0).clamp(0, 999999),
         valorFinal: valor,
         quantidadePecas: isCat ? 1 : qtd,
-        valorUnitario: isCat ? null : (map['vu'] as num?)?.toDouble(),
-        alturaMm: (map['h'] as num?)?.toDouble(),
+        valorUnitario: isCat ? null : ((rawVu != null && rawVu.isFinite && rawVu >= 0) ? rawVu : null),
+        alturaMm: (rawH != null && rawH.isFinite && rawH > 0) ? rawH : null,
         formaPagamento: (map['fp'] ?? 'Pix').toString().trim(),
         validadeDias: ((map['val'] as num?)?.toInt() ?? 15).clamp(1, 365),
         expiresAt: _parseDate(map['exp']),
@@ -325,8 +342,9 @@ class PublicQuoteService {
     return buf.toString();
   }
 
-  static String buildInteractiveUrl(String quoteId) {
-    return '$hostingBaseUrl/orcamento?id=${Uri.encodeComponent(quoteId.trim())}';
+  static String buildInteractiveUrl(String quoteId, {bool isReadyToBuy = false}) {
+    final path = isReadyToBuy ? 'comprar' : 'orcamento';
+    return '$hostingBaseUrl/$path?id=${Uri.encodeComponent(quoteId.trim())}';
   }
 
   /// Extrai somente dígitos de um WhatsApp informado em Configurações para montar `https://wa.me/...`.
@@ -438,6 +456,10 @@ class PublicQuoteService {
         'empresaNome': company.empresaNome,
         'empresaLogoBase64': ImagePasteService.encodeBase64IfValid(safeLogo, maxBytes: 180000),
         'empresaWhatsApp': whatsappHandle,
+        if (company.pixChave.trim().isNotEmpty) 'empresaPixChave': company.pixChave.trim(),
+        if (company.pixCidade.trim().isNotEmpty) 'empresaPixCidade': company.pixCidade.trim(),
+        if (company.infinitePayHandle.trim().isNotEmpty)
+          'empresaInfinitePay': company.infinitePayHandle.trim(),
         'empresaRedes': activeSocials,
         'status': initialStatus.toUpperCase(),
         'updatedAt': FieldValue.serverTimestamp(),
@@ -463,8 +485,9 @@ class PublicQuoteService {
         await CloudSyncService.refreshPublicQuoteListeners();
       }
 
+      final readyToBuy = isCatalogItem && (estoqueDisponivel ?? 0) >= quantidadePecas;
       return PublishedPublicQuote(
-        url: buildInteractiveUrl(quoteId),
+        url: buildInteractiveUrl(quoteId, isReadyToBuy: readyToBuy),
         publicQuoteId: quoteId,
         isInteractiveCloud: true,
       );

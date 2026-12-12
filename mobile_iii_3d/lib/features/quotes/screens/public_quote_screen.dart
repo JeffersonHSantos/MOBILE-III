@@ -8,6 +8,7 @@ import '../../../services/public_quote_service.dart';
 import '../../../services/quote_export_service.dart';
 import '../../../services/theme_service.dart';
 import '../../../widgets/app_ui.dart';
+import '../../../widgets/pix_payment_sheet.dart';
 import '../../auth/screens/login_screen.dart';
 
 export '../../../services/public_quote_service.dart' show PublicQuoteData;
@@ -116,6 +117,27 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
     return null;
   }
 
+  String? _resolvedPixChave(PublicQuoteData quote) {
+    final fromQuote = quote.empresaPixChave?.trim();
+    if (fromQuote != null && fromQuote.isNotEmpty) return fromQuote;
+    final local = _localCompany?.pixChave.trim();
+    return (local != null && local.isNotEmpty) ? local : null;
+  }
+
+  String? _resolvedPixCidade(PublicQuoteData quote) {
+    final fromQuote = quote.empresaPixCidade?.trim();
+    if (fromQuote != null && fromQuote.isNotEmpty) return fromQuote;
+    final local = _localCompany?.pixCidade.trim();
+    return (local != null && local.isNotEmpty) ? local : null;
+  }
+
+  String? _resolvedInfinitePay(PublicQuoteData quote) {
+    final fromQuote = quote.empresaInfinitePay?.trim();
+    if (fromQuote != null && fromQuote.isNotEmpty) return fromQuote;
+    final local = _localCompany?.infinitePayHandle.trim();
+    return (local != null && local.isNotEmpty) ? local : null;
+  }
+
   Future<void> _abrirWhatsApp(PublicQuoteData quote) async {
     final qtdTxt = (!quote.isSingleCatalogOffer && quote.quantidadePecas > 1)
         ? ' (${quote.quantidadePecas} un)'
@@ -165,8 +187,12 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
     if (handle.isEmpty) return;
 
     Uri? uri;
-    if (handle.startsWith('http://') || handle.startsWith('https://')) {
+    final lowerHandle = handle.toLowerCase();
+    if (lowerHandle.startsWith('http://') || lowerHandle.startsWith('https://')) {
       uri = Uri.tryParse(handle);
+    } else if (RegExp(r'^[a-z][a-z0-9+\-.]*:').hasMatch(lowerHandle)) {
+      // Bloqueia esquemas potencialmente perigosos (javascript:, data:, etc.)
+      uri = null;
     } else if (key == 'whatsapp') {
       final digits = PublicQuoteService.normalizeWhatsAppDigits(handle);
       if (digits != null) uri = Uri.parse('https://wa.me/$digits');
@@ -183,7 +209,7 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
       uri = Uri.tryParse('https://$handle');
     }
 
-    if (uri != null) {
+    if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https') && uri.host.isNotEmpty) {
       final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
       if (opened) return;
     }
@@ -226,17 +252,23 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
       overrideCompanyName: _resolvedCompanyName(quote),
       overrideCompanyLogoBytes: _resolvedCompanyLogo(quote),
       overrideSocials: _resolvedSocials(quote),
+      overridePixChave: _resolvedPixChave(quote),
+      overridePixCidade: _resolvedPixCidade(quote),
+      overrideInfinitePay: _resolvedInfinitePay(quote),
     );
   }
 
   Future<void> _abrirDialogDecisao(PublicQuoteData quote, {required bool approved}) async {
     if (!quote.isInteractive) return;
 
+    final hasPayment = _resolvedPixChave(quote) != null || _resolvedInfinitePay(quote) != null;
     final result = await showDialog<({String name, String note})>(
       context: context,
       builder: (_) => _ClientDecisionDialog(
         approved: approved,
         initialName: quote.clienteNome ?? '',
+        isBuyMode: quote.isReadyToBuy,
+        hasPaymentOptions: hasPayment,
       ),
     );
 
@@ -274,7 +306,9 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
       SnackBar(
         content: Text(
           approved
-              ? 'Orçamento aprovado! O estúdio foi notificado automaticamente.'
+              ? (quote.isReadyToBuy
+                  ? 'Compra iniciada! Conclua o pagamento abaixo e aguarde a confirmação do estúdio.'
+                  : 'Orçamento aprovado! O estúdio foi notificado automaticamente.')
               : 'Resposta registrada. Obrigado pelo retorno!',
         ),
         backgroundColor: approved ? AppColors.successDark : AppColors.navy,
@@ -1010,7 +1044,7 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
           ),
           const SizedBox(height: 18),
 
-          // 4. PAINEL INTERATIVO DE DECISÃO DO CLIENTE (APROVAR / RECUSAR VIA FIREBASE)
+          // 4. PAINEL INTERATIVO DE DECISÃO DO CLIENTE (COMPRAR / APROVAR / RECUSAR VIA FIREBASE)
           if (quote.isInteractive) ...[
             if (quote.status == 'PENDENTE')
               Card(
@@ -1021,15 +1055,49 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const Text(
-                        'Aprovar ou solicitar ajuste neste orçamento?',
-                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                      Text(
+                        quote.isReadyToBuy
+                            ? 'Produto em pronta entrega! Deseja comprar?'
+                            : 'Aprovar ou solicitar ajuste neste orçamento?',
+                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Sua escolha é enviada automaticamente para o estúdio, sem precisar fazer login.',
+                        quote.isReadyToBuy
+                            ? 'Ao clicar em Comprar, o estúdio reserva sua peça e libera as opções de pagamento.'
+                            : 'Sua escolha é enviada automaticamente para o estúdio, sem precisar fazer login.',
                         style: TextStyle(fontSize: 12.5, color: context.appTextSecondary),
                       ),
+                      if (_resolvedPixChave(quote) != null || _resolvedInfinitePay(quote) != null) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          key: const Key('banner_pix_apos_confirmar'),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: AppColors.success.withValues(alpha: 0.10),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: AppColors.success.withValues(alpha: 0.30)),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.lock_open_rounded, size: 16, color: AppColors.successDark),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  quote.isReadyToBuy
+                                      ? 'QR Code Pix e pagamento no Cartão (InfinitePay) aparecem logo após clicar em Comprar.'
+                                      : 'QR Code Pix e link de pagamento aparecem logo após aprovar o orçamento.',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: context.appTextPrimary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 14),
                       LayoutBuilder(
                         builder: (context, constraints) {
@@ -1039,8 +1107,13 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
                             onPressed: _isSubmitting
                                 ? null
                                 : () => _abrirDialogDecisao(quote, approved: true),
-                            icon: const Icon(Icons.check_circle_rounded, size: 20),
-                            label: const Text('Aprovar Orçamento'),
+                            icon: Icon(
+                              quote.isReadyToBuy
+                                  ? Icons.shopping_bag_rounded
+                                  : Icons.check_circle_rounded,
+                              size: 20,
+                            ),
+                            label: Text(quote.isReadyToBuy ? 'Comprar Agora' : 'Aprovar Orçamento'),
                             style: ElevatedButton.styleFrom(
                               backgroundColor: AppColors.successDark,
                               foregroundColor: Colors.white,
@@ -1054,9 +1127,9 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
                                 ? null
                                 : () => _abrirDialogDecisao(quote, approved: false),
                             icon: const Icon(Icons.cancel_outlined, size: 19, color: AppColors.danger),
-                            label: const Text(
-                              'Recusar / Ajuste',
-                              style: TextStyle(color: AppColors.danger, fontWeight: FontWeight.w800),
+                            label: Text(
+                              quote.isReadyToBuy ? 'Recusar' : 'Recusar / Ajuste',
+                              style: const TextStyle(color: AppColors.danger, fontWeight: FontWeight.w800),
                             ),
                             style: OutlinedButton.styleFrom(
                               side: const BorderSide(color: AppColors.danger),
@@ -1108,7 +1181,9 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
                         children: [
                           Text(
                             quote.status == 'APROVADO'
-                                ? 'Orçamento Aprovado com Sucesso!'
+                                ? (quote.isReadyToBuy
+                                    ? 'Pedido Reservado — Aguardando Pagamento!'
+                                    : 'Orçamento Aprovado com Sucesso!')
                                 : 'Resposta Enviada — Orçamento Recusado',
                             style: TextStyle(
                               fontSize: 15,
@@ -1119,7 +1194,9 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
                           const SizedBox(height: 4),
                           Text(
                             quote.status == 'APROVADO'
-                                ? 'O estúdio já recebeu sua confirmação automaticamente. Se quiser combinar pagamento ou entrega agora, toque em Falar no WhatsApp abaixo.'
+                                ? ((_resolvedPixChave(quote) != null || _resolvedInfinitePay(quote) != null)
+                                    ? 'Use o Pix QR Code ou Cartão abaixo para pagar. A compra é liberada assim que o estúdio confirmar o recebimento.'
+                                    : 'O estúdio já recebeu sua confirmação automaticamente. Se quiser combinar pagamento ou entrega agora, toque em Falar no WhatsApp abaixo.')
                                 : 'Sua resposta foi registrada e o estúdio já foi avisado. Caso queira um novo orçamento ajustado, chame no WhatsApp.',
                             style: TextStyle(
                               fontSize: 12.5,
@@ -1150,6 +1227,23 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
                   ],
                 ),
               ),
+          ],
+
+          // 4.5 PAGAMENTO PIX (QR CODE + COPIA E COLA) & INFINITEPAY
+          // Em propostas interativas, só revela após o cliente clicar em Comprar / Aprovar.
+          if (quote.status != 'RECUSADO' &&
+              (!quote.isInteractive || quote.status == 'APROVADO') &&
+              (_resolvedPixChave(quote) != null || _resolvedInfinitePay(quote) != null)) ...[
+            PixPaymentCard(
+              pixChave: _resolvedPixChave(quote),
+              pixCidade: _resolvedPixCidade(quote),
+              infinitePayHandle: _resolvedInfinitePay(quote),
+              merchantName: companyName,
+              amount: quote.valorFinal,
+              txId: quote.codigoOrcamento ?? quote.id,
+              projectTitle: quote.projeto,
+            ),
+            const SizedBox(height: 14),
           ],
 
           // 5. AÇÕES COMPLEMENTARES (WHATSAPP + PDF)
@@ -1244,10 +1338,14 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
 class _ClientDecisionDialog extends StatefulWidget {
   final bool approved;
   final String initialName;
+  final bool isBuyMode;
+  final bool hasPaymentOptions;
 
   const _ClientDecisionDialog({
     required this.approved,
     required this.initialName,
+    this.isBuyMode = false,
+    this.hasPaymentOptions = false,
   });
 
   @override
@@ -1300,7 +1398,9 @@ class _ClientDecisionDialogState extends State<_ClientDecisionDialog> {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              approved ? 'Aprovar Orçamento?' : 'Recusar / Pedir Ajuste?',
+              approved
+                  ? (widget.isBuyMode ? 'Confirmar Compra?' : 'Aprovar Orçamento?')
+                  : 'Recusar / Pedir Ajuste?',
               style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
             ),
           ),
@@ -1313,7 +1413,9 @@ class _ClientDecisionDialogState extends State<_ClientDecisionDialog> {
           children: [
             Text(
               approved
-                  ? 'Ao confirmar, o estúdio receberá sua aprovação automaticamente no sistema para dar andamento ao pedido.'
+                  ? (widget.isBuyMode
+                      ? 'Ao confirmar, sua compra entra como reservada e as opções de pagamento (Pix / Cartão) serão exibidas na tela. A entrega é liberada após a confirmação do pagamento pelo estúdio.'
+                      : 'Ao confirmar, o estúdio receberá sua aprovação automaticamente no sistema para dar andamento ao pedido.')
                   : 'Informe se deseja algum ajuste ou o motivo da recusa (opcional). O estúdio será atualizado automaticamente.',
               style: TextStyle(fontSize: 12.5, color: context.appTextSecondary, height: 1.4),
             ),
@@ -1384,7 +1486,13 @@ class _ClientDecisionDialogState extends State<_ClientDecisionDialog> {
             Navigator.pop(context, (name: finalName, note: finalNote));
           },
           icon: Icon(approved ? Icons.check_rounded : Icons.send_rounded, size: 18),
-          label: Text(approved ? 'Confirmar Aprovação' : 'Confirmar Recusa'),
+          label: Text(
+            approved
+                ? (widget.isBuyMode
+                    ? (widget.hasPaymentOptions ? 'Confirmar e Ver Pagamento' : 'Confirmar Compra')
+                    : 'Confirmar Aprovação')
+                : 'Confirmar Recusa',
+          ),
           style: ElevatedButton.styleFrom(
             backgroundColor: approved ? AppColors.successDark : AppColors.dangerDark,
             foregroundColor: Colors.white,

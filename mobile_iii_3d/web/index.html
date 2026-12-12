@@ -58,6 +58,14 @@
         }
       });
     }
+    try {
+      if (window.localStorage && window.localStorage.getItem('FlutterFire-[DEFAULT]-recaptchaType') === 'recaptcha-v3') {
+        window.localStorage.removeItem('FlutterFire-[DEFAULT]-recaptchaType');
+      }
+      if (window.sessionStorage && window.sessionStorage.getItem('FlutterFire-[DEFAULT]-recaptchaType') === 'recaptcha-v3') {
+        window.sessionStorage.removeItem('FlutterFire-[DEFAULT]-recaptchaType');
+      }
+    } catch (_) {}
   </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>

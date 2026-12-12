@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/cloud_sync_service.dart';
+import '../../../services/order_workflow_service.dart';
 import '../../../utils/number_parser.dart';
 import '../../../widgets/app_ui.dart';
 import '../../damages/screens/damages_screen.dart';
@@ -18,6 +19,7 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
   final _currencyFormat = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
   List<Map<String, dynamic>> _producoes = [];
   List<Map<String, dynamic>> _impressoras = [];
+  Map<String, Map<String, dynamic>> _vendasPorId = {};
   String _filtroStatus = 'ATIVAS'; // 'ATIVAS', 'CONCLUIDAS', 'FALHAS', 'TODAS'
   bool _isLoading = true;
 
@@ -42,10 +44,15 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
     setState(() => _isLoading = true);
     final prods = await DbHelper.getAll('historico_producao');
     final imps = await DbHelper.getAll('impressoras');
+    final vendas = await DbHelper.getAll('vendas');
     if (mounted) {
       setState(() {
         _producoes = prods.reversed.toList();
         _impressoras = imps;
+        _vendasPorId = {
+          for (final v in vendas)
+            if (v['id'] != null) v['id'].toString(): v,
+        };
         _isLoading = false;
       });
     }
@@ -185,22 +192,10 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
       if (v != null) {
         venda = v;
         final upV = Map<String, dynamic>.from(v);
+        // Concluir impressão NÃO confirma pagamento nem lança caixa automaticamente:
+        // o pagamento é controlado de forma independente (antes, durante ou após a produção).
         upV['statusProducao'] = 'CONCLUIDO';
-        upV['statusPagamento'] = 'PAGO';
         await DbHelper.update('vendas', upV, vendaId);
-
-        final valor = (v['valorTotal'] as num?)?.toDouble() ?? 0.0;
-        if (valor > 0) {
-          await DbHelper.insert('movimentacoes_caixa', {
-            'tipo': 'ENTRADA',
-            'categoria': 'VENDA',
-            'referenciaId': vendaId,
-            'descricao': 'Recebimento Venda Concluída: ${v['codigoOrcamento']}',
-            'valor': valor,
-            'dataMovimentacao': DateTime.now().toIso8601String(),
-            'status': 'PAGO',
-          });
-        }
       }
     }
 
@@ -366,13 +361,19 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
     await _carregarDados();
 
     if (mounted) {
+      final jaPago = venda != null && OrderWorkflowService.statusPagamento(venda) == 'PAGO';
+      final sufixoPag = venda == null
+          ? ''
+          : (jaPago
+              ? ' Pedido já consta como pago.'
+              : ' Confirme o pagamento em Orçamentos quando o cliente quitar.');
       final String msg;
       if (baixouFilamentoEstruturado && qtdInsumosBaixados > 0) {
-        msg = 'Produção concluída com SUCESSO! Filamentos e $qtdInsumosBaixados insumo(s) baixados do estoque e caixa lançado.';
+        msg = 'Produção concluída! Filamentos e $qtdInsumosBaixados insumo(s) baixados do estoque.$sufixoPag';
       } else if (baixouFilamentoEstruturado) {
-        msg = 'Produção concluída com SUCESSO! Estoque baixado e caixa lançado.';
+        msg = 'Produção concluída! Filamentos baixados do estoque.$sufixoPag';
       } else {
-        msg = 'Produção concluída com SUCESSO! Caixa lançado (sem baixa de filamento).';
+        msg = 'Produção concluída (sem baixa de filamento).$sufixoPag';
       }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -448,19 +449,20 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
     if (confirm != true) return;
 
     final id = item['id'];
-    final updated = Map<String, dynamic>.from(item);
-    updated['status'] = 'CANCELADO';
-    await DbHelper.update('historico_producao', updated, id);
-
     final vendaId = item['vendaId'];
     if (vendaId != null) {
-      final v = await DbHelper.getById('vendas', vendaId);
+      final v = await DbHelper.getById('vendas', vendaId.toString());
       if (v != null) {
-        final upV = Map<String, dynamic>.from(v);
-        upV['statusProducao'] = 'CANCELADO';
-        upV['statusOrcamento'] = 'CANCELADO';
-        await DbHelper.update('vendas', upV, vendaId);
+        await OrderWorkflowService.cancelOrder(orcamento: v);
+      } else {
+        final updated = Map<String, dynamic>.from(item);
+        updated['status'] = 'CANCELADO';
+        await DbHelper.update('historico_producao', updated, id);
       }
+    } else {
+      final updated = Map<String, dynamic>.from(item);
+      updated['status'] = 'CANCELADO';
+      await DbHelper.update('historico_producao', updated, id);
     }
 
     CloudSyncService.dataVersion.value++;
@@ -623,6 +625,15 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
                             final status = item['status'] ?? 'AGUARDANDO_IMPRESSAO';
                             final nomeImp = _getNomeImpressora(item['impressoraId']?.toString());
                             final valor = (item['custoTotalProducao'] as num?)?.toDouble() ?? 0.0;
+                            final vendaVinculada = item['vendaId'] != null
+                                ? _vendasPorId[item['vendaId'].toString()]
+                                : null;
+                            final statusPagVenda = vendaVinculada != null
+                                ? OrderWorkflowService.statusPagamento(vendaVinculada)
+                                : null;
+                            final statusOrcVenda = vendaVinculada != null
+                                ? OrderWorkflowService.statusOrcamento(vendaVinculada)
+                                : null;
 
                             Color statusColor = AppColors.warningDark;
                             if (status == 'IMPRIMINDO') statusColor = AppColors.info;
@@ -681,6 +692,51 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
                                       item['observacoes'] ?? 'Sem detalhes',
                                       style: TextStyle(color: context.appTextSecondary, fontSize: 13),
                                     ),
+                                    if (vendaVinculada != null) ...[
+                                      const SizedBox(height: 8),
+                                      Wrap(
+                                        spacing: 6,
+                                        runSpacing: 6,
+                                        children: [
+                                          if ((vendaVinculada['codigoOrcamento'] ?? '').toString().isNotEmpty)
+                                            AppStatusBadge(
+                                              label: vendaVinculada['codigoOrcamento'].toString(),
+                                              color: AppColors.primary,
+                                              icon: Icons.receipt_long_outlined,
+                                              compact: true,
+                                            ),
+                                          if (statusOrcVenda == 'CANCELADO')
+                                            const AppStatusBadge(
+                                              label: 'Pedido Cancelado',
+                                              color: AppColors.danger,
+                                              icon: Icons.block_rounded,
+                                              compact: true,
+                                            )
+                                          else if (statusPagVenda == 'PAGO')
+                                            const AppStatusBadge(
+                                              label: 'Pago integralmente',
+                                              color: AppColors.successDark,
+                                              icon: Icons.payments_outlined,
+                                              compact: true,
+                                            )
+                                          else if (statusPagVenda == 'PARCIAL')
+                                            AppStatusBadge(
+                                              label:
+                                                  'Sinal ${_currencyFormat.format(OrderWorkflowService.valorJaPago(vendaVinculada))} • Falta ${_currencyFormat.format(OrderWorkflowService.valorRestante(vendaVinculada))}',
+                                              color: AppColors.info,
+                                              icon: Icons.payments_outlined,
+                                              compact: true,
+                                            )
+                                          else
+                                            const AppStatusBadge(
+                                              label: 'Aguardando pagamento',
+                                              color: AppColors.warningDark,
+                                              icon: Icons.hourglass_bottom_rounded,
+                                              compact: true,
+                                            ),
+                                        ],
+                                      ),
+                                    ],
                                     const SizedBox(height: 12),
                                     SizedBox(
                                       width: double.infinity,

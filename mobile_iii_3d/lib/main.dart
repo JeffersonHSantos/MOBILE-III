@@ -1,3 +1,4 @@
+import 'package:firebase_app_check/firebase_app_check.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -10,10 +11,38 @@ import 'services/cloud_sync_service.dart';
 import 'services/theme_service.dart';
 import 'widgets/app_ui.dart';
 
+/// Chave PÚBLICA (Site Key) do Google Cloud Fraud Defense (reCAPTCHA Enterprise)
+/// usada pelo Firebase App Check na Web.
+const String kWebRecaptchaSiteKey = String.fromEnvironment(
+  'RECAPTCHA_ENTERPRISE_SITE_KEY',
+  defaultValue: '6LdbHEYuAAAAAG5qMFq41ukdyHt5mxjZSgiOE4vG',
+);
+
+/// Inicializa o Firebase App Check sem interromper o boot em modo offline/desktop/testes.
+Future<void> initFirebaseAppCheckSafe() async {
+  try {
+    if (kIsWeb) {
+      if (kWebRecaptchaSiteKey.isEmpty) return;
+      await FirebaseAppCheck.instance.activate(
+        providerWeb: ReCaptchaEnterpriseProvider(kWebRecaptchaSiteKey),
+      );
+    } else if (defaultTargetPlatform == TargetPlatform.android) {
+      await FirebaseAppCheck.instance.activate(
+        providerAndroid: kDebugMode
+            ? const AndroidDebugProvider()
+            : const AndroidPlayIntegrityProvider(),
+      );
+    }
+  } catch (e) {
+    debugPrint('Aviso ao ativar Firebase App Check: $e');
+  }
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  await initFirebaseAppCheckSafe();
   await DbHelper.init();
   await ThemeService.init();
 
@@ -80,6 +109,8 @@ class MyApp extends StatelessWidget {
 
     if (routeUri != null &&
         (routeUri.path.contains('/orcamento') ||
+            routeUri.path.contains('/comprar') ||
+            routeUri.path.contains('/produto') ||
             routeUri.queryParameters.containsKey('q') ||
             routeUri.queryParameters.containsKey('id'))) {
       return MaterialPageRoute(
@@ -93,9 +124,13 @@ class MyApp extends StatelessWidget {
 
     if (kIsWeb &&
         (Uri.base.path.contains('/orcamento') ||
+            Uri.base.path.contains('/comprar') ||
+            Uri.base.path.contains('/produto') ||
             Uri.base.queryParameters.containsKey('q') ||
             Uri.base.queryParameters.containsKey('id') ||
-            Uri.base.fragment.contains('/orcamento'))) {
+            Uri.base.fragment.contains('/orcamento') ||
+            Uri.base.fragment.contains('/comprar') ||
+            Uri.base.fragment.contains('/produto'))) {
       return MaterialPageRoute(
         settings: settings,
         builder: (_) => PublicQuoteScreen(

@@ -456,6 +456,7 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
       'statusOrcamento': 'PENDENTE',
       'statusProducao': 'ORCAMENTO',
       'statusPagamento': 'PENDENTE',
+      'quantidadePecas': calc.quantidadePecasNaMesa,
       'observacoes': 'Item: ${_nomeItemController.text} | '
           '${calc.quantidadePecasNaMesa > 1 ? "Qtd: ${calc.quantidadePecasNaMesa} un (${_currencyFormat.format(unitario)}/un) | " : ""}'
           '${_fichaTecnica?.alturaFormatadaCm != null ? "Altura: ${_fichaTecnica!.alturaFormatadaCm} | " : ""}'
@@ -501,8 +502,8 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
         return StatefulBuilder(
           builder: (context, setDlgState) {
             final precoEfetivo = _precoCanalMesaExibido(calc);
-            final desconto = NumberParser.parseDouble(descontoCtrl.text, 0.0);
-            final valorFinal = (precoEfetivo - desconto).clamp(0.0, 999999.0);
+            final desconto = NumberParser.parseDouble(descontoCtrl.text, 0.0).clamp(0.0, precoEfetivo);
+            final valorFinal = (precoEfetivo - desconto).clamp(0.0, 9999999.0);
             final unitarioFinal = calc.quantidadePecasNaMesa > 1
                 ? valorFinal / calc.quantidadePecasNaMesa
                 : valorFinal;
@@ -577,8 +578,12 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
                 ),
                 ElevatedButton(
                   onPressed: () async {
-                    final numOrc = DateTime.now().millisecondsSinceEpoch.toString().substring(7);
-                    final sinal = double.tryParse(sinalCtrl.text.replaceAll(',', '.')) ?? 0.0;
+                    final stamp = DateTime.now().millisecondsSinceEpoch.toString();
+                    final vendaId = 'venda_$stamp';
+                    final numOrc = stamp.substring(stamp.length - 6);
+                    final codigo = 'ORC-$numOrc';
+                    final rawSinal = double.tryParse(sinalCtrl.text.replaceAll(',', '.')) ?? 0.0;
+                    final sinal = rawSinal.clamp(0.0, 9999999.0);
                     final statusPag = sinal >= valorFinal && valorFinal > 0
                         ? 'PAGO'
                         : sinal > 0
@@ -613,7 +618,8 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
                         .toList();
 
                     await DbHelper.insert('vendas', {
-                      'codigoOrcamento': 'ORC-$numOrc',
+                      'id': vendaId,
+                      'codigoOrcamento': codigo,
                       'clienteId': clienteIdSelecionado,
                       'canalVendaId': _canalVendaSelecionadoId,
                       'formaPagamentoId': _formaPagamentoSelecionadaId,
@@ -625,6 +631,8 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
                       'statusOrcamento': 'PENDENTE',
                       'statusProducao': 'ORCAMENTO',
                       'statusPagamento': statusPag,
+                      'quantidadePecas': calc.quantidadePecasNaMesa,
+                      if (sinal > 0) 'dataPagamento': DateTime.now().toIso8601String(),
                       'observacoes': 'Item: ${_nomeItemController.text} | '
                           '${calc.quantidadePecasNaMesa > 1 ? "Qtd: ${calc.quantidadePecasNaMesa} un (${_currencyFormat.format(unitarioFinal)}/un) | " : ""}'
                           '${_fichaTecnica?.alturaFormatadaCm != null ? "Altura: ${_fichaTecnica!.alturaFormatadaCm} | " : ""}'
@@ -636,6 +644,21 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
                       if (ImagePasteService.encodeBase64IfValid(_thumbnailBytes) != null)
                         'thumbnailBase64': ImagePasteService.encodeBase64IfValid(_thumbnailBytes),
                     });
+
+                    if (sinal > 0) {
+                      await DbHelper.insert('movimentacoes_caixa', {
+                        'tipo': 'ENTRADA',
+                        'categoria': 'VENDA',
+                        'referenciaId': vendaId,
+                        'descricao': statusPag == 'PAGO'
+                            ? 'Pagamento Adiantado $codigo'
+                            : 'Sinal Orçamento $codigo',
+                        'valor': sinal,
+                        'dataMovimentacao': DateTime.now().toIso8601String(),
+                        'status': 'PAGO',
+                      });
+                    }
+                    CloudSyncService.dataVersion.value++;
 
                     if (!ctx.mounted) return;
                     Navigator.pop(ctx);

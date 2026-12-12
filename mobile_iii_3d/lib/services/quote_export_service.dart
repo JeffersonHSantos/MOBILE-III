@@ -7,6 +7,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'company_settings_service.dart';
+import 'pix_service.dart';
 import 'public_quote_service.dart';
 
 class QuoteExportData {
@@ -414,8 +415,20 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
     String? overrideCompanyName,
     Uint8List? overrideCompanyLogoBytes,
     List<Map<String, String>>? overrideSocials,
+    String? overridePixChave,
+    String? overridePixCidade,
+    String? overrideInfinitePay,
   }) async {
     final company = await CompanySettingsService.load();
+    final pixChave = (overridePixChave != null && overridePixChave.trim().isNotEmpty)
+        ? overridePixChave.trim()
+        : company.pixChave.trim();
+    final pixCidade = (overridePixCidade != null && overridePixCidade.trim().isNotEmpty)
+        ? overridePixCidade.trim()
+        : company.pixCidade.trim();
+    final infinitePayHandle = (overrideInfinitePay != null && overrideInfinitePay.trim().isNotEmpty)
+        ? overrideInfinitePay.trim()
+        : company.infinitePayHandle.trim();
     final empresaNome = (overrideCompanyName != null && overrideCompanyName.trim().isNotEmpty)
         ? overrideCompanyName.trim()
         : company.empresaNome;
@@ -1155,6 +1168,84 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
 
             pw.SizedBox(height: 12),
 
+            // 5.5 BLOCO PIX QR CODE / INFINITEPAY (QUANDO CONFIGURADO)
+            ...() {
+              final brCode = pixChave.isNotEmpty
+                  ? PixService.buildBrCode(
+                      pixKey: pixChave,
+                      merchantName: empresaNome,
+                      merchantCity: pixCidade.isNotEmpty ? pixCidade : 'BRASIL',
+                      amount: data.valorFinal,
+                      txId: data.codigoOrcamento,
+                    )
+                  : null;
+              final infUrl = PixService.buildInfinitePayUrl(infinitePayHandle);
+              if (brCode == null && infUrl == null) return <pw.Widget>[];
+              return <pw.Widget>[
+                pw.Container(
+                  padding: const pw.EdgeInsets.all(12),
+                  decoration: pw.BoxDecoration(
+                    color: PdfColors.white,
+                    borderRadius: pw.BorderRadius.circular(10),
+                    border: pw.Border.all(color: emerald, width: 1),
+                  ),
+                  child: pw.Row(
+                    crossAxisAlignment: pw.CrossAxisAlignment.center,
+                    children: [
+                      if (brCode != null) ...[
+                        pw.Container(
+                          padding: const pw.EdgeInsets.all(4),
+                          decoration: pw.BoxDecoration(
+                            border: pw.Border.all(color: border, width: 0.7),
+                            borderRadius: pw.BorderRadius.circular(6),
+                          ),
+                          child: pw.BarcodeWidget(
+                            barcode: pw.Barcode.qrCode(),
+                            data: brCode,
+                            width: 68,
+                            height: 68,
+                          ),
+                        ),
+                        pw.SizedBox(width: 12),
+                      ],
+                      pw.Expanded(
+                        child: pw.Column(
+                          crossAxisAlignment: pw.CrossAxisAlignment.start,
+                          children: [
+                            pw.Text(
+                              'PAGAMENTO VIA PIX / INFINITEPAY',
+                              style: pw.TextStyle(
+                                fontSize: 9,
+                                fontWeight: pw.FontWeight.bold,
+                                color: emerald,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                            pw.SizedBox(height: 3),
+                            if (brCode != null)
+                              pw.Text(
+                                _pdfSafe(
+                                  'Escaneie o QR Code no app do banco para pagar ${_currency.format(data.valorFinal)} ou use a chave Pix: $pixChave',
+                                ),
+                                style: pw.TextStyle(fontSize: 8.5, color: textPrimary),
+                              ),
+                            if (infUrl != null) ...[
+                              pw.SizedBox(height: 3),
+                              pw.Text(
+                                _pdfSafe('Pagamento no Cartão (InfinitePay): $infUrl'),
+                                style: pw.TextStyle(fontSize: 8.2, color: indigo),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                pw.SizedBox(height: 12),
+              ];
+            }(),
+
             // 6. CONDIÇÕES COMERCIAIS
             pw.Container(
               padding: const pw.EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -1184,6 +1275,9 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
     String? overrideCompanyName,
     Uint8List? overrideCompanyLogoBytes,
     List<Map<String, String>>? overrideSocials,
+    String? overridePixChave,
+    String? overridePixCidade,
+    String? overrideInfinitePay,
   }) async {
     final safeName = data.projeto
         .toLowerCase()
@@ -1195,6 +1289,9 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
       overrideCompanyName: overrideCompanyName,
       overrideCompanyLogoBytes: overrideCompanyLogoBytes,
       overrideSocials: overrideSocials,
+      overridePixChave: overridePixChave,
+      overridePixCidade: overridePixCidade,
+      overrideInfinitePay: overrideInfinitePay,
     );
 
     await Printing.sharePdf(
@@ -1304,86 +1401,123 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
     QuoteExportData exportData, {
     Future<QuoteExportData> Function()? onPrepareInteractiveLink,
   }) async {
+    bool salvarEmOrcamentos = onPrepareInteractiveLink != null && exportData.vendaId == null;
+
     await showModalBottomSheet(
       context: context,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text(
-                'Exportar Orçamento ao Cliente',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                exportData.isSingleCatalogOffer
-                    ? 'Envia apenas o produto, estoque disponível e o valor (${_currency.format(exportData.valorFinal)}), sem expor seus custos.'
-                    : 'Envia apenas o projeto e o valor final (${_currency.format(exportData.valorFinal)}), sem expor seus custos.',
-                style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: ElevatedButton.icon(
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        shareViaWhatsApp(context, exportData);
-                      },
-                      icon: const Icon(Icons.chat_rounded, size: 18),
-                      label: const Text('WhatsApp'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF16A34A),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (sheetCtx, setSheetState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Exportar Orçamento ao Cliente',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  exportData.isSingleCatalogOffer
+                      ? 'Envia apenas o produto, estoque disponível e o valor (${_currency.format(exportData.valorFinal)}), sem expor seus custos.'
+                      : 'Envia apenas o projeto e o valor final (${_currency.format(exportData.valorFinal)}), sem expor seus custos.',
+                  style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                ),
+                if (onPrepareInteractiveLink != null && exportData.vendaId == null) ...[
+                  const SizedBox(height: 10),
+                  CheckboxListTile(
+                    key: const Key('chk_salvar_orcamento_ao_compartilhar'),
+                    value: salvarEmOrcamentos,
+                    onChanged: (v) => setSheetState(() => salvarEmOrcamentos = v ?? true),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: const Text(
+                      'Registrar em Orçamentos (Pendentes)',
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: ElevatedButton.icon(
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        exportPdf(context, exportData);
-                      },
-                      icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
-                      label: const Text('.PDF'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFFDC2626),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: ElevatedButton.icon(
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        shareViaLink(
-                          context,
-                          exportData,
-                          onPrepareInteractiveLink: onPrepareInteractiveLink,
-                        );
-                      },
-                      icon: const Icon(Icons.link_rounded, size: 18),
-                      label: const Text('Link'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF0284C7),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                      ),
+                    subtitle: const Text(
+                      'Permite aprovar, mandar para produção, cancelar ou confirmar pagamento depois.',
+                      style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
                     ),
                   ),
                 ],
-              ),
-            ],
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          var dataToShare = exportData;
+                          if (salvarEmOrcamentos && onPrepareInteractiveLink != null) {
+                            try {
+                              dataToShare = await onPrepareInteractiveLink();
+                            } catch (_) {}
+                          }
+                          if (!context.mounted) return;
+                          await shareViaWhatsApp(context, dataToShare);
+                        },
+                        icon: const Icon(Icons.chat_rounded, size: 18),
+                        label: const Text('WhatsApp'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF16A34A),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          var dataToShare = exportData;
+                          if (salvarEmOrcamentos && onPrepareInteractiveLink != null) {
+                            try {
+                              dataToShare = await onPrepareInteractiveLink();
+                            } catch (_) {}
+                          }
+                          if (!context.mounted) return;
+                          await exportPdf(context, dataToShare);
+                        },
+                        icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
+                        label: const Text('.PDF'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFDC2626),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          shareViaLink(
+                            context,
+                            exportData,
+                            onPrepareInteractiveLink: onPrepareInteractiveLink,
+                          );
+                        },
+                        icon: const Icon(Icons.link_rounded, size: 18),
+                        label: const Text('Link'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF0284C7),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),

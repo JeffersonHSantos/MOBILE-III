@@ -836,8 +836,10 @@ _(Válido por 24 horas • uso único)_''';
       final nome = (_activeUser?['nome'] ?? AuthService.currentFirebaseUser?.displayName ?? 'Membro').toString();
       final email = (_activeUser?['email'] ?? AuthService.currentFirebaseUser?.email ?? '').toString();
 
-      // 1. Adiciona este usuário ao estúdio (validado pelas Firestore Rules com `lastAcceptedInviteCode`)
-      await _workspaceDoc(targetWsId).update({
+      // 1 & 2. Adiciona o usuário ao estúdio e consome o convite no MESMO WriteBatch atômico
+      //        (exigido pelas Firestore Rules via getAfter() para impedir reuso do mesmo código!)
+      final batch = FirebaseFirestore.instance.batch();
+      batch.update(_workspaceDoc(targetWsId), {
         'memberUids': FieldValue.arrayUnion([uid]),
         'members.$uid': {
           'nome': nome,
@@ -847,13 +849,12 @@ _(Válido por 24 horas • uso único)_''';
         'lastAcceptedInviteCode': code,
         'updatedAt': FieldValue.serverTimestamp(),
       });
-
-      // 2. Marca o convite como usado
-      await _inviteDoc(code).update({
+      batch.update(_inviteDoc(code), {
         'used': true,
         'usedByUid': uid,
         'usedAt': FieldValue.serverTimestamp(),
       });
+      await batch.commit();
 
       // 3. Atualiza o estúdio ativo do usuário e baixa todos os dados compartilhados
       await _userDoc(uid).set({

@@ -315,7 +315,15 @@ class AuthService {
     if (user == null) return false;
     try {
       await user.reload();
-      return _auth.currentUser?.emailVerified ?? false;
+      final refreshed = _auth.currentUser;
+      final verified = refreshed?.emailVerified ?? false;
+      if (verified && refreshed != null) {
+        // Força renovação do JWT para que as Firestore Rules enxerguem imediatamente `email_verified == true`.
+        try {
+          await refreshed.getIdToken(true);
+        } catch (_) {}
+      }
+      return verified;
     } catch (e) {
       lastError = 'Não foi possível verificar o status do e-mail: $e';
       return false;

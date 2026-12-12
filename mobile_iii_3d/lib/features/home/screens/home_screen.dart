@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/auth_service.dart';
 import '../../../services/cloud_sync_service.dart';
+import '../../../services/order_workflow_service.dart';
 import '../../../widgets/app_ui.dart';
 import '../../auth/screens/login_screen.dart';
 import '../../clients/screens/clients_screen.dart';
@@ -42,6 +43,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   int _selectedIndex = 0;
+  int _quotesInitialTab = 0;
 
   @override
   void initState() {
@@ -69,7 +71,7 @@ class _HomeScreenState extends State<HomeScreen> {
         action: SnackBarAction(
           label: 'Ver Orçamentos',
           textColor: Colors.white,
-          onPressed: () => _navigateTo(2),
+          onPressed: () => _navigateTo(2, quotesTab: isApproved ? 1 : 2),
         ),
       ),
     );
@@ -148,9 +150,16 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
   ];
 
-  void _navigateTo(int idx) {
+  void _navigateTo(int idx, {int? quotesTab}) {
     if (idx < 0 || idx >= 10) return;
-    setState(() => _selectedIndex = idx);
+    setState(() {
+      if (quotesTab != null) {
+        _quotesInitialTab = quotesTab.clamp(0, 3);
+      } else if (idx == 2 && _selectedIndex != 2) {
+        _quotesInitialTab = 0;
+      }
+      _selectedIndex = idx;
+    });
   }
 
   Widget _buildCurrentPage({required bool isDesktop}) {
@@ -158,14 +167,14 @@ class _HomeScreenState extends State<HomeScreen> {
       case 0:
         return _DashboardView(
           user: widget.user,
-          onNavigateTab: _navigateTo,
+          onNavigateTab: (idx, {int? quotesTab}) => _navigateTo(idx, quotesTab: quotesTab),
           showMobileActions: !isDesktop,
           onLogout: _fazerLogout,
         );
       case 1:
         return const PricingCalculatorScreen();
       case 2:
-        return const QuotesScreen();
+        return QuotesScreen(initialTabIndex: _quotesInitialTab);
       case 3:
         return const ProductionQueueScreen();
       case 4:
@@ -183,7 +192,7 @@ class _HomeScreenState extends State<HomeScreen> {
       default:
         return _DashboardView(
           user: widget.user,
-          onNavigateTab: _navigateTo,
+          onNavigateTab: (idx, {int? quotesTab}) => _navigateTo(idx, quotesTab: quotesTab),
           showMobileActions: !isDesktop,
           onLogout: _fazerLogout,
         );
@@ -582,7 +591,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
 class _DashboardView extends StatefulWidget {
   final Map<String, dynamic> user;
-  final void Function(int tabIndex) onNavigateTab;
+  final void Function(int tabIndex, {int? quotesTab}) onNavigateTab;
   final bool showMobileActions;
   final VoidCallback onLogout;
 
@@ -601,6 +610,8 @@ class _DashboardViewState extends State<_DashboardView> {
   final _currency = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
 
   int _orcamentosPendentes = 0;
+  int _aprovadosAguardandoAcao = 0;
+  int _pagamentosPendentes = 0;
   int _filaProducao = 0;
   int _impressorasCount = 0;
   int _clientesCount = 0;
@@ -660,7 +671,13 @@ class _DashboardViewState extends State<_DashboardView> {
 
     if (mounted) {
       setState(() {
-        _orcamentosPendentes = vendas.where((v) => v['statusOrcamento'] == 'PENDENTE').length;
+        _orcamentosPendentes = vendas.where((v) => OrderWorkflowService.statusOrcamento(v) == 'PENDENTE').length;
+        _aprovadosAguardandoAcao = vendas.where(OrderWorkflowService.isAguardandoEncaminhamento).length;
+        _pagamentosPendentes = vendas
+            .where((v) =>
+                OrderWorkflowService.statusOrcamento(v) == 'APROVADO' &&
+                OrderWorkflowService.statusPagamento(v) != 'PAGO')
+            .length;
         _filaProducao = prod
             .where((p) => p['status'] == 'AGUARDANDO_IMPRESSAO' || p['status'] == 'IMPRIMINDO')
             .length;
@@ -685,11 +702,13 @@ class _DashboardViewState extends State<_DashboardView> {
   }
 
   (String, Color) _statusBadgeInfo(String status) {
-    switch (status) {
+    switch (status.toUpperCase()) {
       case 'APROVADO':
         return ('Aprovado', AppColors.success);
       case 'RECUSADO':
         return ('Recusado', AppColors.danger);
+      case 'EXPIRADO':
+        return ('Encerrado', AppColors.danger);
       case 'CANCELADO':
         return ('Cancelado', const Color(0xFF64748B));
       default:
@@ -921,7 +940,11 @@ class _DashboardViewState extends State<_DashboardView> {
                   const SizedBox(height: 16),
 
                   // 2. CENTRAL DE ALERTAS INTELIGENTES
-                  if (_filamentosBaixoEstoque > 0 || _orcamentosPendentes > 0 || _filaProducao > 0) ...[
+                  if (_filamentosBaixoEstoque > 0 ||
+                      _orcamentosPendentes > 0 ||
+                      _aprovadosAguardandoAcao > 0 ||
+                      _pagamentosPendentes > 0 ||
+                      _filaProducao > 0) ...[
                     Wrap(
                       spacing: 10,
                       runSpacing: 10,
@@ -933,12 +956,26 @@ class _DashboardViewState extends State<_DashboardView> {
                             text: '$_filamentosBaixoEstoque carretel(éis) com estoque baixo',
                             onTap: () => widget.onNavigateTab(4),
                           ),
+                        if (_aprovadosAguardandoAcao > 0)
+                          _AlertPill(
+                            icon: Icons.print_rounded,
+                            color: AppColors.primary,
+                            text: '$_aprovadosAguardandoAcao aprovado(s) aguardando produção/separação',
+                            onTap: () => widget.onNavigateTab(2, quotesTab: 1),
+                          ),
+                        if (_pagamentosPendentes > 0)
+                          _AlertPill(
+                            icon: Icons.payments_outlined,
+                            color: AppColors.successDark,
+                            text: '$_pagamentosPendentes pedido(s) aguardando pagamento',
+                            onTap: () => widget.onNavigateTab(2, quotesTab: 1),
+                          ),
                         if (_orcamentosPendentes > 0)
                           _AlertPill(
                             icon: Icons.schedule_rounded,
                             color: AppColors.warningDark,
                             text: '$_orcamentosPendentes orçamento(s) aguardando resposta',
-                            onTap: () => widget.onNavigateTab(2),
+                            onTap: () => widget.onNavigateTab(2, quotesTab: 0),
                           ),
                         if (_filaProducao > 0)
                           _AlertPill(
@@ -1197,7 +1234,12 @@ class _DashboardViewState extends State<_DashboardView> {
                 return Column(
                   children: [
                     InkWell(
-                      onTap: () => widget.onNavigateTab(2),
+                      onTap: () => widget.onNavigateTab(
+                        2,
+                        quotesTab: status == 'APROVADO'
+                            ? 1
+                            : (status == 'PENDENTE' ? 0 : 2),
+                      ),
                       borderRadius: BorderRadius.circular(10),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),

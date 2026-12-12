@@ -10,6 +10,7 @@ import '../../../database/db_helper.dart';
 import '../../../services/bundle_service.dart';
 import '../../../services/cloud_sync_service.dart';
 import '../../../services/image_paste_service.dart';
+import '../../../services/order_workflow_service.dart';
 import '../../../services/public_quote_service.dart';
 import '../../../services/quote_export_service.dart';
 import '../../../services/slicer_parser_service.dart';
@@ -30,6 +31,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
   final _currencyFormat = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
   final _buscaCtrl = TextEditingController();
   List<Map<String, dynamic>> _produtos = [];
+  List<Map<String, dynamic>> _vendas = [];
   String _busca = '';
   String _filtroTipo = 'TODOS'; // TODOS | PECAS | CONJUNTOS
   int _validadePadraoDias = 15;
@@ -57,13 +59,173 @@ class _ProductsScreenState extends State<ProductsScreen> {
     if (!silent) setState(() => _isLoading = true);
     final validadeDias = await DbHelper.getValidadeOrcamentoPadraoDias();
     final list = await DbHelper.getAll('produtos');
+    final vendas = await DbHelper.getAll('vendas');
     if (mounted) {
       setState(() {
         _validadePadraoDias = validadeDias;
         _produtos = list;
+        _vendas = vendas;
         _isLoading = false;
       });
     }
+  }
+
+  List<Map<String, dynamic>> _pedidosAprovadosAguardandoProduto(Map<String, dynamic> produto) {
+    final prodId = (produto['id'] ?? '').toString();
+    final nomeLower = (produto['nome'] ?? '').toString().trim().toLowerCase();
+    return _vendas.where((v) {
+      if (!OrderWorkflowService.isAguardandoEncaminhamento(v)) return false;
+      final vProdId = (v['produtoId'] ?? '').toString().trim();
+      if (vProdId.isNotEmpty) return vProdId == prodId;
+      final titulo = OrderWorkflowService.extractTituloItem(v).trim().toLowerCase();
+      return nomeLower.isNotEmpty && titulo == nomeLower;
+    }).toList();
+  }
+
+  Future<void> _abrirAcaoPedidoAprovadoCatalogo(
+    Map<String, dynamic> produto,
+    List<Map<String, dynamic>> pedidos,
+  ) async {
+    final estoque = OrderWorkflowService.getAvailableStock(produto, _produtos);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: Key('dialog_pedidos_catalogo_${produto['id']}'),
+        title: Text('Pedidos Aprovados • ${produto['nome']}'),
+        content: SizedBox(
+          width: 420,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  estoque > 0
+                      ? 'Saldo em prateleira: $estoque un. Você pode separar do estoque, mandar produzir ou cancelar cada pedido.'
+                      : 'Sem unidades prontas em prateleira (0 un). Envie para a Fila de Produção ou cancele o pedido:',
+                  style: TextStyle(fontSize: 12.5, color: ctx.appTextSecondary),
+                ),
+                const SizedBox(height: 12),
+                for (final ped in pedidos) ...[
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: ctx.appSurfaceAlt,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: ctx.appBorder),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              (ped['codigoOrcamento'] ?? 'ORC').toString(),
+                              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                            ),
+                            Text(
+                              _currencyFormat.format(OrderWorkflowService.valorTotal(ped)),
+                              style: tabularStyle(
+                                TextStyle(fontWeight: FontWeight.w800, color: ctx.appPrimary),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if ((ped['clientFeedback'] ?? '').toString().trim().isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            ped['clientFeedback'].toString(),
+                            style: TextStyle(fontSize: 11.5, color: ctx.appTextSecondary),
+                          ),
+                        ],
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            if (estoque >= OrderWorkflowService.extractQuantidadePecas(ped))
+                              ElevatedButton.icon(
+                                key: Key('btn_cat_atender_est_${ped['id']}'),
+                                onPressed: () async {
+                                  final res = await OrderWorkflowService.fulfillApprovedQuoteFromStock(ped);
+                                  if (!ctx.mounted) return;
+                                  Navigator.pop(ctx);
+                                  await _carregarProdutos();
+                                  if (mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(res.message),
+                                        backgroundColor: res.ok ? AppColors.success : AppColors.warningDark,
+                                      ),
+                                    );
+                                  }
+                                },
+                                icon: const Icon(Icons.inventory_2_rounded, size: 16),
+                                label: const Text('Atender do Estoque'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppColors.success,
+                                  foregroundColor: Colors.white,
+                                ),
+                              ),
+                            ElevatedButton.icon(
+                              key: Key('btn_cat_mandar_prod_${ped['id']}'),
+                              onPressed: () async {
+                                final res = await OrderWorkflowService.sendApprovedQuoteToProduction(ped);
+                                if (!ctx.mounted) return;
+                                Navigator.pop(ctx);
+                                await _carregarProdutos();
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(res.message),
+                                      backgroundColor: res.created ? AppColors.primary : AppColors.warningDark,
+                                    ),
+                                  );
+                                }
+                              },
+                              icon: const Icon(Icons.print_rounded, size: 16),
+                              label: const Text('Mandar para Produção'),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppColors.primary,
+                                foregroundColor: Colors.white,
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              key: Key('btn_cat_cancelar_ped_${ped['id']}'),
+                              onPressed: () async {
+                                await OrderWorkflowService.cancelOrder(orcamento: ped);
+                                if (!ctx.mounted) return;
+                                Navigator.pop(ctx);
+                                await _carregarProdutos();
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('Pedido "${ped['codigoOrcamento'] ?? ''}" cancelado.'),
+                                      backgroundColor: AppColors.dangerDark,
+                                    ),
+                                  );
+                                }
+                              },
+                              icon: const Icon(Icons.cancel_outlined, size: 16, color: AppColors.danger),
+                              label: const Text('Cancelar', style: TextStyle(color: AppColors.danger)),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fechar')),
+        ],
+      ),
+    );
   }
 
   Uint8List? _decodeThumbnail(Map<String, dynamic> extra) {
@@ -478,7 +640,8 @@ class _ProductsScreenState extends State<ProductsScreen> {
                 final nomeProd = (produto['nome'] ?? 'Produto').toString();
 
                 if (tipoBaixa == 'VENDA') {
-                  final unit = double.tryParse(valorUnitCtrl.text.replaceAll(',', '.')) ?? precoSugerido;
+                  final rawUnit = double.tryParse(valorUnitCtrl.text.replaceAll(',', '.')) ?? precoSugerido;
+                  final unit = rawUnit.clamp(0.0, 9999999.0);
                   final total = unit * qtd;
                   await _ajustarEstoquePronto(produto, -qtd);
                   await DbHelper.insert('movimentacoes_caixa', {
@@ -491,7 +654,8 @@ class _ProductsScreenState extends State<ProductsScreen> {
                     'status': 'PAGO',
                   });
                 } else {
-                  final unit = double.tryParse(valorUnitCtrl.text.replaceAll(',', '.')) ?? precoSugerido;
+                  final rawUnit = double.tryParse(valorUnitCtrl.text.replaceAll(',', '.')) ?? precoSugerido;
+                  final unit = rawUnit.clamp(0.0, 9999999.0);
                   await DbHelper.registrarAvaria(
                     tipoItem: 'PRODUTO',
                     itemId: produto['id'],
@@ -607,7 +771,8 @@ class _ProductsScreenState extends State<ProductsScreen> {
           ElevatedButton.icon(
             onPressed: () async {
               final qtd = (int.tryParse(qtdCtrl.text.trim()) ?? 1).clamp(1, 999);
-              final valUnit = double.tryParse(valorCtrl.text.replaceAll(',', '.')) ?? precoSugerido;
+              final rawValUnit = double.tryParse(valorCtrl.text.replaceAll(',', '.')) ?? precoSugerido;
+              final valUnit = rawValUnit.clamp(0.0, 9999999.0);
               await BundleService.registrarVendaConjunto(
                 kitProduto: kit,
                 quantidadeKits: qtd,
@@ -655,7 +820,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
         : null;
     final thumbBytes = _decodeThumbnail(extra);
     final pecas = ((produto['quantidadePecasNaMesa'] as num?)?.toInt() ?? 1).clamp(1, 9999);
-    final estoque = (produto['estoqueProntoUnidades'] as num?)?.toInt() ?? 0;
+    final estoque = OrderWorkflowService.getAvailableStock(produto, _produtos);
     final precoUnit = (produto['precoVendaSugerido'] as num?)?.toDouble() ?? 0.0;
     // Itens do catálogo sempre compartilham o valor unitário do item (ou do conjunto),
     // nunca multiplicado pela quantidade do lote de impressão na mesa!
@@ -721,32 +886,19 @@ class _ProductsScreenState extends State<ProductsScreen> {
       context,
       exportData,
       onPrepareInteractiveLink: () async {
-        final stamp = DateTime.now().millisecondsSinceEpoch.toString();
-        final vendaId = 'venda_$stamp';
-        final codigo = 'ORC-${stamp.substring(stamp.length - 6)}';
-        await DbHelper.insert('vendas', {
-          'id': vendaId,
-          'codigoOrcamento': codigo,
-          'clienteId': null,
-          'canalVendaId': 'canal_1',
-          'formaPagamentoId': 'fp_1',
-          'dataCriacao': DateTime.now().toIso8601String(),
-          'dataValidade': DateTime.now().add(Duration(days: validadeDias)).toIso8601String(),
-          'valorTotal': valorCompartilhado,
-          'descontoAplicado': (isKit && valorOriginalSoma != null)
+        final created = await OrderWorkflowService.createQuoteFromCatalogProduct(
+          produto: produto,
+          valorTotal: valorCompartilhado,
+          descontoAplicado: (isKit && valorOriginalSoma != null)
               ? (valorOriginalSoma - valorCompartilhado).clamp(0.0, valorOriginalSoma)
               : 0.0,
-          'valorJaPago': 0.0,
-          'statusOrcamento': 'PENDENTE',
-          'statusProducao': 'ORCAMENTO',
-          'statusPagamento': 'PENDENTE',
-          'observacoes':
+          validadeDias: validadeDias,
+          quantidadePecas: 1,
+          thumbnailBytes: thumbBytes,
+          observacoes:
               'Item: $nomeProjeto | Estoque: $estoque un | ${materiaisResumo.isNotEmpty ? "Filamentos: $materiaisResumo | " : ""}Tempo: $tempoExibido min',
-          if (ImagePasteService.encodeBase64IfValid(thumbBytes) != null)
-            'thumbnailBase64': ImagePasteService.encodeBase64IfValid(thumbBytes),
-        });
-        CloudSyncService.dataVersion.value++;
-        return exportData.copyWith(vendaId: vendaId, codigoOrcamento: codigo);
+        );
+        return exportData.copyWith(vendaId: created.vendaId, codigoOrcamento: created.codigoOrcamento);
       },
     );
   }
@@ -1019,11 +1171,28 @@ class _ProductsScreenState extends State<ProductsScreen> {
   Future<void> _abrirLinkModelo(String rawUrl) async {
     final trimmed = rawUrl.trim();
     if (trimmed.isEmpty) return;
-    final normalized = (trimmed.startsWith('http://') || trimmed.startsWith('https://'))
+    final lower = trimmed.toLowerCase();
+    // Bloqueia esquemas perigosos (javascript:, data:, file:, vbscript:, etc.)
+    if (RegExp(r'^[a-z][a-z0-9+\-.]*:').hasMatch(lower) &&
+        !lower.startsWith('http://') &&
+        !lower.startsWith('https://')) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Link inválido. Use apenas endereços HTTP ou HTTPS.'),
+            backgroundColor: AppColors.dangerDark,
+          ),
+        );
+      }
+      return;
+    }
+    final normalized = (lower.startsWith('http://') || lower.startsWith('https://'))
         ? trimmed
         : 'https://$trimmed';
     final uri = Uri.tryParse(normalized);
-    if (uri == null) return;
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https') || uri.host.isEmpty) {
+      return;
+    }
     final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
     if (!ok && mounted) {
       await Clipboard.setData(ClipboardData(text: normalized));
@@ -1319,7 +1488,8 @@ class _ProductsScreenState extends State<ProductsScreen> {
                           itemBuilder: (context, index) {
                             final p = filtrados[index];
                             final preco = (p['precoVendaSugerido'] as num?)?.toDouble() ?? 0.0;
-                            final estoque = (p['estoqueProntoUnidades'] as num?)?.toInt() ?? 0;
+                            final estoque = OrderWorkflowService.getAvailableStock(p, _produtos);
+                            final pedidosAguardando = _pedidosAprovadosAguardandoProduto(p);
                             final tempo = (p['tempoImpressaoMinutos'] as num?)?.toInt() ?? 0;
                             final pecasMesa = ((p['quantidadePecasNaMesa'] as num?)?.toInt() ?? 1).clamp(1, 9999);
                             final arquivoNome = (p['arquivoFatiadoNome'] ?? '').toString().trim();
@@ -1702,6 +1872,60 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                         ],
                                       ),
                                     ],
+                                    if (pedidosAguardando.isNotEmpty) ...[
+                                      const SizedBox(height: 10),
+                                      InkWell(
+                                        key: Key('banner_pedidos_catalogo_${p['id']}'),
+                                        onTap: () => _abrirAcaoPedidoAprovadoCatalogo(p, pedidosAguardando),
+                                        borderRadius: BorderRadius.circular(10),
+                                        child: Container(
+                                          width: double.infinity,
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                          decoration: BoxDecoration(
+                                            color: context.appTint(
+                                              estoque > 0 ? AppColors.success : AppColors.warningDark,
+                                              lightAlpha: 0.10,
+                                              darkAlpha: 0.20,
+                                            ),
+                                            borderRadius: BorderRadius.circular(10),
+                                            border: Border.all(
+                                              color: context.appTintBorder(
+                                                estoque > 0 ? AppColors.success : AppColors.warningDark,
+                                              ),
+                                            ),
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Icon(
+                                                estoque > 0
+                                                    ? Icons.inventory_2_rounded
+                                                    : Icons.print_rounded,
+                                                size: 16,
+                                                color: estoque > 0 ? AppColors.success : AppColors.warningDark,
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Expanded(
+                                                child: Text(
+                                                  estoque > 0
+                                                      ? '${pedidosAguardando.length} pedido(s) aprovado(s) aguardando separação ou produção'
+                                                      : '${pedidosAguardando.length} pedido(s) aprovado(s) sem estoque • Enviar p/ Produção ou Cancelar',
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: context.appTextPrimary,
+                                                  ),
+                                                ),
+                                              ),
+                                              Icon(
+                                                Icons.chevron_right_rounded,
+                                                size: 18,
+                                                color: context.appTextSecondary,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                     const SizedBox(height: 12),
                                     Wrap(
                                       alignment: WrapAlignment.spaceBetween,
@@ -1710,9 +1934,13 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                       runSpacing: 8,
                                       children: [
                                         AppStatusBadge(
-                                          label: 'Prateleira: $estoque un',
-                                          color: estoque > 0 ? AppColors.primary : const Color(0xFF64748B),
-                                          icon: Icons.inventory_2_outlined,
+                                          label: estoque > 0
+                                              ? 'Prateleira: $estoque un'
+                                              : 'Sob encomenda (0 un)',
+                                          color: estoque > 0 ? AppColors.primary : AppColors.warningDark,
+                                          icon: estoque > 0
+                                              ? Icons.inventory_2_outlined
+                                              : Icons.schedule_rounded,
                                         ),
                                         Wrap(
                                           spacing: 8,

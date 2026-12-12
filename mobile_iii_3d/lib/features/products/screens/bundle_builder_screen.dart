@@ -5,8 +5,8 @@ import 'package:intl/intl.dart';
 
 import '../../../database/db_helper.dart';
 import '../../../services/bundle_service.dart';
-import '../../../services/cloud_sync_service.dart';
 import '../../../services/image_paste_service.dart';
+import '../../../services/order_workflow_service.dart';
 import '../../../services/pricing_calculator_service.dart';
 import '../../../services/public_quote_service.dart';
 import '../../../services/quote_export_service.dart';
@@ -271,30 +271,17 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
           context,
           exportData,
           onPrepareInteractiveLink: () async {
-            final stamp = DateTime.now().millisecondsSinceEpoch.toString();
-            final vendaId = 'venda_$stamp';
-            final codigo = 'ORC-${stamp.substring(stamp.length - 6)}';
-            await DbHelper.insert('vendas', {
-              'id': vendaId,
-              'codigoOrcamento': codigo,
-              'clienteId': null,
-              'canalVendaId': 'canal_1',
-              'formaPagamentoId': 'fp_1',
-              'dataCriacao': DateTime.now().toIso8601String(),
-              'dataValidade': DateTime.now().add(Duration(days: validadeDias)).toIso8601String(),
-              'valorTotal': calc.precoFinalConjunto,
-              'descontoAplicado': calc.descontoAplicadoValor,
-              'valorJaPago': 0.0,
-              'statusOrcamento': 'PENDENTE',
-              'statusProducao': 'ORCAMENTO',
-              'statusPagamento': 'PENDENTE',
-              'observacoes':
-                  'Item: $nome | Conjunto (${calc.totalPecasNoConjunto} peças): ${items.map((i) => "${i.quantidade}x ${i.nome}").join(" + ")} | Tempo: ${calc.tempoTotalMinutos} min',
-              if (ImagePasteService.encodeBase64IfValid(_fotoBytes) != null)
-                'thumbnailBase64': ImagePasteService.encodeBase64IfValid(_fotoBytes),
-            });
-            CloudSyncService.dataVersion.value++;
-            return exportData.copyWith(vendaId: vendaId, codigoOrcamento: codigo);
+            final created = await OrderWorkflowService.createQuoteFromCatalogProduct(
+              produto: savedKit,
+              valorTotal: calc.precoFinalConjunto,
+              descontoAplicado: calc.descontoAplicadoValor,
+              validadeDias: validadeDias,
+              quantidadePecas: 1,
+              thumbnailBytes: _fotoBytes,
+              observacoes:
+                  'Item: $nome | Estoque: ${calc.kitsMontaveisEmPrateleira} un | Conjunto (${calc.totalPecasNoConjunto} peças): ${items.map((i) => "${i.quantidade}x ${i.nome}").join(" + ")} | Tempo: ${calc.tempoTotalMinutos} min',
+            );
+            return exportData.copyWith(vendaId: created.vendaId, codigoOrcamento: created.codigoOrcamento);
           },
         );
       }

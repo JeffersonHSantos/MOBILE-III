@@ -29,6 +29,17 @@ class FinanceReportService {
     return buf.toString();
   }
 
+  /// Neutraliza CSV Formula Injection (OWASP): prefixa células que iniciam com `=`, `+`, `-`, `@`, `\t` ou `\r`.
+  static String sanitizeCsvCell(String raw) {
+    final cleaned = raw.replaceAll(';', ',').replaceAll('\r', ' ').replaceAll('\n', ' ').trim();
+    if (cleaned.isEmpty) return '';
+    final first = cleaned[0];
+    if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t') {
+      return "'$cleaned";
+    }
+    return cleaned;
+  }
+
   static String buildMonthlyCsv({
     required List<Map<String, dynamic>> movimentacoes,
     required String periodoLabel,
@@ -37,7 +48,7 @@ class FinanceReportService {
     required double totalAvarias,
   }) {
     final buf = StringBuffer();
-    buf.writeln('Relatorio Financeiro;$periodoLabel');
+    buf.writeln('Relatorio Financeiro;${sanitizeCsvCell(periodoLabel)}');
     buf.writeln(
       'Resumo;Entradas: ${totalEntradas.toStringAsFixed(2).replaceAll('.', ',')};'
       'Saidas: ${totalSaidas.toStringAsFixed(2).replaceAll('.', ',')};'
@@ -49,10 +60,10 @@ class FinanceReportService {
     for (final m in movimentacoes) {
       final dt = DateTime.tryParse((m['dataMovimentacao'] ?? '').toString());
       final dtStr = dt != null ? _dateTimeFmt.format(dt) : '';
-      final tipo = (m['tipo'] ?? '').toString();
-      final cat = (m['categoria'] ?? '').toString();
-      final desc = (m['descricao'] ?? '').toString().replaceAll(';', ',').replaceAll('\n', ' ');
-      final status = (m['status'] ?? '').toString();
+      final tipo = sanitizeCsvCell((m['tipo'] ?? '').toString());
+      final cat = sanitizeCsvCell((m['categoria'] ?? '').toString());
+      final desc = sanitizeCsvCell((m['descricao'] ?? '').toString());
+      final status = sanitizeCsvCell((m['status'] ?? '').toString());
       final val = ((m['valor'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2).replaceAll('.', ',');
       buf.writeln('$dtStr;$tipo;$cat;$desc;$status;$val');
     }

@@ -229,7 +229,7 @@ class DbHelper {
     final path = join(await getDatabasesPath(), 'app_faculdade_v3.db');
     _authDb = await openDatabase(
       path,
-      version: 8,
+      version: 9,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -255,7 +255,7 @@ class DbHelper {
 
     _db = await openDatabase(
       path,
-      version: 8,
+      version: 9,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -446,7 +446,10 @@ class DbHelper {
         insumosJson TEXT,
         thumbnailBase64 TEXT,
         publicQuoteId TEXT,
-        clientFeedback TEXT
+        clientFeedback TEXT,
+        produtoId TEXT,
+        quantidadePecas INTEGER DEFAULT 1,
+        dataPagamento TEXT
       )
     ''');
 
@@ -556,6 +559,19 @@ class DbHelper {
         await db.execute(
           'ALTER TABLE configuracoes_gerais ADD COLUMN validadeOrcamentoDias INTEGER DEFAULT 15',
         );
+      } catch (_) {}
+    }
+    if (oldVersion < 9) {
+      try {
+        await db.execute('ALTER TABLE vendas ADD COLUMN produtoId TEXT');
+      } catch (_) {}
+      try {
+        await db.execute(
+          'ALTER TABLE vendas ADD COLUMN quantidadePecas INTEGER DEFAULT 1',
+        );
+      } catch (_) {}
+      try {
+        await db.execute('ALTER TABLE vendas ADD COLUMN dataPagamento TEXT');
       } catch (_) {}
     }
   }

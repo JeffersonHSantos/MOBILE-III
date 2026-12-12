@@ -37,22 +37,34 @@ class CompanySettings {
   final String empresaNome;
   final Uint8List? logoBytes;
   final Map<String, SocialNetworkEntry> socials;
+  final String pixChave;
+  final String pixCidade;
+  final String infinitePayHandle;
 
   const CompanySettings({
     required this.empresaNome,
     this.logoBytes,
     this.socials = const {},
+    this.pixChave = '',
+    this.pixCidade = '',
+    this.infinitePayHandle = '',
   });
 
   List<SocialNetworkEntry> get activeSocials => socials.values
       .where((s) => s.enabled && s.handle.trim().isNotEmpty)
       .toList();
+
+  bool get hasPixConfig => pixChave.trim().isNotEmpty;
+  bool get hasInfinitePay => infinitePayHandle.trim().isNotEmpty;
 }
 
 class CompanySettingsService {
   static const _baseNameKey = 'mobile_iii_3d_company_name';
   static const _baseLogoKey = 'mobile_iii_3d_company_logo_b64';
   static const _baseSocialsKey = 'mobile_iii_3d_company_socials_v1';
+  static const _basePixKey = 'mobile_iii_3d_company_pix_key';
+  static const _basePixCityKey = 'mobile_iii_3d_company_pix_city';
+  static const _baseInfinitePayKey = 'mobile_iii_3d_company_infinitepay';
   static const String defaultCompanyName = '3D Calc & Management ERP';
 
   static String? _activeUserScope;
@@ -70,6 +82,12 @@ class CompanySettingsService {
       _activeUserScope == null ? _baseLogoKey : '${_baseLogoKey}_$_activeUserScope';
   static String get _socialsKey =>
       _activeUserScope == null ? _baseSocialsKey : '${_baseSocialsKey}_$_activeUserScope';
+  static String get _pixKey =>
+      _activeUserScope == null ? _basePixKey : '${_basePixKey}_$_activeUserScope';
+  static String get _pixCityKey =>
+      _activeUserScope == null ? _basePixCityKey : '${_basePixCityKey}_$_activeUserScope';
+  static String get _infinitePayKey =>
+      _activeUserScope == null ? _baseInfinitePayKey : '${_baseInfinitePayKey}_$_activeUserScope';
 
   static Map<String, SocialNetworkEntry> defaultSocials() => {
         'instagram': const SocialNetworkEntry(
@@ -111,6 +129,9 @@ class CompanySettingsService {
       final name = prefs.getString(_nameKey);
       final b64 = prefs.getString(_logoKey);
       final socialsJson = prefs.getString(_socialsKey);
+      final pixChave = (prefs.getString(_pixKey) ?? '').trim();
+      final pixCidade = (prefs.getString(_pixCityKey) ?? '').trim();
+      final infinitePayHandle = (prefs.getString(_infinitePayKey) ?? '').trim();
 
       Uint8List? bytes;
       if (b64 != null && b64.isNotEmpty) {
@@ -134,6 +155,9 @@ class CompanySettingsService {
         empresaNome: (name == null || name.trim().isEmpty) ? defaultCompanyName : name.trim(),
         logoBytes: bytes,
         socials: socials,
+        pixChave: pixChave,
+        pixCidade: pixCidade,
+        infinitePayHandle: infinitePayHandle,
       );
     } catch (_) {
       return CompanySettings(
@@ -149,6 +173,9 @@ class CompanySettingsService {
     bool clearLogo = false,
     Map<String, SocialNetworkEntry>? socials,
     bool clearSocials = false,
+    String? pixChave,
+    String? pixCidade,
+    String? infinitePayHandle,
   }) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
@@ -171,6 +198,16 @@ class CompanySettingsService {
       await prefs.setString(_socialsKey, jsonEncode(serialized));
     }
 
+    if (pixChave != null) {
+      await prefs.setString(_pixKey, pixChave.trim());
+    }
+    if (pixCidade != null) {
+      await prefs.setString(_pixCityKey, pixCidade.trim());
+    }
+    if (infinitePayHandle != null) {
+      await prefs.setString(_infinitePayKey, infinitePayHandle.trim());
+    }
+
     if (!suppressSyncHook && onSaved != null) {
       try {
         final map = await exportMap();
@@ -189,6 +226,9 @@ class CompanySettingsService {
       'empresaNome': settings.empresaNome,
       'logoBase64': settings.logoBytes != null ? base64Encode(settings.logoBytes!) : null,
       'socials': serializedSocials,
+      'pixChave': settings.pixChave,
+      'pixCidade': settings.pixCidade,
+      'infinitePayHandle': settings.infinitePayHandle,
     };
   }
 
@@ -221,6 +261,9 @@ class CompanySettingsService {
       logoBytes: logoBytes,
       clearLogo: logoBytes == null,
       socials: socials,
+      pixChave: (map['pixChave'] ?? '').toString(),
+      pixCidade: (map['pixCidade'] ?? '').toString(),
+      infinitePayHandle: (map['infinitePayHandle'] ?? '').toString(),
     );
   }
 }

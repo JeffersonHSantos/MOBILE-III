@@ -31,6 +31,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _lucroMinimoCtrl = TextEditingController();
   final _validadeOrcamentoCtrl = TextEditingController(text: '15');
   final _empresaNomeCtrl = TextEditingController();
+  final _pixChaveCtrl = TextEditingController();
+  final _pixCidadeCtrl = TextEditingController();
+  final _infinitePayCtrl = TextEditingController();
 
   Uint8List? _empresaLogoBytes;
   Map<String, SocialNetworkEntry> _socials = CompanySettingsService.defaultSocials();
@@ -58,6 +61,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _lucroMinimoCtrl.dispose();
     _validadeOrcamentoCtrl.dispose();
     _empresaNomeCtrl.dispose();
+    _pixChaveCtrl.dispose();
+    _pixCidadeCtrl.dispose();
+    _infinitePayCtrl.dispose();
     for (final ctrl in _socialCtrls.values) {
       ctrl.dispose();
     }
@@ -77,6 +83,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     _empresaNomeCtrl.text = company.empresaNome;
     _empresaLogoBytes = company.logoBytes;
+    _pixChaveCtrl.text = company.pixChave;
+    _pixCidadeCtrl.text = company.pixCidade;
+    _infinitePayCtrl.text = company.infinitePayHandle;
     _socials = Map<String, SocialNetworkEntry>.from(company.socials);
     for (final entry in _socials.entries) {
       _socialCtrls.putIfAbsent(entry.key, () => TextEditingController());
@@ -167,11 +176,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
       empresaNome: _empresaNomeCtrl.text,
       logoBytes: _empresaLogoBytes,
       socials: _socials,
+      pixChave: _pixChaveCtrl.text,
+      pixCidade: _pixCidadeCtrl.text,
+      infinitePayHandle: _infinitePayCtrl.text,
     );
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Identidade e redes sociais salvas para os orçamentos em .PDF!'),
+          content: Text('Identidade, Pix/InfinitePay e redes sociais salvos!'),
           backgroundColor: AppColors.success,
         ),
       );
@@ -720,6 +732,67 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   ),
                                 );
                               }),
+                              const SizedBox(height: 16),
+                              Divider(height: 1, color: context.appBorder),
+                              const SizedBox(height: 14),
+                              const Row(
+                                children: [
+                                  Icon(Icons.qr_code_2_rounded, size: 18, color: AppColors.success),
+                                  SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      'Recebimento Pix & InfinitePay (QR Code + Cartão)',
+                                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Use a chave Pix da sua conta InfinitePay (taxa 0%) ou banco. O QR Code com valor exato aparece nos Orçamentos, Link Público e PDF.',
+                                style: TextStyle(fontSize: 12, color: context.appTextSecondary),
+                              ),
+                              const SizedBox(height: 10),
+                              TextFormField(
+                                key: const Key('input_empresa_pix_chave'),
+                                controller: _pixChaveCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'Chave Pix (CPF, CNPJ, E-mail, Telefone ou Aleatória)',
+                                  hintText: 'Ex: contato@bruejeff3d.com.br ou chave da InfinitePay',
+                                  prefixIcon: Icon(Icons.pix_rounded, color: AppColors.success),
+                                  isDense: true,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextFormField(
+                                      key: const Key('input_empresa_pix_cidade'),
+                                      controller: _pixCidadeCtrl,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Cidade (Pix)',
+                                        hintText: 'Ex: Caxias do Sul',
+                                        prefixIcon: Icon(Icons.location_city_rounded, size: 18),
+                                        isDense: true,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: TextFormField(
+                                      key: const Key('input_empresa_infinitepay'),
+                                      controller: _infinitePayCtrl,
+                                      decoration: const InputDecoration(
+                                        labelText: 'InfiniteTag (Cartão)',
+                                        hintText: r'Ex: $bruejeff3d',
+                                        prefixIcon: Icon(Icons.credit_card_rounded, size: 18, color: AppColors.primary),
+                                        isDense: true,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                               const SizedBox(height: 14),
                               ElevatedButton.icon(
                                 onPressed: _salvarIdentidadeEmpresa,

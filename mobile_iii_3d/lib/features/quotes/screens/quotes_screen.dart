@@ -3,16 +3,21 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/cloud_sync_service.dart';
+import '../../../services/company_settings_service.dart';
 import '../../../services/image_paste_service.dart';
+import '../../../services/order_workflow_service.dart';
 import '../../../services/public_quote_service.dart';
 import '../../../services/quote_export_service.dart';
 import '../../../utils/number_parser.dart';
 import '../../../widgets/app_ui.dart';
+import '../../../widgets/pix_payment_sheet.dart';
 import '../../../widgets/project_photo_picker.dart';
 import '../../pricing/screens/pricing_calculator_screen.dart';
 
 class QuotesScreen extends StatefulWidget {
-  const QuotesScreen({super.key});
+  final int initialTabIndex;
+
+  const QuotesScreen({super.key, this.initialTabIndex = 0});
 
   @override
   State<QuotesScreen> createState() => _QuotesScreenState();
@@ -24,18 +29,36 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
   late TabController _tabController;
   List<Map<String, dynamic>> _vendas = [];
   List<Map<String, dynamic>> _clientes = [];
+  List<Map<String, dynamic>> _produtos = [];
   List<Map<String, dynamic>> _canaisVenda = [];
   List<Map<String, dynamic>> _formasPagamento = [];
   String _busca = '';
+  String _filtroAprovados = 'TODOS'; // TODOS | A_ENCAMINHAR | EM_PRODUCAO | AGUARD_PAG | QUITADOS
   int _validadePadraoDias = 15;
   bool _isLoading = true;
+  bool _suppressSyncReload = false;
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(
+      length: 4,
+      initialIndex: widget.initialTabIndex.clamp(0, 3),
+      vsync: this,
+    );
     CloudSyncService.dataVersion.addListener(_onCloudSync);
     _carregarDados();
+  }
+
+  @override
+  void didUpdateWidget(covariant QuotesScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialTabIndex != widget.initialTabIndex) {
+      final target = widget.initialTabIndex.clamp(0, 3);
+      if (_tabController.index != target) {
+        _tabController.animateTo(target);
+      }
+    }
   }
 
   @override
@@ -47,7 +70,16 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
   }
 
   void _onCloudSync() {
-    if (mounted) _carregarDados();
+    if (mounted && !_suppressSyncReload) _carregarDados();
+  }
+
+  void _notifyOtherScreens() {
+    _suppressSyncReload = true;
+    try {
+      CloudSyncService.dataVersion.value++;
+    } finally {
+      _suppressSyncReload = false;
+    }
   }
 
   Future<void> _carregarDados() async {
@@ -56,17 +88,28 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     for (final v in vencidos) {
       await PublicQuoteService.syncStatusFromErp(v['publicQuoteId']?.toString(), 'EXPIRADO');
     }
-    final validadeDias = await DbHelper.getValidadeOrcamentoPadraoDias();
-    final vendas = await DbHelper.getAll('vendas');
-    final clientes = await DbHelper.getAll('clientes');
-    final canais = await DbHelper.getAll('canais_venda');
-    final formas = await DbHelper.getAll('formas_pagamento');
+    final validadeFuture = DbHelper.getValidadeOrcamentoPadraoDias();
+    final tablesFuture = Future.wait([
+      DbHelper.getAll('vendas'),
+      DbHelper.getAll('clientes'),
+      DbHelper.getAll('produtos'),
+      DbHelper.getAll('canais_venda'),
+      DbHelper.getAll('formas_pagamento'),
+    ]);
+    final validadeDias = await validadeFuture;
+    final tables = await tablesFuture;
+    final vendas = tables[0];
+    final clientes = tables[1];
+    final produtos = tables[2];
+    final canais = tables[3];
+    final formas = tables[4];
 
     if (!mounted) return;
     setState(() {
       _validadePadraoDias = validadeDias;
       _vendas = vendas.reversed.toList();
       _clientes = clientes;
+      _produtos = produtos;
       _canaisVenda = canais;
       _formasPagamento = formas;
       _isLoading = false;
@@ -175,8 +218,10 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     final descontoCtrl = TextEditingController(
       text: ((orc['descontoAplicado'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2),
     );
+    final sinalAnterior = (orc['valorJaPago'] as num?)?.toDouble() ?? 0.0;
+    bool lancarDiferencaNoCaixa = true;
     final sinalCtrl = TextEditingController(
-      text: ((orc['valorJaPago'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2),
+      text: sinalAnterior.toStringAsFixed(2),
     );
     final obsCtrl = TextEditingController(text: (orc['observacoes'] ?? '').toString());
     Uint8List? fotoBytes = ImagePasteService.decodeBase64Safe(orc['thumbnailBase64']);
@@ -187,6 +232,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
         builder: (context, setDlgState) {
           final valor = NumberParser.parseDouble(valorCtrl.text, 0.0);
           final sinal = NumberParser.parseDouble(sinalCtrl.text, 0.0);
+          final diferencaSinal = (sinal - sinalAnterior).clamp(0.0, 9999999.0);
           final restante = (valor - sinal).clamp(0.0, 9999999.0);
 
           return AlertDialog(
@@ -277,6 +323,20 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                       ],
                     ),
                   ),
+                  if (diferencaSinal > 0.009) ...[
+                    const SizedBox(height: 6),
+                    CheckboxListTile(
+                      value: lancarDiferencaNoCaixa,
+                      onChanged: (v) => setDlgState(() => lancarDiferencaNoCaixa = v ?? true),
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      title: Text(
+                        'Lançar +${_currencyFormat.format(diferencaSinal)} no Caixa',
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 10),
                   if (_canaisVenda.isNotEmpty) ...[
                     DropdownButtonFormField<String>(
@@ -347,13 +407,37 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                   updated['descontoAplicado'] = novoDesconto;
                   updated['valorJaPago'] = novoSinal;
                   updated['statusPagamento'] = statusPag;
+                  if (novoSinal > sinalAnterior + 0.009) {
+                    updated['dataPagamento'] = DateTime.now().toIso8601String();
+                  }
                   updated['observacoes'] = obsCtrl.text.trim();
                   updated['thumbnailBase64'] = ImagePasteService.encodeBase64IfValid(fotoBytes);
 
-                  await DbHelper.update('vendas', updated, orc['id']);
+                  final diffCaixa = (novoSinal - sinalAnterior).clamp(0.0, 9999999.0);
+                  final writes = <Future<void>>[
+                    DbHelper.update('vendas', updated, orc['id']),
+                  ];
+                  if (lancarDiferencaNoCaixa && diffCaixa > 0.009) {
+                    final fpMatch = _formasPagamento.where((f) => f['id']?.toString() == formaId);
+                    final fpNome = fpMatch.isNotEmpty ? (fpMatch.first['nome'] ?? '').toString() : '';
+                    writes.add(
+                      DbHelper.insert('movimentacoes_caixa', {
+                        'tipo': 'ENTRADA',
+                        'categoria': 'VENDA',
+                        'referenciaId': orc['id'],
+                        'descricao':
+                            '${statusPag == 'PAGO' ? 'Pagamento' : 'Sinal'} ${orc['codigoOrcamento'] ?? 'Pedido'}${fpNome.isNotEmpty ? ' ($fpNome)' : ''}',
+                        'valor': double.parse(diffCaixa.toStringAsFixed(2)),
+                        'dataMovimentacao': DateTime.now().toIso8601String(),
+                        'status': 'PAGO',
+                      }),
+                    );
+                  }
+                  await Future.wait(writes);
                   if (!ctx.mounted) return;
                   Navigator.pop(ctx);
                   await _carregarDados();
+                  _notifyOtherScreens();
                   if (mounted) {
                     ScaffoldMessenger.of(this.context).showSnackBar(
                       const SnackBar(
@@ -396,6 +480,8 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       'observacoes': orc['observacoes'] ?? '',
       'filamentosJson': orc['filamentosJson'],
       'insumosJson': orc['insumosJson'],
+      if (orc['produtoId'] != null) 'produtoId': orc['produtoId'],
+      'quantidadePecas': OrderWorkflowService.extractQuantidadePecas(orc),
       if (orc['thumbnailBase64'] != null) 'thumbnailBase64': orc['thumbnailBase64'],
     });
     await _carregarDados();
@@ -426,57 +512,460 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     }
   }
 
-  Future<void> _cancelarOrcamentoAprovado(Map<String, dynamic> orcamento) async {
-    final codigo = (orcamento['codigoOrcamento'] ?? 'este orçamento').toString();
+  Future<void> _confirmarPagamento(Map<String, dynamic> orc) async {
+    final total = OrderWorkflowService.valorTotal(orc);
+    final jaPago = OrderWorkflowService.valorJaPago(orc);
+    final restante = OrderWorkflowService.valorRestante(orc);
+    final codigo = (orc['codigoOrcamento'] ?? 'Pedido').toString();
+
+    String? formaId = _formasPagamento.any((f) => f['id'] == orc['formaPagamentoId'])
+        ? orc['formaPagamentoId']?.toString()
+        : (_formasPagamento.isNotEmpty ? _formasPagamento.first['id']?.toString() : null);
+    final valorCtrl = TextEditingController(
+      text: (restante > 0 ? restante : total).toStringAsFixed(2),
+    );
+    String? erro;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) {
+          final recebendo = NumberParser.parseDouble(valorCtrl.text, 0.0).clamp(0.0, 9999999.0);
+          final novoPago = jaPago + recebendo;
+          final saldoApos = (total - novoPago).clamp(0.0, 9999999.0);
+          final vaiQuitar = total > 0 && novoPago >= total - 0.009;
+
+          return AlertDialog(
+            key: const Key('dialog_confirmar_pagamento'),
+            title: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: AppColors.success.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.payments_rounded, color: AppColors.success, size: 20),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Confirmar Pagamento • $codigo',
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: context.appSurfaceAlt,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: context.appBorder),
+                    ),
+                    child: Column(
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text('Valor total:', style: TextStyle(fontSize: 12.5, color: context.appTextSecondary)),
+                            Text(_currencyFormat.format(total), style: tabularStyle(const TextStyle(fontWeight: FontWeight.w700))),
+                          ],
+                        ),
+                        if (jaPago > 0.009) ...[
+                          const SizedBox(height: 4),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text('Já recebido:', style: TextStyle(fontSize: 12.5, color: context.appTextSecondary)),
+                              Text(
+                                _currencyFormat.format(jaPago),
+                                style: tabularStyle(const TextStyle(fontWeight: FontWeight.w700, color: AppColors.info)),
+                              ),
+                            ],
+                          ),
+                        ],
+                        const SizedBox(height: 4),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text('Falta receber:', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                            Text(
+                              _currencyFormat.format(restante),
+                              style: tabularStyle(
+                                TextStyle(fontWeight: FontWeight.w800, color: context.appPrimary),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    key: const Key('input_valor_pagamento_confirm'),
+                    controller: valorCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: InputDecoration(
+                      labelText: 'Valor recebido agora (R\$)',
+                      prefixIcon: const Icon(Icons.attach_money_rounded),
+                      errorText: erro,
+                    ),
+                    onChanged: (_) => setDlgState(() => erro = null),
+                  ),
+                  if (restante > 0.01) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        if (jaPago <= 0.009)
+                          ActionChip(
+                            key: const Key('chip_pag_50_pct'),
+                            label: Text('Sinal 50% (${_currencyFormat.format(total / 2)})', style: const TextStyle(fontSize: 11.5)),
+                            onPressed: () => setDlgState(() {
+                              erro = null;
+                              valorCtrl.text = (total / 2).toStringAsFixed(2);
+                            }),
+                          ),
+                        ActionChip(
+                          key: const Key('chip_pag_quitar_total'),
+                          label: Text(
+                            jaPago > 0.009
+                                ? 'Quitar restante (${_currencyFormat.format(restante)})'
+                                : 'Valor total (${_currencyFormat.format(restante)})',
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          onPressed: () => setDlgState(() {
+                            erro = null;
+                            valorCtrl.text = restante.toStringAsFixed(2);
+                          }),
+                        ),
+                      ],
+                    ),
+                  ],
+                  if (_formasPagamento.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      value: formaId,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Forma de Pagamento'),
+                      items: _formasPagamento
+                          .map((f) => DropdownMenuItem<String>(
+                                value: f['id']?.toString(),
+                                child: Text((f['nome'] ?? '').toString(), overflow: TextOverflow.ellipsis),
+                              ))
+                          .toList(),
+                      onChanged: (v) => setDlgState(() => formaId = v),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: context.appTint(vaiQuitar ? AppColors.success : AppColors.info),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          vaiQuitar ? 'Após lançar: PAGO integralmente' : 'Restará a receber:',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                        ),
+                        if (!vaiQuitar)
+                          Text(
+                            _currencyFormat.format(saldoApos),
+                            style: tabularStyle(
+                              const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: AppColors.info),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Voltar')),
+              ElevatedButton.icon(
+                key: const Key('btn_salvar_confirmacao_pagamento'),
+                onPressed: () async {
+                  final val = NumberParser.parseDouble(valorCtrl.text, 0.0);
+                  if (val <= 0.004) {
+                    setDlgState(() => erro = 'Informe um valor maior que zero.');
+                    return;
+                  }
+                  final fpMatch = _formasPagamento.where((f) => f['id']?.toString() == formaId);
+                  final fpNome = fpMatch.isNotEmpty ? (fpMatch.first['nome'] ?? '').toString() : null;
+
+                  final res = await OrderWorkflowService.registerPayment(
+                    vendaId: orc['id'].toString(),
+                    valorRecebidoAgora: val,
+                    formaPagamentoId: formaId,
+                    formaPagamentoNome: fpNome,
+                  );
+                  if (!ctx.mounted) return;
+                  Navigator.pop(ctx);
+                  await _carregarDados();
+                  if (mounted) {
+                    ScaffoldMessenger.of(this.context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          res.novoStatusPagamento == 'PAGO'
+                              ? 'Pagamento de ${_currencyFormat.format(res.valorRegistrado)} confirmado e lançado no Caixa (PAGO)!'
+                              : 'Sinal de ${_currencyFormat.format(res.valorRegistrado)} registrado e lançado no Caixa!',
+                        ),
+                        backgroundColor: AppColors.success,
+                      ),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.check_circle_outline, size: 18),
+                label: const Text('Confirmar e Lançar no Caixa'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.success,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _atenderDoEstoque(
+    Map<String, dynamic> orcamento,
+    Map<String, dynamic> produto,
+  ) async {
+    final qtd = OrderWorkflowService.extractQuantidadePecas(orcamento);
+    final disponivel = OrderWorkflowService.getAvailableStock(produto, _produtos);
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Cancelar Orçamento?'),
+        title: const Text('Atender da Prateleira?'),
         content: Text(
-          'Deseja cancelar "$codigo"? Caso já tenha sido enviado para a fila de produção, a ordem de produção também será cancelada.',
+          'Deseja separar ${qtd}x "${produto['nome']}" do estoque pronto (saldo atual: $disponivel un → ${disponivel - qtd} un)?\n\n'
+          'O pagamento continua independente: confirme quando o cliente pagar.',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Voltar'),
-          ),
-          ElevatedButton(
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Voltar')),
+          ElevatedButton.icon(
+            key: const Key('btn_confirmar_atender_estoque'),
             onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.inventory_2_rounded, size: 17),
+            label: const Text('Separar do Estoque'),
             style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.dangerDark,
+              backgroundColor: AppColors.success,
               foregroundColor: Colors.white,
             ),
-            child: const Text('Confirmar Cancelamento'),
           ),
         ],
       ),
     );
 
     if (confirm != true) return;
-
-    final orcamentoId = orcamento['id'];
-    final updated = Map<String, dynamic>.from(orcamento);
-    updated['statusOrcamento'] = 'CANCELADO';
-    updated['statusProducao'] = 'CANCELADO';
-    await DbHelper.update('vendas', updated, orcamentoId);
-    await PublicQuoteService.syncStatusFromErp(orcamento['publicQuoteId']?.toString(), 'CANCELADO');
-
-    final producoes = await DbHelper.getAll('historico_producao');
-    for (final prod in producoes) {
-      if (prod['vendaId'] == orcamentoId && prod['status'] != 'SUCESSO') {
-        final upProd = Map<String, dynamic>.from(prod);
-        upProd['status'] = 'CANCELADO';
-        await DbHelper.update('historico_producao', upProd, prod['id']);
-      }
+    final res = await OrderWorkflowService.fulfillApprovedQuoteFromStock(orcamento);
+    await _carregarDados();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(res.message),
+          backgroundColor: res.ok ? AppColors.success : AppColors.warningDark,
+        ),
+      );
     }
+  }
+
+  Future<void> _cancelarOrcamentoAprovado(Map<String, dynamic> orcamento) async {
+    final codigo = (orcamento['codigoOrcamento'] ?? 'este orçamento').toString();
+    final jaFabricadoOuSeparado = OrderWorkflowService.isProduzidoOuSeparado(orcamento);
+    final statusProd = OrderWorkflowService.statusProducao(orcamento);
+    final pagoAntes = OrderWorkflowService.valorJaPago(orcamento);
+    final qtd = OrderWorkflowService.extractQuantidadePecas(orcamento);
+    final linkedProd = OrderWorkflowService.resolveLinkedCatalogProduct(orcamento, _produtos);
+
+    bool enviarParaEstoque = jaFabricadoOuSeparado;
+    bool registrarAvaria = false;
+    bool estornarPago = pagoAntes > 0.009;
+    final nomeNovoProdCtrl = TextEditingController(
+      text: OrderWorkflowService.extractTituloItem(orcamento),
+    );
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) => AlertDialog(
+          key: jaFabricadoOuSeparado ? const Key('dialog_cancelar_pos_producao') : null,
+          title: Text(jaFabricadoOuSeparado ? 'Cancelar Pedido Fabricado?' : 'Cancelar Orçamento?'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  jaFabricadoOuSeparado
+                      ? (statusProd == 'ATENDIDO_ESTOQUE'
+                          ? '"$codigo" já teve $qtd unidade(s) separada(s) do estoque. Escolha se a peça volta para a prateleira:'
+                          : '"$codigo" já foi fabricado ($qtd un). Como o cliente cancelou, você pode enviar a peça pronta para o seu Estoque do Catálogo:')
+                      : 'Deseja cancelar "$codigo"? Caso já tenha sido enviado para a fila de produção, a ordem de produção também será cancelada.',
+                  style: TextStyle(fontSize: 13, color: context.appTextSecondary),
+                ),
+                if (jaFabricadoOuSeparado) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(8, 4, 10, 8),
+                    decoration: BoxDecoration(
+                      color: context.appTint(AppColors.success, lightAlpha: 0.08, darkAlpha: 0.16),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: context.appTintBorder(AppColors.success)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Material(
+                          type: MaterialType.transparency,
+                          child: CheckboxListTile(
+                            key: const Key('chk_enviar_peca_estoque'),
+                            value: enviarParaEstoque,
+                            onChanged: (v) => setDlgState(() {
+                              enviarParaEstoque = v ?? false;
+                              if (enviarParaEstoque) registrarAvaria = false;
+                            }),
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            controlAffinity: ListTileControlAffinity.leading,
+                            title: Text(
+                              linkedProd != null
+                                  ? 'Enviar +$qtd un para o Estoque ("${linkedProd['nome']}")'
+                                  : 'Salvar +$qtd un no Estoque do Catálogo',
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                            ),
+                            subtitle: Text(
+                              linkedProd != null
+                                  ? 'Saldo pronto passará de ${OrderWorkflowService.getAvailableStock(linkedProd, _produtos)} para ${OrderWorkflowService.getAvailableStock(linkedProd, _produtos) + qtd} un.'
+                                  : 'Cria o item no Catálogo já com $qtd un pronta(s) para venda futura.',
+                              style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
+                            ),
+                          ),
+                        ),
+                        if (enviarParaEstoque && linkedProd == null) ...[
+                          const SizedBox(height: 6),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: TextFormField(
+                              key: const Key('input_nome_produto_estoque'),
+                              controller: nomeNovoProdCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Nome do produto no Catálogo',
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (!enviarParaEstoque) ...[
+                    const SizedBox(height: 8),
+                    CheckboxListTile(
+                      key: const Key('chk_registrar_avaria_cancel'),
+                      value: registrarAvaria,
+                      onChanged: (v) => setDlgState(() => registrarAvaria = v ?? false),
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      title: const Text(
+                        'Registrar peça não reaproveitável em Avarias / Perdas',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ],
+                if (pagoAntes > 0.009) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(8, 4, 10, 4),
+                    decoration: BoxDecoration(
+                      color: context.appTint(AppColors.warningDark, lightAlpha: 0.08, darkAlpha: 0.16),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: context.appTintBorder(AppColors.warningDark)),
+                    ),
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: CheckboxListTile(
+                        key: const Key('chk_estornar_pagamento_cancel'),
+                        value: estornarPago,
+                        onChanged: (v) => setDlgState(() => estornarPago = v ?? false),
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        title: Text(
+                          'Estornar ${_currencyFormat.format(pagoAntes)} já recebido(s) do Caixa',
+                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                        ),
+                        subtitle: Text(
+                          estornarPago
+                              ? 'Remove o recebimento do caixa e marca como Estornado.'
+                              : 'Mantém o sinal/valor no caixa como retenção.',
+                          style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Voltar'),
+            ),
+            ElevatedButton(
+              key: const Key('btn_confirmar_cancelamento_pedido'),
+              onPressed: () => Navigator.pop(ctx, true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.dangerDark,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Confirmar Cancelamento'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirm != true) return;
+
+    final result = await OrderWorkflowService.cancelOrder(
+      orcamento: orcamento,
+      enviarPecaParaEstoque: enviarParaEstoque,
+      nomeNovoProdutoCatalogo: nomeNovoProdCtrl.text.trim(),
+      registrarComoAvaria: registrarAvaria,
+      estornarValorPago: estornarPago,
+    );
 
     await _carregarDados();
 
     if (mounted) {
+      final partes = <String>['Pedido "$codigo" cancelado'];
+      if (result.estocou) {
+        partes.add('+${result.quantidadeEstocada} un adicionada(s) ao estoque ("${result.produtoEstocadoNome}")');
+      }
+      if (result.estornouCaixa) {
+        partes.add('${_currencyFormat.format(result.valorEstornado)} estornado(s) do caixa');
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Orçamento "$codigo" cancelado.'),
-          backgroundColor: AppColors.dangerDark,
+          content: Text('${partes.join(' • ')}.'),
+          backgroundColor: result.estocou ? AppColors.primary : AppColors.dangerDark,
         ),
       );
     }
@@ -510,32 +999,14 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
   }
 
   Future<void> _enviarParaProducao(Map<String, dynamic> orcamento) async {
-    final orcamentoId = orcamento['id'];
-    final updated = Map<String, dynamic>.from(orcamento);
-    updated['statusProducao'] = 'AGUARDANDO_IMPRESSAO';
-    await DbHelper.update('vendas', updated, orcamentoId);
-
-    final imps = await DbHelper.getAll('impressoras');
-    final defaultImpId = imps.isNotEmpty ? imps.first['id'] : 'imp_1';
-
-    await DbHelper.insert('historico_producao', {
-      'vendaId': orcamentoId,
-      'produtoId': orcamento['id'],
-      'impressoraId': defaultImpId,
-      'dataProducao': DateTime.now().toIso8601String(),
-      'quantidadeProduzida': 1,
-      'status': 'AGUARDANDO_IMPRESSAO',
-      'custoTotalProducao': orcamento['valorTotal'],
-      'observacoes': orcamento['observacoes'] ?? 'Enviado da categoria de Aprovados',
-    });
-
+    final res = await OrderWorkflowService.sendApprovedQuoteToProduction(orcamento);
     await _carregarDados();
 
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Orçamento aprovado enviado para a Fila de Produção!'),
-          backgroundColor: AppColors.primary,
+        SnackBar(
+          content: Text(res.message),
+          backgroundColor: res.created ? AppColors.primary : AppColors.warningDark,
         ),
       );
     }
@@ -546,6 +1017,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     final novaValidade = DateTime.now().add(Duration(days: _validadePadraoDias));
     final updated = Map<String, dynamic>.from(orc);
     updated['statusOrcamento'] = 'PENDENTE';
+    updated['statusProducao'] = 'ORCAMENTO';
     updated['dataValidade'] = novaValidade.toIso8601String();
     await DbHelper.update('vendas', updated, orcId);
 
@@ -573,11 +1045,29 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     Iterable<Map<String, dynamic>> base = _vendas;
     if (statusFiltro == 'RECUSADO') {
       base = base.where((v) {
-        final st = v['statusOrcamento'] ?? 'PENDENTE';
+        final st = OrderWorkflowService.statusOrcamento(v);
         return st == 'RECUSADO' || st == 'CANCELADO' || st == 'EXPIRADO';
       });
     } else if (statusFiltro != 'TODOS') {
-      base = base.where((v) => (v['statusOrcamento'] ?? 'PENDENTE') == statusFiltro);
+      base = base.where((v) => OrderWorkflowService.statusOrcamento(v) == statusFiltro);
+    }
+
+    if (statusFiltro == 'APROVADO' && _filtroAprovados != 'TODOS') {
+      base = base.where((v) {
+        switch (_filtroAprovados) {
+          case 'A_ENCAMINHAR':
+            return OrderWorkflowService.isAguardandoEncaminhamento(v);
+          case 'EM_PRODUCAO':
+            return OrderWorkflowService.isEmProducao(v);
+          case 'AGUARD_PAG':
+            return OrderWorkflowService.statusPagamento(v) != 'PAGO';
+          case 'QUITADOS':
+            return OrderWorkflowService.statusPagamento(v) == 'PAGO' &&
+                OrderWorkflowService.isProduzidoOuSeparado(v);
+          default:
+            return true;
+        }
+      });
     }
 
     if (_busca.trim().isEmpty) return base.toList();
@@ -647,7 +1137,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                     controller: _tabController,
                     children: [
                       _buildListaOrcamentos(_filtrarPorStatus('PENDENTE')),
-                      _buildListaOrcamentos(_filtrarPorStatus('APROVADO')),
+                      _buildAbaAprovados(),
                       _buildListaOrcamentos(_filtrarPorStatus('RECUSADO')),
                       _buildListaOrcamentos(_filtrarPorStatus('TODOS')),
                     ],
@@ -655,6 +1145,80 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                 ),
               ],
             ),
+    );
+  }
+
+  Widget _buildAbaAprovados() {
+    final aprovadosTodos = _vendas
+        .where((v) => OrderWorkflowService.statusOrcamento(v) == 'APROVADO')
+        .toList();
+    final aEncaminharCount =
+        aprovadosTodos.where(OrderWorkflowService.isAguardandoEncaminhamento).length;
+    final emProducaoCount =
+        aprovadosTodos.where(OrderWorkflowService.isEmProducao).length;
+    final aguardPagCount = aprovadosTodos
+        .where((v) => OrderWorkflowService.statusPagamento(v) != 'PAGO')
+        .length;
+
+    final filtros = [
+      ('TODOS', 'Todos (${aprovadosTodos.length})'),
+      ('A_ENCAMINHAR', 'A Produzir/Separar ($aEncaminharCount)'),
+      ('AGUARD_PAG', 'Aguard. Pagamento ($aguardPagCount)'),
+      ('EM_PRODUCAO', 'Na Fila ($emProducaoCount)'),
+      ('QUITADOS', 'Prontos e Pagos'),
+    ];
+
+    return Column(
+      children: [
+        if (aprovadosTodos.isNotEmpty)
+          SizedBox(
+            height: 44,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
+              itemCount: filtros.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (context, idx) {
+                final f = filtros[idx];
+                final selected = _filtroAprovados == f.$1;
+                return ChoiceChip(
+                  key: Key('chip_aprov_${f.$1}'),
+                  label: Text(f.$2),
+                  selected: selected,
+                  onSelected: (_) => setState(() => _filtroAprovados = f.$1),
+                  selectedColor: AppColors.primary,
+                  labelStyle: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: selected ? Colors.white : context.appTextPrimary,
+                  ),
+                );
+              },
+            ),
+          ),
+        Expanded(child: _buildListaOrcamentos(_filtrarPorStatus('APROVADO'))),
+      ],
+    );
+  }
+
+  Future<void> _abrirCobrancaPix(Map<String, dynamic> orc) async {
+    final company = await CompanySettingsService.load();
+    if (!mounted) return;
+    final restante = OrderWorkflowService.valorRestante(orc);
+    final total = OrderWorkflowService.valorTotal(orc);
+    final valorCobrar = restante > 0 ? restante : total;
+    final codigo = (orc['codigoOrcamento'] ?? orc['id'] ?? 'ORC').toString();
+    final projeto = (orc['descricaoProjeto'] ?? 'Pedido 3D').toString();
+
+    await showPixChargeDialog(
+      context,
+      pixChave: company.pixChave,
+      pixCidade: company.pixCidade,
+      infinitePayHandle: company.infinitePayHandle,
+      merchantName: company.empresaNome,
+      amount: valorCobrar,
+      txId: codigo,
+      projectTitle: projeto,
     );
   }
 
@@ -668,15 +1232,24 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     }
 
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 112),
       itemCount: lista.length,
       itemBuilder: (context, index) {
         final orc = lista[index];
-        final statusOrc = orc['statusOrcamento'] ?? 'PENDENTE';
-        final statusProd = orc['statusProducao'] ?? 'ORCAMENTO';
-        final statusPag = (orc['statusPagamento'] ?? 'PENDENTE').toString();
-        final valor = (orc['valorTotal'] as num?)?.toDouble() ?? 0.0;
-        final jaPago = (orc['valorJaPago'] as num?)?.toDouble() ?? 0.0;
+        final statusOrc = OrderWorkflowService.statusOrcamento(orc);
+        final statusProd = OrderWorkflowService.statusProducao(orc);
+        final statusPag = OrderWorkflowService.statusPagamento(orc);
+        final valor = OrderWorkflowService.valorTotal(orc);
+        final jaPago = OrderWorkflowService.valorJaPago(orc);
+        final restante = OrderWorkflowService.valorRestante(orc);
+        final qtdPecas = OrderWorkflowService.extractQuantidadePecas(orc);
+        final linkedProd = OrderWorkflowService.resolveLinkedCatalogProduct(orc, _produtos);
+        final estoqueCatalogo = linkedProd != null
+            ? OrderWorkflowService.getAvailableStock(linkedProd, _produtos)
+            : null;
+        final aguardandoEncaminhamento = OrderWorkflowService.isAguardandoEncaminhamento(orc);
+        final emProducao = OrderWorkflowService.isEmProducao(orc);
+        final produzidoOuSeparado = OrderWorkflowService.isProduzidoOuSeparado(orc);
         final nomeCliente = _getNomeCliente(orc['clienteId']);
         final thumbBytes = ImagePasteService.decodeBase64Safe(orc['thumbnailBase64']);
         final publicQuoteId = (orc['publicQuoteId'] ?? '').toString().trim();
@@ -823,8 +1396,10 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                     ),
                   ),
                 ],
-                if (jaPago > 0 ||
+                if (statusOrc == 'APROVADO' ||
+                    jaPago > 0 ||
                     statusPag == 'PAGO' ||
+                    statusPag == 'ESTORNADO' ||
                     publicQuoteId.isNotEmpty ||
                     (statusOrc == 'PENDENTE' && dataValidade != null) ||
                     (statusOrc == 'EXPIRADO' && dataValidade != null)) ...[
@@ -833,13 +1408,47 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                     spacing: 6,
                     runSpacing: 6,
                     children: [
-                      if (jaPago > 0 || statusPag == 'PAGO')
+                      if (statusOrc == 'APROVADO' && aguardandoEncaminhamento && estoqueCatalogo != null)
                         AppStatusBadge(
+                          key: Key('badge_estoque_orc_${orc['id']}'),
+                          label: estoqueCatalogo <= 0
+                              ? 'Catálogo sem estoque (0 un) • Produzir'
+                              : estoqueCatalogo >= qtdPecas
+                                  ? 'Pronta entrega ($estoqueCatalogo un em estoque)'
+                                  : 'Estoque parcial ($estoqueCatalogo/$qtdPecas un)',
+                          color: estoqueCatalogo <= 0
+                              ? AppColors.warningDark
+                              : estoqueCatalogo >= qtdPecas
+                                  ? AppColors.success
+                                  : AppColors.info,
+                          icon: estoqueCatalogo >= qtdPecas
+                              ? Icons.inventory_2_rounded
+                              : Icons.schedule_rounded,
+                          compact: true,
+                        ),
+                      if (statusPag == 'ESTORNADO')
+                        const AppStatusBadge(
+                          label: 'Pagamento estornado',
+                          color: AppColors.danger,
+                          icon: Icons.replay_rounded,
+                          compact: true,
+                        )
+                      else if (jaPago > 0 || statusPag == 'PAGO')
+                        AppStatusBadge(
+                          key: Key('badge_pag_orc_${orc['id']}'),
                           label: statusPag == 'PAGO'
                               ? 'Pago integralmente'
-                              : 'Sinal recebido: ${_currencyFormat.format(jaPago)}',
+                              : 'Sinal recebido: ${_currencyFormat.format(jaPago)} (falta ${_currencyFormat.format(restante)})',
                           color: statusPag == 'PAGO' ? AppColors.successDark : AppColors.info,
                           icon: Icons.payments_outlined,
+                          compact: true,
+                        )
+                      else if (statusOrc == 'APROVADO')
+                        AppStatusBadge(
+                          key: Key('badge_pag_orc_${orc['id']}'),
+                          label: 'Aguardando pagamento',
+                          color: AppColors.warningDark,
+                          icon: Icons.hourglass_bottom_rounded,
                           compact: true,
                         ),
                       if (statusOrc == 'PENDENTE' && dataValidade != null && diasAteVencer != null)
@@ -904,6 +1513,15 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                         children: [
                           if (statusOrc == 'PENDENTE') ...[
                             OutlinedButton.icon(
+                              key: Key('btn_cobrar_pix_${orc['id']}'),
+                              onPressed: () => _abrirCobrancaPix(orc),
+                              icon: const Icon(Icons.qr_code_2_rounded, size: 16),
+                              label: const Text('Pix / QR'),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: AppColors.successDark,
+                              ),
+                            ),
+                            OutlinedButton.icon(
                               onPressed: () => _compartilharOrcamento(orc),
                               icon: const Icon(Icons.share_rounded, size: 16),
                               label: const Text('Compartilhar'),
@@ -939,22 +1557,9 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                             ),
                           ],
                           if (statusOrc == 'APROVADO') ...[
-                            OutlinedButton.icon(
-                              onPressed: () => _compartilharOrcamento(orc),
-                              icon: const Icon(Icons.share_rounded, size: 16),
-                              label: const Text('Compartilhar'),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: context.appPrimary,
-                              ),
-                            ),
-                            if (statusProd == 'ORCAMENTO') ...[
-                              OutlinedButton.icon(
-                                onPressed: () => _cancelarOrcamentoAprovado(orc),
-                                icon: const Icon(Icons.cancel_outlined, size: 16),
-                                label: const Text('Cancelar'),
-                                style: OutlinedButton.styleFrom(foregroundColor: AppColors.danger),
-                              ),
+                            if (aguardandoEncaminhamento) ...[
                               ElevatedButton.icon(
+                                key: Key('btn_mandar_producao_${orc['id']}'),
                                 onPressed: () => _enviarParaProducao(orc),
                                 icon: const Icon(Icons.print_rounded, size: 18),
                                 label: const Text('Mandar para Produção'),
@@ -963,25 +1568,77 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                                   foregroundColor: Colors.white,
                                 ),
                               ),
-                            ] else if (statusProd == 'CONCLUIDO')
-                              const AppStatusBadge(
-                                label: 'Concluído',
+                              if (linkedProd != null && (estoqueCatalogo ?? 0) >= qtdPecas)
+                                ElevatedButton.icon(
+                                  key: Key('btn_atender_estoque_${orc['id']}'),
+                                  onPressed: () => _atenderDoEstoque(orc, linkedProd),
+                                  icon: const Icon(Icons.inventory_2_rounded, size: 17),
+                                  label: const Text('Atender do Estoque'),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF0D9488),
+                                    foregroundColor: Colors.white,
+                                  ),
+                                ),
+                            ] else if (produzidoOuSeparado) ...[
+                              AppStatusBadge(
+                                label: statusProd == 'ATENDIDO_ESTOQUE' ? 'Pronta Entrega' : 'Concluído',
                                 color: AppColors.successDark,
-                                icon: Icons.check_circle_rounded,
-                              )
-                            else ...[
+                                icon: statusProd == 'ATENDIDO_ESTOQUE'
+                                    ? Icons.inventory_2_rounded
+                                    : Icons.check_circle_rounded,
+                              ),
+                            ] else if (emProducao) ...[
                               const AppStatusBadge(
                                 label: 'Em Produção',
                                 color: AppColors.primary,
                                 icon: Icons.precision_manufacturing_rounded,
                               ),
+                            ],
+                            if (statusPag != 'PAGO') ...[
                               OutlinedButton.icon(
+                                key: Key('btn_cobrar_pix_${orc['id']}'),
+                                onPressed: () => _abrirCobrancaPix(orc),
+                                icon: const Icon(Icons.qr_code_2_rounded, size: 16),
+                                label: const Text('Pix / QR'),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: AppColors.successDark,
+                                ),
+                              ),
+                              ElevatedButton.icon(
+                                key: Key('btn_confirmar_pag_${orc['id']}'),
+                                onPressed: () => _confirmarPagamento(orc),
+                                icon: const Icon(Icons.payments_rounded, size: 17),
+                                label: Text(jaPago > 0 ? 'Quitar Restante' : 'Confirmar Pagamento'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppColors.success,
+                                  foregroundColor: Colors.white,
+                                ),
+                              ),
+                            ],
+                            OutlinedButton.icon(
+                              onPressed: () => _compartilharOrcamento(orc),
+                              icon: const Icon(Icons.share_rounded, size: 16),
+                              label: const Text('Compartilhar'),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: context.appPrimary,
+                              ),
+                            ),
+                            if (produzidoOuSeparado)
+                              OutlinedButton.icon(
+                                key: Key('btn_cancelar_pos_prod_${orc['id']}'),
+                                onPressed: () => _cancelarOrcamentoAprovado(orc),
+                                icon: const Icon(Icons.cancel_outlined, size: 16),
+                                label: const Text('Cancelar / Estocar'),
+                                style: OutlinedButton.styleFrom(foregroundColor: AppColors.danger),
+                              )
+                            else
+                              OutlinedButton.icon(
+                                key: Key('btn_cancelar_orc_${orc['id']}'),
                                 onPressed: () => _cancelarOrcamentoAprovado(orc),
                                 icon: const Icon(Icons.cancel_outlined, size: 16),
                                 label: const Text('Cancelar'),
                                 style: OutlinedButton.styleFrom(foregroundColor: AppColors.danger),
                               ),
-                            ],
                           ],
                         ],
                       ),

@@ -133,6 +133,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
       'IMPRESSORA': ('Impressoras', AppColors.purple),
       'MANUTENCAO': ('Manutenção', AppColors.info),
       'AVARIA': ('Avarias', AppColors.danger),
+      'ESTORNO': ('Estornos', AppColors.dangerDark),
       'OUTROS': ('Outros', Color(0xFF64748B)),
     };
 

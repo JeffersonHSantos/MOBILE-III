@@ -418,8 +418,8 @@ class ManualScreen extends StatelessWidget {
                       _BadgeItem(
                         badge: 'C',
                         color: const Color(0xFF10B981),
-                        title: 'FILA DE PRODUÇÃO & FINANCEIRO',
-                        body: 'Filtre por status, troque de impressora ou reenvie após falhas. Ao concluir, baixa estoque (ou componentes de kits) e alimenta o Financeiro com gráficos e exportação .CSV.',
+                        title: 'FILA DE PRODUÇÃO, PAGAMENTOS & CANCELAMENTO',
+                        body: 'Concluir uma impressão baixa filamentos e insumos automaticamente sem marcar o pedido como pago sozinho. Confirme sinais ou quitações em Orçamentos (antes, durante ou depois da produção) e, se um cliente cancelar uma peça já fabricada, envie a unidade pronta direto para o Estoque do Catálogo.',
                         titleColor: titleColor,
                         mutedText: mutedText,
                       ),

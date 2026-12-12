@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/cloud_sync_service.dart';
+import '../../../services/order_workflow_service.dart';
 import '../../../widgets/app_ui.dart';
 
 class ClientsScreen extends StatefulWidget {
@@ -59,9 +60,12 @@ class _ClientsScreenState extends State<ClientsScreen> {
   double _totalGastoCliente(List<Map<String, dynamic>> vendasCliente) {
     double total = 0.0;
     for (final v in vendasCliente) {
-      final st = (v['statusOrcamento'] ?? '').toString().toUpperCase();
-      if (st == 'APROVADO' || (v['statusPagamento'] ?? '').toString().toUpperCase() == 'PAGO') {
-        total += (v['valorTotal'] as num?)?.toDouble() ?? 0.0;
+      final st = OrderWorkflowService.statusOrcamento(v);
+      final stPag = OrderWorkflowService.statusPagamento(v);
+      if (st == 'APROVADO') {
+        total += OrderWorkflowService.valorTotal(v);
+      } else if (st == 'CANCELADO' && stPag != 'ESTORNADO') {
+        total += OrderWorkflowService.valorJaPago(v);
       }
     }
     return total;
@@ -218,8 +222,9 @@ class _ClientsScreenState extends State<ClientsScreen> {
                           itemBuilder: (_, idx) {
                             final v = pedidos[idx];
                             final codigo = (v['codigoOrcamento'] ?? 'ORC').toString();
-                            final status = (v['statusOrcamento'] ?? 'PENDENTE').toString();
-                            final valor = (v['valorTotal'] as num?)?.toDouble() ?? 0.0;
+                            final status = OrderWorkflowService.statusOrcamento(v);
+                            final statusPag = OrderWorkflowService.statusPagamento(v);
+                            final valor = OrderWorkflowService.valorTotal(v);
                             final dt = DateTime.tryParse((v['dataCriacao'] ?? '').toString());
                             final obs = (v['observacoes'] ?? '').toString();
                             final statusColor = status == 'APROVADO'
@@ -232,11 +237,31 @@ class _ClientsScreenState extends State<ClientsScreen> {
                               margin: const EdgeInsets.only(bottom: 8),
                               child: ListTile(
                                 dense: true,
-                                title: Row(
+                                title: Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
                                     Text(codigo, style: const TextStyle(fontWeight: FontWeight.w800)),
-                                    const SizedBox(width: 8),
                                     AppStatusBadge(label: status, color: statusColor, compact: true),
+                                    if (status == 'APROVADO' || statusPag == 'ESTORNADO')
+                                      AppStatusBadge(
+                                        label: statusPag == 'PAGO'
+                                            ? 'Pago'
+                                            : statusPag == 'PARCIAL'
+                                                ? 'Sinal'
+                                                : statusPag == 'ESTORNADO'
+                                                    ? 'Estornado'
+                                                    : 'Aguard. Pag.',
+                                        color: statusPag == 'PAGO'
+                                            ? AppColors.successDark
+                                            : statusPag == 'PARCIAL'
+                                                ? AppColors.info
+                                                : statusPag == 'ESTORNADO'
+                                                    ? AppColors.danger
+                                                    : AppColors.warningDark,
+                                        compact: true,
+                                      ),
                                   ],
                                 ),
                                 subtitle: Column(
