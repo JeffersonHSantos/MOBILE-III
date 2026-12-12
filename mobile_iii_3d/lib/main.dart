@@ -8,6 +8,7 @@ import 'features/quotes/screens/public_quote_screen.dart';
 import 'firebase_options.dart';
 import 'services/cloud_sync_service.dart';
 import 'services/theme_service.dart';
+import 'widgets/app_ui.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -121,6 +122,9 @@ class MyApp extends StatelessWidget {
           themeMode: mode,
           theme: ThemeService.lightTheme,
           darkTheme: ThemeService.darkTheme,
+          builder: (context, child) => AppScaffoldMessenger(
+            child: child ?? const SizedBox.shrink(),
+          ),
           initialRoute: initialRouteOverride,
           onGenerateRoute: generateRoute,
         );

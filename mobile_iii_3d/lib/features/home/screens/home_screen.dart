@@ -64,7 +64,9 @@ class _HomeScreenState extends State<HomeScreen> {
       SnackBar(
         content: Text('${ev.codigoOrcamento}: ${ev.feedback}'),
         backgroundColor: isApproved ? AppColors.successDark : AppColors.warningDark,
-        duration: const Duration(seconds: 6),
+        duration: const Duration(seconds: 4),
+        persist: false,
+        showCloseIcon: true,
         action: SnackBarAction(
           label: 'Ver Orçamentos',
           textColor: Colors.white,
@@ -152,12 +154,14 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() => _selectedIndex = idx);
   }
 
-  Widget _buildCurrentPage() {
+  Widget _buildCurrentPage({required bool isDesktop}) {
     switch (_selectedIndex) {
       case 0:
         return _DashboardView(
           user: widget.user,
           onNavigateTab: _navigateTo,
+          showMobileActions: !isDesktop,
+          onLogout: _fazerLogout,
         );
       case 1:
         return const PricingCalculatorScreen();
@@ -181,6 +185,8 @@ class _HomeScreenState extends State<HomeScreen> {
         return _DashboardView(
           user: widget.user,
           onNavigateTab: _navigateTo,
+          showMobileActions: !isDesktop,
+          onLogout: _fazerLogout,
         );
     }
   }
@@ -287,6 +293,46 @@ class _HomeScreenState extends State<HomeScreen> {
                         ],
                       ),
                     ),
+                  );
+                },
+              ),
+              const SizedBox(height: 12),
+              Divider(height: 1, color: ctx.appBorder),
+              const SizedBox(height: 10),
+              ValueListenableBuilder<ThemeMode>(
+                valueListenable: ThemeService.themeMode,
+                builder: (_, mode, _) {
+                  final isDarkMode = mode == ThemeMode.dark;
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () => ThemeService.toggle(),
+                          icon: Icon(
+                            isDarkMode ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
+                            size: 18,
+                          ),
+                          label: Text(isDarkMode ? 'Modo Claro' : 'Modo Escuro'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            _fazerLogout();
+                          },
+                          icon: const Icon(Icons.logout_rounded, size: 18, color: AppColors.danger),
+                          label: const Text(
+                            'Sair da conta',
+                            style: TextStyle(color: AppColors.danger),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            side: BorderSide(color: AppColors.danger.withValues(alpha: 0.45)),
+                          ),
+                        ),
+                      ),
+                    ],
                   );
                 },
               ),
@@ -519,13 +565,14 @@ class _HomeScreenState extends State<HomeScreen> {
         body: Row(
           children: [
             _buildDesktopSidebar(width >= 1080),
-            Expanded(child: _buildCurrentPage()),
+            Expanded(child: _buildCurrentPage(isDesktop: true)),
           ],
         ),
       );
     }
 
     // Mobile / Tablet: Bottom Navigation Bar com 5 botões principais + menu "Mais"
+    // Sem cabeçalho duplicado externo — cada módulo exibe sua própria AppBar limpa.
     final int navBarIndex = switch (_selectedIndex) {
       0 => 0,
       1 => 1,
@@ -535,60 +582,7 @@ class _HomeScreenState extends State<HomeScreen> {
     };
 
     return Scaffold(
-      appBar: PreferredSize(
-        preferredSize: const Size.fromHeight(54),
-        child: Container(
-          decoration: const BoxDecoration(gradient: AppColors.brandGradient),
-          child: SafeArea(
-            bottom: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(7),
-                    decoration: BoxDecoration(
-                      gradient: AppColors.accentGradient,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(Icons.view_in_ar_rounded, color: Colors.white, size: 18),
-                  ),
-                  const SizedBox(width: 10),
-                  const Expanded(
-                    child: Text(
-                      '3D Calc & ERP',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 16,
-                        letterSpacing: -0.2,
-                      ),
-                    ),
-                  ),
-                  ValueListenableBuilder<ThemeMode>(
-                    valueListenable: ThemeService.themeMode,
-                    builder: (_, mode, _) => IconButton(
-                      tooltip: mode == ThemeMode.dark ? 'Modo Claro' : 'Modo Escuro',
-                      icon: Icon(
-                        mode == ThemeMode.dark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
-                        color: AppColors.cyanBright,
-                        size: 20,
-                      ),
-                      onPressed: () => ThemeService.toggle(),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Sair da conta',
-                    icon: const Icon(Icons.logout_rounded, color: Colors.white70, size: 20),
-                    onPressed: _fazerLogout,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-      body: _buildCurrentPage(),
+      body: _buildCurrentPage(isDesktop: false),
       bottomNavigationBar: NavigationBar(
         selectedIndex: navBarIndex,
         backgroundColor: context.isDark ? const Color(0xFF0B1120) : Colors.white,
@@ -649,8 +643,15 @@ class _HomeScreenState extends State<HomeScreen> {
 class _DashboardView extends StatefulWidget {
   final Map<String, dynamic> user;
   final void Function(int tabIndex) onNavigateTab;
+  final bool showMobileActions;
+  final VoidCallback onLogout;
 
-  const _DashboardView({required this.user, required this.onNavigateTab});
+  const _DashboardView({
+    required this.user,
+    required this.onNavigateTab,
+    required this.showMobileActions,
+    required this.onLogout,
+  });
 
   @override
   State<_DashboardView> createState() => _DashboardViewState();
@@ -771,26 +772,47 @@ class _DashboardViewState extends State<_DashboardView> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Dashboard'),
+        title: Row(
+          children: [
+            if (widget.showMobileActions) ...[
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  gradient: AppColors.accentGradient,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: const Icon(Icons.view_in_ar_rounded, color: Colors.white, size: 17),
+              ),
+              const SizedBox(width: 10),
+            ],
+            const Text('Dashboard'),
+          ],
+        ),
         actions: [
           IconButton(
             tooltip: 'Atualizar resumo',
             icon: const Icon(Icons.refresh_rounded),
             onPressed: _carregarContadores,
           ),
-          IconButton(
-            tooltip: 'Sair da conta',
-            icon: const Icon(Icons.logout_rounded),
-            onPressed: () async {
-              PricingDraftState.reset();
-              await CloudSyncService.detachUser();
-              await AuthService.signOut();
-              if (!context.mounted) return;
-              Navigator.of(context).pushReplacement(
-                MaterialPageRoute(builder: (_) => const LoginScreen()),
-              );
-            },
-          ),
+          if (widget.showMobileActions) ...[
+            ValueListenableBuilder<ThemeMode>(
+              valueListenable: ThemeService.themeMode,
+              builder: (_, mode, _) => IconButton(
+                tooltip: mode == ThemeMode.dark ? 'Modo Claro' : 'Modo Escuro',
+                icon: Icon(
+                  mode == ThemeMode.dark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
+                  color: AppColors.cyanBright,
+                  size: 20,
+                ),
+                onPressed: () => ThemeService.toggle(),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Sair da conta',
+              icon: const Icon(Icons.logout_rounded),
+              onPressed: widget.onLogout,
+            ),
+          ],
         ],
       ),
       body: SafeArea(
@@ -1069,58 +1091,6 @@ class _DashboardViewState extends State<_DashboardView> {
                     _buildRecentQuotesCard(context),
                   ],
 
-                  const SizedBox(height: 20),
-
-                  // 5. ATALHOS RÁPIDOS COMPACTOS
-                  const AppSectionHeader(
-                    icon: Icons.bolt_rounded,
-                    iconColor: AppColors.cyan,
-                    title: 'Acesso Rápido',
-                    subtitle: 'Vá direto aos principais módulos do estúdio',
-                  ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: [
-                      _QuickChipAction(
-                        icon: Icons.view_in_ar_rounded,
-                        color: AppColors.warningDark,
-                        label: 'Catálogo',
-                        onTap: () => widget.onNavigateTab(6),
-                      ),
-                      _QuickChipAction(
-                        icon: Icons.inventory_2_rounded,
-                        color: AppColors.successDark,
-                        label: 'Estoque & Impressoras',
-                        onTap: () => widget.onNavigateTab(4),
-                      ),
-                      _QuickChipAction(
-                        icon: Icons.people_rounded,
-                        color: AppColors.purple,
-                        label: 'Clientes',
-                        onTap: () => widget.onNavigateTab(5),
-                      ),
-                      _QuickChipAction(
-                        icon: Icons.attach_money_rounded,
-                        color: AppColors.success,
-                        label: 'Financeiro & ROI',
-                        onTap: () => widget.onNavigateTab(7),
-                      ),
-                      _QuickChipAction(
-                        icon: Icons.warning_rounded,
-                        color: AppColors.dangerDark,
-                        label: 'Avarias',
-                        onTap: () => widget.onNavigateTab(8),
-                      ),
-                      _QuickChipAction(
-                        icon: Icons.settings_rounded,
-                        color: AppColors.primary,
-                        label: 'Config., Backup & Manual',
-                        onTap: () => widget.onNavigateTab(9),
-                      ),
-                    ],
-                  ),
                   const SizedBox(height: 24),
                 ],
               ),
@@ -1390,58 +1360,6 @@ class _AlertPill extends StatelessWidget {
             ),
             const SizedBox(width: 4),
             Icon(Icons.chevron_right_rounded, size: 16, color: fg),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _QuickChipAction extends StatelessWidget {
-  final IconData icon;
-  final Color color;
-  final String label;
-  final VoidCallback onTap;
-
-  const _QuickChipAction({
-    required this.icon,
-    required this.color,
-    required this.label,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-        decoration: BoxDecoration(
-          color: context.appCardBg,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: context.appBorder),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                color: context.appTint(color),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Icon(icon, size: 16, color: color),
-            ),
-            const SizedBox(width: 8),
-            Text(
-              label,
-              style: TextStyle(
-                fontWeight: FontWeight.w700,
-                fontSize: 13,
-                color: context.appTextPrimary,
-              ),
-            ),
           ],
         ),
       ),

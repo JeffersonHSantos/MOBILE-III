@@ -318,3 +318,69 @@ Future<bool> showConfirmDeleteDialog(
   );
   return result == true;
 }
+
+/// Messenger global de avisos (SnackBar) que:
+/// - exibe sempre o botão "X" para fechamento imediato;
+/// - reduz a duração padrão de 4s para 2,8s (máx. 4,5s);
+/// - limpa avisos anteriores para não formar fila demorada;
+/// - garante `persist: false` mesmo em avisos com botão de ação.
+class AppScaffoldMessenger extends ScaffoldMessenger {
+  const AppScaffoldMessenger({super.key, required super.child});
+
+  static const Duration defaultDuration = Duration(milliseconds: 2800);
+  static const Duration maxDuration = Duration(milliseconds: 4500);
+
+  @override
+  ScaffoldMessengerState createState() => AppScaffoldMessengerState();
+}
+
+class AppScaffoldMessengerState extends ScaffoldMessengerState {
+  static const Duration _flutterDefaultDuration = Duration(milliseconds: 4000);
+
+  Duration _normalizeDuration(SnackBar snackBar) {
+    final original = snackBar.duration;
+    if (original == _flutterDefaultDuration) {
+      return AppScaffoldMessenger.defaultDuration;
+    }
+    if (original > AppScaffoldMessenger.maxDuration) {
+      return AppScaffoldMessenger.maxDuration;
+    }
+    return original;
+  }
+
+  @override
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason> showSnackBar(
+    SnackBar snackBar, {
+    AnimationStyle? snackBarAnimationStyle,
+  }) {
+    clearSnackBars();
+
+    final normalized = SnackBar(
+      key: snackBar.key,
+      content: snackBar.content,
+      backgroundColor: snackBar.backgroundColor,
+      elevation: snackBar.elevation,
+      margin: snackBar.margin,
+      padding: snackBar.padding,
+      width: snackBar.width,
+      shape: snackBar.shape,
+      hitTestBehavior: snackBar.hitTestBehavior,
+      behavior: snackBar.behavior,
+      action: snackBar.action,
+      actionOverflowThreshold: snackBar.actionOverflowThreshold,
+      showCloseIcon: snackBar.showCloseIcon ?? true,
+      closeIconColor: snackBar.closeIconColor ?? Colors.white,
+      duration: _normalizeDuration(snackBar),
+      persist: false,
+      animation: snackBar.animation,
+      onVisible: snackBar.onVisible,
+      dismissDirection: snackBar.dismissDirection ?? DismissDirection.horizontal,
+      clipBehavior: snackBar.clipBehavior,
+    );
+
+    return super.showSnackBar(
+      normalized,
+      snackBarAnimationStyle: snackBarAnimationStyle,
+    );
+  }
+}

@@ -263,6 +263,8 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
           validadeDias: validadeDias,
           quantidadePecas: 1,
           thumbnailBytes: _fotoBytes,
+          isCatalogItem: true,
+          estoqueDisponivel: calc.kitsMontaveisEmPrateleira,
         );
 
         await QuoteExportService.showExportBottomSheet(

@@ -1,11 +1,12 @@
 import 'dart:typed_data';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/company_settings_service.dart';
+import '../../../services/image_paste_service.dart';
 import '../../../services/theme_service.dart';
 import '../../../utils/number_parser.dart';
 import '../../../widgets/app_ui.dart';
+import '../../../widgets/project_photo_picker.dart';
 import '../../about/screens/about_screen.dart';
 import '../../backup/screens/backup_screen.dart';
 import '../../manual/screens/manual_screen.dart';
@@ -99,19 +100,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _selecionarLogoEmpresa() async {
-    final files = await FilePicker.pickFiles(
-      type: FileType.image,
+    final choice = await showPhotoSourceChooser(
+      context,
+      title: 'Logo da Empresa',
+      showPasteOption: true,
     );
-    if (files.isEmpty) return;
-    final bytes = await files.first.xFile.readAsBytes();
-    if (bytes.isEmpty) return;
+    if (choice == null || !mounted) return;
+
+    Uint8List? bytes;
+    if (choice == 'CAMERA') {
+      bytes = await ImagePasteService.captureImageFromCamera();
+    } else if (choice == 'GALLERY') {
+      bytes = await ImagePasteService.pickImageFromGallery();
+    } else if (choice == 'PASTE') {
+      bytes = await ImagePasteService.pasteImageFromClipboard();
+    }
+    if (bytes == null || bytes.isEmpty || !mounted) return;
+
+    final compressed = await ImagePasteService.compressForStorage(
+      bytes,
+      maxDimension: 360,
+      quality: 0.85,
+    );
 
     await CompanySettingsService.save(
       empresaNome: _empresaNomeCtrl.text,
-      logoBytes: bytes,
+      logoBytes: compressed,
     );
     if (mounted) {
-      setState(() => _empresaLogoBytes = bytes);
+      setState(() => _empresaLogoBytes = compressed);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Logo da empresa salva para cabeçalho e marca d\'água do PDF!'),

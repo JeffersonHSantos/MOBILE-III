@@ -80,6 +80,90 @@ Future<void> _handlePasteEvent(
   }
 }
 
+/// Abre a câmera do dispositivo no navegador/PWA (`<input type="file" accept="image/*" capture="environment">`).
+Future<Uint8List?> capturePlatformCameraImage() async {
+  try {
+    final inputAny = _jsDocument.callMethod('createElement'.toJS, 'input'.toJS);
+    if (inputAny == null || !inputAny.isA<JSObject>()) return null;
+    final input = inputAny as JSObject;
+    input['type'] = 'file'.toJS;
+    input['accept'] = 'image/*'.toJS;
+    input.callMethod('setAttribute'.toJS, 'capture'.toJS, 'environment'.toJS);
+    final styleAny = input['style'];
+    if (styleAny != null && styleAny.isA<JSObject>()) {
+      (styleAny as JSObject)['display'] = 'none'.toJS;
+    }
+
+    final bodyAny = _jsDocument['body'];
+    if (bodyAny != null && bodyAny.isA<JSObject>()) {
+      (bodyAny as JSObject).callMethod('appendChild'.toJS, input);
+    }
+
+    final completer = Completer<Uint8List?>();
+    void completeSafe(Uint8List? value) {
+      if (!completer.isCompleted) {
+        completer.complete(value);
+      }
+      try {
+        input.callMethod('remove'.toJS);
+      } catch (_) {}
+    }
+
+    final onChange = ((JSObject _) {
+      unawaited(() async {
+        try {
+          final filesAny = input['files'];
+          if (filesAny == null || !filesAny.isA<JSObject>()) {
+            completeSafe(null);
+            return;
+          }
+          final filesObj = filesAny as JSObject;
+          final lenAny = filesObj['length'];
+          final len = lenAny.isA<JSNumber>() ? (lenAny as JSNumber).toDartInt : 0;
+          if (len <= 0) {
+            completeSafe(null);
+            return;
+          }
+          final fileAny = filesObj['0'];
+          if (fileAny == null || !fileAny.isA<JSObject>()) {
+            completeSafe(null);
+            return;
+          }
+          final buf = await (fileAny as _JsBlob).arrayBuffer().toDart;
+          final rawBytes = buf.toDart.asUint8List();
+          if (rawBytes.isEmpty) {
+            completeSafe(null);
+            return;
+          }
+          completeSafe(await compressPlatformImageBytes(rawBytes));
+        } catch (e) {
+          debugPrint('Aviso ao capturar foto pela câmera Web: $e');
+          completeSafe(null);
+        }
+      }());
+    }).toJS;
+
+    final onCancel = ((JSObject _) {
+      completeSafe(null);
+    }).toJS;
+
+    input.callMethod('addEventListener'.toJS, 'change'.toJS, onChange);
+    input.callMethod('addEventListener'.toJS, 'cancel'.toJS, onCancel);
+    input.callMethod('click'.toJS);
+
+    return await completer.future.timeout(
+      const Duration(minutes: 3),
+      onTimeout: () {
+        completeSafe(null);
+        return null;
+      },
+    );
+  } catch (e) {
+    debugPrint('Aviso ao abrir câmera Web: $e');
+    return null;
+  }
+}
+
 /// Lê imagem diretamente da área de transferência via `navigator.clipboard.read()`.
 Future<Uint8List?> readPlatformClipboardImage() async {
   try {

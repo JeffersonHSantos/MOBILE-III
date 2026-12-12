@@ -100,6 +100,13 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       quantidadePecas = (int.tryParse(qtdMatch.group(1)!) ?? 1).clamp(1, 9999);
     }
 
+    int? estoqueDisponivel;
+    final estMatch = RegExp(r'Estoque:\s*(\d+)\s*un', caseSensitive: false).firstMatch(obs);
+    if (estMatch != null) {
+      estoqueDisponivel = int.tryParse(estMatch.group(1)!);
+    }
+    final isCatalogItem = estoqueDisponivel != null;
+
     double? alturaMm;
     final alturaCmMatch = RegExp(r'Altura:\s*([\d,\.]+)\s*cm', caseSensitive: false).firstMatch(obs);
     if (alturaCmMatch != null) {
@@ -134,8 +141,8 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       canalNome: (canal['nome'] ?? 'Venda Direta').toString(),
       formaPagamento: (fp['nome'] ?? 'Pix').toString(),
       validadeDias: validadeDias,
-      quantidadePecas: quantidadePecas,
-      valorUnitario: quantidadePecas > 1 ? (valorFinal / quantidadePecas) : null,
+      quantidadePecas: isCatalogItem ? 1 : quantidadePecas,
+      valorUnitario: (!isCatalogItem && quantidadePecas > 1) ? (valorFinal / quantidadePecas) : null,
       alturaMm: alturaMm,
       thumbnailBytes: thumbBytes,
       vendaId: orc['id']?.toString(),
@@ -143,6 +150,8 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       clienteNome: _getNomeCliente(orc['clienteId']),
       publicQuoteId: orc['publicQuoteId']?.toString(),
       statusOrcamento: (orc['statusOrcamento'] ?? 'PENDENTE').toString(),
+      isCatalogItem: isCatalogItem,
+      estoqueDisponivel: estoqueDisponivel,
     );
   }
 

@@ -114,7 +114,7 @@ class PricingCalculatorService {
     required List<FilamentCostItem> filamentos,
     required double pesoPurgaSuporteGramas,
     required int quantidadeTrocasFilamento,
-    int segundosPorTroca = 75, // Média do AMS Bambu Lab / CFS
+    int segundosPorTroca = 0, // Opcional: tempo extra por troca manual fora do fatiador
 
     // Insumos
     required List<InsumoCostItem> insumos,

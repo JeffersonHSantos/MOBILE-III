@@ -5,7 +5,95 @@ import 'package:flutter/material.dart';
 import '../services/image_paste_service.dart';
 import 'app_ui.dart';
 
-/// Card reutilizável para exibir, ampliar, colar (`Ctrl+V`) ou escolher foto da peça 3D.
+/// Exibe um menu inferior limpo para escolher entre Câmera e Galeria (e opcionalmente Colar).
+Future<String?> showPhotoSourceChooser(
+  BuildContext context, {
+  String title = 'Adicionar Foto',
+  bool showPasteOption = false,
+}) {
+  return showModalBottomSheet<String>(
+    context: context,
+    showDragHandle: true,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    ),
+    builder: (ctx) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(left: 4, bottom: 10),
+              child: Text(
+                title,
+                style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800),
+              ),
+            ),
+            ListTile(
+              key: const Key('opt_foto_camera'),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              tileColor: ctx.appSurfaceAlt,
+              leading: Container(
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: ctx.appTint(AppColors.primary),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.photo_camera_rounded, color: AppColors.primary, size: 22),
+              ),
+              title: const Text('Câmera', style: TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: const Text('Tirar foto agora com a câmera', style: TextStyle(fontSize: 12)),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => Navigator.pop(ctx, 'CAMERA'),
+            ),
+            const SizedBox(height: 8),
+            ListTile(
+              key: const Key('opt_foto_galeria'),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              tileColor: ctx.appSurfaceAlt,
+              leading: Container(
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: ctx.appTint(AppColors.cyan),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.photo_library_rounded, color: AppColors.cyan, size: 22),
+              ),
+              title: const Text('Galeria / Arquivos', style: TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: const Text('Escolher uma foto salva no dispositivo', style: TextStyle(fontSize: 12)),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => Navigator.pop(ctx, 'GALLERY'),
+            ),
+            if (showPasteOption) ...[
+              const SizedBox(height: 8),
+              ListTile(
+                key: const Key('opt_foto_colar'),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                tileColor: ctx.appSurfaceAlt,
+                leading: Container(
+                  padding: const EdgeInsets.all(9),
+                  decoration: BoxDecoration(
+                    color: ctx.appTint(AppColors.success),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.content_paste_rounded, color: AppColors.success, size: 22),
+                ),
+                title: const Text('Colar (Ctrl+V)', style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: const Text('Usar imagem copiada na área de transferência', style: TextStyle(fontSize: 12)),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => Navigator.pop(ctx, 'PASTE'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// Card reutilizável para exibir, ampliar, colar (`Ctrl+V`), tirar foto pela câmera ou escolher da galeria.
 class ProjectPhotoPickerCard extends StatefulWidget {
   final Uint8List? imageBytes;
   final ValueChanged<Uint8List?> onChanged;
@@ -19,7 +107,7 @@ class ProjectPhotoPickerCard extends StatefulWidget {
     required this.imageBytes,
     required this.onChanged,
     this.title = 'Foto da Peça / Impressão',
-    this.subtitle = 'Dê Ctrl+V para colar um print/foto ou escolha da galeria. Sai no Catálogo, .PDF e Link do cliente.',
+    this.subtitle = 'Toque no ícone de foto para escolher Câmera ou Galeria, ou dê Ctrl+V. Sai no Catálogo, .PDF e Link.',
     this.enableGlobalPasteShortcut = true,
     this.compact = false,
   });
@@ -79,7 +167,39 @@ class _ProjectPhotoPickerCardState extends State<ProjectPhotoPickerCard> {
     }
   }
 
-  Future<void> _escolherFoto() async {
+  Future<void> _abrirSeletorOrigemFoto() async {
+    final choice = await showPhotoSourceChooser(
+      context,
+      title: 'Escolher Foto da Peça',
+    );
+    if (choice == null || !mounted) return;
+    if (choice == 'CAMERA') {
+      await _capturarCamera();
+    } else if (choice == 'GALLERY') {
+      await _escolherGaleria();
+    }
+  }
+
+  Future<void> _capturarCamera() async {
+    setState(() => _isBusy = true);
+    try {
+      final bytes = await ImagePasteService.captureImageFromCamera();
+      if (!mounted) return;
+      if (bytes != null && bytes.isNotEmpty) {
+        widget.onChanged(bytes);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Foto capturada com sucesso!'),
+            backgroundColor: AppColors.success,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  Future<void> _escolherGaleria() async {
     setState(() => _isBusy = true);
     try {
       final bytes = await ImagePasteService.pickImageFromGallery();
@@ -119,12 +239,29 @@ class _ProjectPhotoPickerCardState extends State<ProjectPhotoPickerCard> {
             ),
             Padding(
               padding: const EdgeInsets.all(10),
-              child: CircleAvatar(
-                backgroundColor: Colors.black54,
-                child: IconButton(
-                  icon: const Icon(Icons.close_rounded, color: Colors.white),
-                  onPressed: () => Navigator.pop(ctx),
-                ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircleAvatar(
+                    backgroundColor: Colors.black54,
+                    child: IconButton(
+                      tooltip: 'Trocar foto (Câmera / Galeria)',
+                      icon: const Icon(Icons.add_a_photo_outlined, color: Colors.white, size: 19),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _abrirSeletorOrigemFoto();
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  CircleAvatar(
+                    backgroundColor: Colors.black54,
+                    child: IconButton(
+                      icon: const Icon(Icons.close_rounded, color: Colors.white),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -155,7 +292,10 @@ class _ProjectPhotoPickerCardState extends State<ProjectPhotoPickerCard> {
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           InkWell(
-            onTap: hasImage ? () => _abrirZoom(context, bytes) : _escolherFoto,
+            key: const Key('btn_icone_foto_picker'),
+            onTap: _isBusy
+                ? null
+                : (hasImage ? () => _abrirZoom(context, bytes) : _abrirSeletorOrigemFoto),
             borderRadius: BorderRadius.circular(12),
             child: Container(
               width: thumbSize,
@@ -245,9 +385,9 @@ class _ProjectPhotoPickerCardState extends State<ProjectPhotoPickerCard> {
                     ),
                     OutlinedButton.icon(
                       key: const Key('btn_escolher_foto'),
-                      onPressed: _isBusy ? null : _escolherFoto,
-                      icon: const Icon(Icons.photo_library_outlined, size: 15),
-                      label: const Text('Galeria / Arquivo', style: TextStyle(fontSize: 11.5)),
+                      onPressed: _isBusy ? null : _abrirSeletorOrigemFoto,
+                      icon: const Icon(Icons.add_a_photo_outlined, size: 15),
+                      label: const Text('Câmera / Galeria', style: TextStyle(fontSize: 11.5)),
                       style: OutlinedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                         minimumSize: Size.zero,

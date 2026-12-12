@@ -9,6 +9,10 @@ Future<Uint8List?> readPlatformClipboardImage() async {
   return null;
 }
 
+Future<Uint8List?> capturePlatformCameraImage() async {
+  return null;
+}
+
 Future<Uint8List> compressPlatformImageBytes(
   Uint8List bytes, {
   int maxDimension = 720,

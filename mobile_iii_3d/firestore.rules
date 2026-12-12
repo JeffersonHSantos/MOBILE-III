@@ -101,6 +101,7 @@ service cloud.firestore {
           )
           && request.resource.data.ownerUid == resource.data.ownerUid
           && request.resource.data.memberUids == resource.data.memberUids
+          && (!('members' in resource.data) || request.resource.data.members == resource.data.members)
         )
         || isValidInviteAcceptance(workspaceId)
         || isMemberLeavingOwnSelf()
@@ -167,6 +168,10 @@ service cloud.firestore {
           && request.resource.data.status in ['APROVADO', 'RECUSADO']
           && request.resource.data.diff(resource.data).affectedKeys()
                .hasOnly(['status', 'clientDecisionAt', 'clientDecisionBy', 'clientDecisionNote'])
+          && (!('clientDecisionBy' in request.resource.data)
+              || (request.resource.data.clientDecisionBy is string && request.resource.data.clientDecisionBy.size() <= 120))
+          && (!('clientDecisionNote' in request.resource.data)
+              || (request.resource.data.clientDecisionNote is string && request.resource.data.clientDecisionNote.size() <= 500))
           && request.resource.data.valorFinal == resource.data.valorFinal
           && request.resource.data.workspaceId == resource.data.workspaceId
         )

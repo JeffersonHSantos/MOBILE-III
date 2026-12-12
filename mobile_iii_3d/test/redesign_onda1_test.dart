@@ -226,7 +226,9 @@ void main() {
 
     expect(find.byKey(const Key('thumb_produto_prod_thumb_test')), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('btn_excluir_produto_prod_thumb_test')));
+    await tester.tap(find.byKey(const Key('menu_acoes_produto_prod_thumb_test')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Excluir do Catálogo'));
     await tester.pumpAndSettle();
     expect(find.text('Excluir Produto do Catálogo?'), findsOneWidget);
     await tester.tap(find.text('Cancelar'));
@@ -235,7 +237,9 @@ void main() {
     var prods = await tester.runAsync(() => DbHelper.getAll('produtos'));
     expect(prods!.any((p) => p['id'] == 'prod_thumb_test'), isTrue);
 
-    await tester.tap(find.byKey(const Key('btn_excluir_produto_prod_thumb_test')));
+    await tester.tap(find.byKey(const Key('menu_acoes_produto_prod_thumb_test')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Excluir do Catálogo'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Excluir'));
     await _pumpUntilLoaded(tester);

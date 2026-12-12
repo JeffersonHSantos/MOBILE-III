@@ -1,0 +1,7 @@
+# Arquivos pesados de fatiamento 3D e backups pessoais com dados sensíveis
+*.gcode
+*backup*.json
+
+# Cache local do Firebase CLI
+.firebase/
+**/.firebase/

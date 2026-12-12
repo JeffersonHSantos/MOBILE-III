@@ -47,11 +47,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
   }
 
   void _onCloudSync() {
-    if (mounted) _carregarProdutos();
+    if (mounted) _carregarProdutos(silent: true);
   }
 
-  Future<void> _carregarProdutos() async {
-    setState(() => _isLoading = true);
+  Future<void> _carregarProdutos({bool silent = false}) async {
+    if (!silent) setState(() => _isLoading = true);
     final validadeDias = await DbHelper.getValidadeOrcamentoPadraoDias();
     final list = await DbHelper.getAll('produtos');
     if (mounted) {
@@ -130,59 +130,258 @@ class _ProductsScreenState extends State<ProductsScreen> {
 
   Future<void> _abrirModalDarEntrada(Map<String, dynamic> produto) async {
     final estoqueAtual = (produto['estoqueProntoUnidades'] as num?)?.toInt() ?? 0;
-    final qtdCtrl = TextEditingController(text: '1');
+    final pecasMesa = ((produto['quantidadePecasNaMesa'] as num?)?.toInt() ?? 1).clamp(1, 9999);
+    final pesoPurgaMesa = (produto['pesoPurgaSuporteGramas'] as num?)?.toDouble() ?? 0.0;
+    final prodId = produto['id']?.toString() ?? '';
+
+    final allProdFils = await DbHelper.getAll('produto_filamentos');
+    final prodFils = allProdFils.where((pf) => pf['produtoId']?.toString() == prodId).toList();
+    final allProdIns = await DbHelper.getAll('produto_insumos');
+    final prodIns = allProdIns.where((pi) => pi['produtoId']?.toString() == prodId).toList();
+    final allFils = await DbHelper.getAll('filamentos');
+    final allIns = await DbHelper.getAll('insumos');
+    if (!mounted) return;
+
+    final extra = _parseFichaExtra(produto);
+    final List<({String filamentoId, double pesoMesa})> receitaFilamentos = [];
+    if (prodFils.isNotEmpty) {
+      for (final pf in prodFils) {
+        final filId = pf['filamentoId']?.toString() ?? '';
+        final peso = (pf['pesoUtilizadoGramas'] as num?)?.toDouble() ?? 0.0;
+        if (filId.isNotEmpty && !filId.startsWith('manual_') && peso > 0) {
+          receitaFilamentos.add((filamentoId: filId, pesoMesa: peso));
+        }
+      }
+    } else if (extra['filamentosSnapshot'] is List) {
+      for (final raw in (extra['filamentosSnapshot'] as List)) {
+        if (raw is! Map) continue;
+        final filId = raw['filamentoId']?.toString() ?? '';
+        final peso = (raw['pesoGramas'] as num?)?.toDouble() ?? 0.0;
+        if (filId.isNotEmpty && !filId.startsWith('manual_') && peso > 0) {
+          receitaFilamentos.add((filamentoId: filId, pesoMesa: peso));
+        }
+      }
+    }
+
+    final List<({String insumoId, int qtdMesa})> receitaInsumos = [];
+    for (final pi in prodIns) {
+      final insId = pi['insumoId']?.toString() ?? '';
+      final q = (pi['quantidadeUtilizada'] as num?)?.toInt() ?? 0;
+      if (insId.isNotEmpty && q > 0) {
+        receitaInsumos.add((insumoId: insId, qtdMesa: q));
+      }
+    }
+
+    final hasReceita = receitaFilamentos.isNotEmpty || receitaInsumos.isNotEmpty;
+    bool darBaixaFilamentos = hasReceita;
+    final qtdCtrl = TextEditingController(text: pecasMesa > 1 ? pecasMesa.toString() : '1');
+
+    Map<String, double> calcBaixaFils(int qtd) {
+      if (qtd <= 0) return {};
+      final fator = qtd / pecasMesa;
+      final Map<String, double> out = {};
+      bool purgaAplicada = false;
+      for (final r in receitaFilamentos) {
+        double pesoSlot = r.pesoMesa;
+        if (!purgaAplicada && pesoPurgaMesa > 0) {
+          pesoSlot += pesoPurgaMesa;
+          purgaAplicada = true;
+        }
+        final desconto = pesoSlot * fator;
+        if (desconto > 0) {
+          out[r.filamentoId] = (out[r.filamentoId] ?? 0.0) + desconto;
+        }
+      }
+      return out;
+    }
+
+    Map<String, int> calcBaixaIns(int qtd) {
+      if (qtd <= 0) return {};
+      final fator = qtd / pecasMesa;
+      final Map<String, int> out = {};
+      for (final r in receitaInsumos) {
+        final q = (r.qtdMesa * fator).round();
+        if (q > 0) {
+          out[r.insumoId] = (out[r.insumoId] ?? 0) + q;
+        }
+      }
+      return out;
+    }
 
     await showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Dar Entrada • ${produto['nome'] ?? 'Produto'}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Saldo atual em prateleira: $estoqueAtual un',
-              style: TextStyle(fontSize: 12, color: ctx.appTextSecondary),
-            ),
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: qtdCtrl,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
-                labelText: 'Quantidade para adicionar ao estoque',
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) {
+          final qtdAtual = int.tryParse(qtdCtrl.text.trim()) ?? 0;
+          final mapaFils = calcBaixaFils(qtdAtual);
+          final mapaIns = calcBaixaIns(qtdAtual);
+          final totalG = mapaFils.values.fold<double>(0.0, (s, g) => s + g);
+
+          return AlertDialog(
+            title: Text('Dar Entrada • ${produto['nome'] ?? 'Produto'}'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Saldo atual em prateleira: $estoqueAtual un',
+                    style: TextStyle(fontSize: 12, color: context.appTextSecondary),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    key: const Key('input_dar_entrada_qtd'),
+                    controller: qtdCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Quantidade para adicionar ao estoque',
+                    ),
+                    onChanged: (_) => setDlgState(() {}),
+                  ),
+                  if (pecasMesa > 1) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        ActionChip(
+                          label: Text('1 mesa ($pecasMesa un)', style: const TextStyle(fontSize: 11.5)),
+                          onPressed: () => setDlgState(() => qtdCtrl.text = pecasMesa.toString()),
+                        ),
+                        ActionChip(
+                          label: const Text('+1 un', style: TextStyle(fontSize: 11.5)),
+                          onPressed: () => setDlgState(() => qtdCtrl.text = '1'),
+                        ),
+                      ],
+                    ),
+                  ],
+                  if (hasReceita) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(8, 4, 10, 8),
+                      decoration: BoxDecoration(
+                        color: context.appTint(AppColors.primary, lightAlpha: 0.06, darkAlpha: 0.14),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: context.appTintBorder(AppColors.primary, lightAlpha: 0.25, darkAlpha: 0.38),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Material(
+                            type: MaterialType.transparency,
+                            child: CheckboxListTile(
+                              key: const Key('chk_baixa_filamento_entrada_catalogo'),
+                              value: darBaixaFilamentos,
+                              onChanged: (v) => setDlgState(() => darBaixaFilamentos = v ?? false),
+                              contentPadding: EdgeInsets.zero,
+                              dense: true,
+                              controlAffinity: ListTileControlAffinity.leading,
+                              title: const Text(
+                                'Dar baixa proporcional nos filamentos do estoque',
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                              ),
+                              subtitle: Text(
+                                darBaixaFilamentos && totalG > 0
+                                    ? 'Abaterá -${totalG.toStringAsFixed(2)}g dos carretéis vinculados'
+                                    : 'Apenas ajusta o estoque de prateleira sem abater filamentos.',
+                                style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
+                              ),
+                            ),
+                          ),
+                          if (darBaixaFilamentos && mapaFils.isNotEmpty)
+                            for (final entry in mapaFils.entries)
+                              Builder(
+                                builder: (_) {
+                                  final m = allFils.where((f) => f['id'] == entry.key);
+                                  final f = m.isNotEmpty ? m.first : null;
+                                  final label = f != null
+                                      ? '${f['marca']} - ${f['corNome']}'
+                                      : 'Filamento';
+                                  return Padding(
+                                    padding: const EdgeInsets.only(left: 10, top: 2),
+                                    child: Text(
+                                      '• $label: -${entry.value.toStringAsFixed(2)}g',
+                                      style: const TextStyle(fontSize: 11.5),
+                                    ),
+                                  );
+                                },
+                              ),
+                          if (darBaixaFilamentos && mapaIns.isNotEmpty)
+                            for (final entry in mapaIns.entries)
+                              Builder(
+                                builder: (_) {
+                                  final m = allIns.where((i) => i['id'] == entry.key);
+                                  final ins = m.isNotEmpty ? m.first : null;
+                                  return Padding(
+                                    padding: const EdgeInsets.only(left: 10, top: 2),
+                                    child: Text(
+                                      '• ${ins?['nome'] ?? 'Insumo'}: -${entry.value} un',
+                                      style: const TextStyle(fontSize: 11.5),
+                                    ),
+                                  );
+                                },
+                              ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
-          ),
-          ElevatedButton.icon(
-            onPressed: () async {
-              final qtd = int.tryParse(qtdCtrl.text.trim()) ?? 0;
-              if (qtd <= 0) return;
-              await _ajustarEstoquePronto(produto, qtd);
-              if (!ctx.mounted) return;
-              Navigator.pop(ctx);
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text('+$qtd un adicionadas ao estoque de "${produto['nome']}"!'),
-                    backgroundColor: const Color(0xFF16A34A),
-                  ),
-                );
-              }
-            },
-            icon: const Icon(Icons.add_box_rounded, size: 18),
-            label: const Text('Confirmar Entrada'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF16A34A),
-              foregroundColor: Colors.white,
-            ),
-          ),
-        ],
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancelar'),
+              ),
+              ElevatedButton.icon(
+                key: const Key('btn_confirmar_entrada_catalogo'),
+                onPressed: () async {
+                  final qtd = int.tryParse(qtdCtrl.text.trim()) ?? 0;
+                  if (qtd <= 0) return;
+                  await _ajustarEstoquePronto(produto, qtd);
+                  double totalBaixado = 0.0;
+                  if (darBaixaFilamentos) {
+                    for (final entry in calcBaixaFils(qtd).entries) {
+                      await DbHelper.darBaixaEstoqueFilamento(
+                        filamentoId: entry.key,
+                        pesoGramas: entry.value,
+                      );
+                      totalBaixado += entry.value;
+                    }
+                    for (final entry in calcBaixaIns(qtd).entries) {
+                      await DbHelper.darBaixaEstoqueInsumo(
+                        insumoId: entry.key,
+                        quantidade: entry.value,
+                      );
+                    }
+                    CloudSyncService.dataVersion.value++;
+                  }
+                  if (!ctx.mounted) return;
+                  Navigator.pop(ctx);
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          totalBaixado > 0
+                              ? '+$qtd un adicionadas a "${produto['nome']}" (-${totalBaixado.toStringAsFixed(2)}g de filamento)! '
+                              : '+$qtd un adicionadas ao estoque de "${produto['nome']}"!',
+                        ),
+                        backgroundColor: const Color(0xFF16A34A),
+                      ),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.add_box_rounded, size: 18),
+                label: const Text('Confirmar Entrada'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF16A34A),
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -435,6 +634,14 @@ class _ProductsScreenState extends State<ProductsScreen> {
     );
   }
 
+  /// Remove gramaturas de lote (ex.: "150.66g") para exibição limpa ao cliente no catálogo unitário.
+  String _limparPesosLoteMateriais(String raw) {
+    return raw
+        .replaceAll(RegExp(r'\s+\d+(?:[.,]\d+)?\s*g\b', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\s{2,}'), ' ')
+        .trim();
+  }
+
   Future<void> _enviarOrcamentoDoCatalogo(Map<String, dynamic> produto) async {
     final extra = _parseFichaExtra(produto);
     final isKit = extra['isKit'] == true;
@@ -445,11 +652,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
         : null;
     final thumbBytes = _decodeThumbnail(extra);
     final pecas = ((produto['quantidadePecasNaMesa'] as num?)?.toInt() ?? 1).clamp(1, 9999);
+    final estoque = (produto['estoqueProntoUnidades'] as num?)?.toInt() ?? 0;
     final precoUnit = (produto['precoVendaSugerido'] as num?)?.toDouble() ?? 0.0;
-    final valorMesa = isKit
-        ? precoUnit
-        : ((extra['valorMesaTotal'] as num?)?.toDouble() ??
-            (pecas > 1 ? precoUnit * pecas : precoUnit));
+    // Itens do catálogo sempre compartilham o valor unitário do item (ou do conjunto),
+    // nunca multiplicado pela quantidade do lote de impressão na mesa!
+    final valorCompartilhado = precoUnit;
 
     String materiaisResumo = (extra['resumoMateriais'] ?? '').toString().trim();
     if (materiaisResumo.isEmpty) {
@@ -464,34 +671,47 @@ class _ProductsScreenState extends State<ProductsScreen> {
           final match = allFils.where((f) => f['id']?.toString() == pf['filamentoId']?.toString());
           if (match.isNotEmpty) {
             final f = match.first;
-            final g = (pf['pesoUtilizadoGramas'] as num?)?.toDouble() ?? 0.0;
-            parts.add('${f['marca']} - ${f['corNome']} (${f['material']}) ${g.toStringAsFixed(2)}g');
+            if (!isKit && pecas > 1) {
+              parts.add('${f['marca']} - ${f['corNome']} (${f['material']})');
+            } else {
+              final g = (pf['pesoUtilizadoGramas'] as num?)?.toDouble() ?? 0.0;
+              parts.add('${f['marca']} - ${f['corNome']} (${f['material']}) ${g.toStringAsFixed(2)}g');
+            }
           }
         }
         materiaisResumo = parts.join(', ');
       }
+    } else if (!isKit && pecas > 1) {
+      materiaisResumo = _limparPesosLoteMateriais(materiaisResumo);
     }
 
     if (!mounted) return;
     final validadeDias = _validadePadraoDias;
     final nomeProjeto = (produto['nome'] ?? 'Projeto 3D').toString();
-    final tempoMin = (produto['tempoImpressaoMinutos'] as num?)?.toInt() ?? 0;
+    final tempoMesa = (produto['tempoImpressaoMinutos'] as num?)?.toInt() ?? 0;
+    final tempoExibido = (!isKit && pecas > 1 && tempoMesa > 0)
+        ? (tempoMesa / pecas).round().clamp(1, 999999)
+        : tempoMesa;
+
     final exportData = QuoteExportData(
       projeto: nomeProjeto,
       materiaisResumo: materiaisResumo,
-      tempoMinutos: tempoMin,
-      valorFinal: valorMesa,
-      valorOriginalSemDesconto: (isKit && valorOriginalSoma != null && valorOriginalSoma > valorMesa + 0.01)
-          ? valorOriginalSoma
-          : null,
+      tempoMinutos: tempoExibido,
+      valorFinal: valorCompartilhado,
+      valorOriginalSemDesconto:
+          (isKit && valorOriginalSoma != null && valorOriginalSoma > valorCompartilhado + 0.01)
+              ? valorOriginalSoma
+              : null,
       kitItems: kitItems,
       canalNome: (extra['canalNome'] ?? 'Venda Direta').toString(),
       formaPagamento: (extra['formaPagamento'] ?? 'Pix').toString(),
       validadeDias: validadeDias,
-      quantidadePecas: pecas,
-      valorUnitario: pecas > 1 ? (valorMesa / pecas) : null,
+      quantidadePecas: 1,
+      valorUnitario: null,
       alturaMm: tech?.maxHeightMm,
       thumbnailBytes: thumbBytes,
+      isCatalogItem: true,
+      estoqueDisponivel: estoque,
     );
 
     await QuoteExportService.showExportBottomSheet(
@@ -509,16 +729,16 @@ class _ProductsScreenState extends State<ProductsScreen> {
           'formaPagamentoId': 'fp_1',
           'dataCriacao': DateTime.now().toIso8601String(),
           'dataValidade': DateTime.now().add(Duration(days: validadeDias)).toIso8601String(),
-          'valorTotal': valorMesa,
+          'valorTotal': valorCompartilhado,
           'descontoAplicado': (isKit && valorOriginalSoma != null)
-              ? (valorOriginalSoma - valorMesa).clamp(0.0, valorOriginalSoma)
+              ? (valorOriginalSoma - valorCompartilhado).clamp(0.0, valorOriginalSoma)
               : 0.0,
           'valorJaPago': 0.0,
           'statusOrcamento': 'PENDENTE',
           'statusProducao': 'ORCAMENTO',
           'statusPagamento': 'PENDENTE',
           'observacoes':
-              'Item: $nomeProjeto | ${materiaisResumo.isNotEmpty ? "Filamentos: $materiaisResumo | " : ""}Tempo: $tempoMin min',
+              'Item: $nomeProjeto | Estoque: $estoque un | ${materiaisResumo.isNotEmpty ? "Filamentos: $materiaisResumo | " : ""}Tempo: $tempoExibido min',
           if (ImagePasteService.encodeBase64IfValid(thumbBytes) != null)
             'thumbnailBase64': ImagePasteService.encodeBase64IfValid(thumbBytes),
         });
@@ -526,6 +746,151 @@ class _ProductsScreenState extends State<ProductsScreen> {
         return exportData.copyWith(vendaId: vendaId, codigoOrcamento: codigo);
       },
     );
+  }
+
+  Future<void> _renomearProduto(Map<String, dynamic> produto) async {
+    final nomeAtual = (produto['nome'] ?? '').toString();
+    final nomeCtrl = TextEditingController(text: nomeAtual);
+    String? erro;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) {
+          Future<void> salvar() async {
+            final novoNome = nomeCtrl.text.trim();
+            if (novoNome.isEmpty) {
+              setDlgState(() => erro = 'Informe um nome para o item.');
+              return;
+            }
+            final prodId = produto['id']?.toString() ?? '';
+            final updated = Map<String, dynamic>.from(produto);
+            updated['nome'] = novoNome;
+            await DbHelper.update('produtos', updated, prodId);
+
+            // Mantém o nome sincronizado em Conjuntos/Kits que contenham esta peça
+            for (final outro in _produtos) {
+              if (outro['id']?.toString() == prodId) continue;
+              final extraOutro = _parseFichaExtra(outro);
+              if (extraOutro['isKit'] != true) continue;
+              final rawItems = extraOutro['kitItems'];
+              if (rawItems is! List) continue;
+              bool alterouKit = false;
+              final novosItens = <Map<String, dynamic>>[];
+              for (final raw in rawItems) {
+                if (raw is! Map) continue;
+                final m = Map<String, dynamic>.from(raw);
+                if (m['produtoId']?.toString() == prodId) {
+                  m['nome'] = novoNome;
+                  alterouKit = true;
+                }
+                novosItens.add(m);
+              }
+              if (alterouKit) {
+                final updatedExtra = Map<String, dynamic>.from(extraOutro);
+                updatedExtra['kitItems'] = novosItens;
+                updatedExtra['resumoMateriais'] =
+                    'Conjunto: ${novosItens.map((i) => "${i['quantidade'] ?? 1}x ${i['nome']}").join(" + ")}';
+                final kitUpdated = Map<String, dynamic>.from(outro);
+                kitUpdated['fichaTecnicaJson'] = jsonEncode(updatedExtra);
+                await DbHelper.update('produtos', kitUpdated, outro['id'].toString());
+              }
+            }
+
+            CloudSyncService.dataVersion.value++;
+            await _carregarProdutos(silent: true);
+            if (!ctx.mounted) return;
+            Navigator.pop(ctx);
+            if (mounted) {
+              ScaffoldMessenger.of(this.context).showSnackBar(
+                SnackBar(
+                  content: Text('Nome atualizado para "$novoNome"!'),
+                  backgroundColor: AppColors.success,
+                ),
+              );
+            }
+          }
+
+          return AlertDialog(
+            title: const Row(
+              children: [
+                Icon(Icons.drive_file_rename_outline_rounded, color: AppColors.primary),
+                SizedBox(width: 8),
+                Expanded(child: Text('Renomear Item do Catálogo')),
+              ],
+            ),
+            content: TextFormField(
+              key: const Key('input_novo_nome_produto'),
+              controller: nomeCtrl,
+              autofocus: true,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: InputDecoration(
+                labelText: 'Nome do produto',
+                errorText: erro,
+                prefixIcon: const Icon(Icons.label_outline_rounded),
+              ),
+              onChanged: (_) {
+                if (erro != null) setDlgState(() => erro = null);
+              },
+              onFieldSubmitted: (_) => salvar(),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancelar'),
+              ),
+              ElevatedButton.icon(
+                key: const Key('btn_confirmar_renomear_produto'),
+                onPressed: salvar,
+                icon: const Icon(Icons.check_rounded, size: 18),
+                label: const Text('Salvar Nome'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _escolherFotoRapidaProduto(Map<String, dynamic> produto) async {
+    final choice = await showPhotoSourceChooser(
+      context,
+      title: 'Foto • ${produto['nome'] ?? 'Produto'}',
+      showPasteOption: true,
+    );
+    if (choice == null || !mounted) return;
+
+    Uint8List? bytes;
+    if (choice == 'CAMERA') {
+      bytes = await ImagePasteService.captureImageFromCamera();
+    } else if (choice == 'GALLERY') {
+      bytes = await ImagePasteService.pickImageFromGallery();
+    } else if (choice == 'PASTE') {
+      bytes = await ImagePasteService.pasteImageFromClipboard();
+    }
+    if (bytes == null || bytes.isEmpty || !mounted) return;
+
+    final extra = _parseFichaExtra(produto);
+    final updatedExtra = Map<String, dynamic>.from(extra);
+    final encoded = ImagePasteService.encodeBase64IfValid(bytes);
+    if (encoded == null) return;
+    updatedExtra['thumbnailBase64'] = encoded;
+    final updatedProd = Map<String, dynamic>.from(produto);
+    updatedProd['fichaTecnicaJson'] = jsonEncode(updatedExtra);
+    await DbHelper.update('produtos', updatedProd, produto['id']);
+    await _carregarProdutos(silent: true);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Foto do produto salva no catálogo!'),
+          backgroundColor: AppColors.success,
+        ),
+      );
+    }
   }
 
   Future<void> _editarFotoProduto(Map<String, dynamic> produto) async {
@@ -776,18 +1141,48 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                             ),
                                           ),
                                           const SizedBox(width: 12),
+                                        ] else ...[
+                                          InkWell(
+                                            key: Key('btn_placeholder_foto_${p['id']}'),
+                                            onTap: () => _escolherFotoRapidaProduto(p),
+                                            borderRadius: BorderRadius.circular(12),
+                                            child: Container(
+                                              width: 52,
+                                              height: 52,
+                                              decoration: BoxDecoration(
+                                                color: context.appTint(AppColors.primary, lightAlpha: 0.08, darkAlpha: 0.16),
+                                                borderRadius: BorderRadius.circular(12),
+                                                border: Border.all(color: context.appBorder),
+                                              ),
+                                              child: Icon(
+                                                Icons.add_a_photo_outlined,
+                                                size: 21,
+                                                color: context.appPrimary,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 12),
                                         ],
                                         Expanded(
                                           child: Column(
                                             crossAxisAlignment: CrossAxisAlignment.start,
                                             children: [
                                               Row(
-                                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                                crossAxisAlignment: CrossAxisAlignment.center,
                                                 children: [
                                                   Expanded(
-                                                    child: Text(
-                                                      p['nome'] ?? 'Produto',
-                                                      style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+                                                    child: InkWell(
+                                                      onTap: () => _renomearProduto(p),
+                                                      borderRadius: BorderRadius.circular(6),
+                                                      child: Text(
+                                                        p['nome'] ?? 'Produto',
+                                                        style: const TextStyle(
+                                                          fontWeight: FontWeight.w800,
+                                                          fontSize: 16,
+                                                        ),
+                                                        maxLines: 2,
+                                                        overflow: TextOverflow.ellipsis,
+                                                      ),
                                                     ),
                                                   ),
                                                   const SizedBox(width: 8),
@@ -802,6 +1197,96 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                                         color: context.appPrimary,
                                                       ),
                                                     ),
+                                                  ),
+                                                  PopupMenuButton<String>(
+                                                    key: Key('menu_acoes_produto_${p['id']}'),
+                                                    tooltip: 'Mais opções',
+                                                    padding: EdgeInsets.zero,
+                                                    icon: Icon(
+                                                      Icons.more_vert_rounded,
+                                                      color: context.appTextSecondary,
+                                                    ),
+                                                    onSelected: (acao) {
+                                                      switch (acao) {
+                                                        case 'renomear':
+                                                          _renomearProduto(p);
+                                                          break;
+                                                        case 'foto':
+                                                          _editarFotoProduto(p);
+                                                          break;
+                                                        case 'precificar':
+                                                          _reabrirNaPrecificacao(p);
+                                                          break;
+                                                        case 'editar_kit':
+                                                          _abrirMontarConjunto(existingKit: p);
+                                                          break;
+                                                        case 'etiqueta':
+                                                          _mostrarEtiquetaCodigoBarras(p);
+                                                          break;
+                                                        case 'excluir':
+                                                          _excluirProduto(p);
+                                                          break;
+                                                      }
+                                                    },
+                                                    itemBuilder: (ctx) => [
+                                                      const PopupMenuItem(
+                                                        value: 'renomear',
+                                                        child: ListTile(
+                                                          dense: true,
+                                                          contentPadding: EdgeInsets.zero,
+                                                          leading: Icon(Icons.drive_file_rename_outline_rounded, size: 20),
+                                                          title: Text('Renomear'),
+                                                        ),
+                                                      ),
+                                                      PopupMenuItem(
+                                                        value: 'foto',
+                                                        child: ListTile(
+                                                          dense: true,
+                                                          contentPadding: EdgeInsets.zero,
+                                                          leading: const Icon(Icons.add_a_photo_outlined, size: 20),
+                                                          title: Text(thumbBytes != null ? 'Trocar Foto' : 'Adicionar Foto'),
+                                                        ),
+                                                      ),
+                                                      if (isKit)
+                                                        const PopupMenuItem(
+                                                          value: 'editar_kit',
+                                                          child: ListTile(
+                                                            dense: true,
+                                                            contentPadding: EdgeInsets.zero,
+                                                            leading: Icon(Icons.edit_outlined, size: 20),
+                                                            title: Text('Editar Conjunto'),
+                                                          ),
+                                                        )
+                                                      else
+                                                        const PopupMenuItem(
+                                                          value: 'precificar',
+                                                          child: ListTile(
+                                                            dense: true,
+                                                            contentPadding: EdgeInsets.zero,
+                                                            leading: Icon(Icons.calculate_outlined, size: 20),
+                                                            title: Text('Reabrir na Precificação'),
+                                                          ),
+                                                        ),
+                                                      const PopupMenuItem(
+                                                        value: 'etiqueta',
+                                                        child: ListTile(
+                                                          dense: true,
+                                                          contentPadding: EdgeInsets.zero,
+                                                          leading: Icon(Icons.qr_code_2_rounded, size: 20),
+                                                          title: Text('Etiqueta / Código de Barras'),
+                                                        ),
+                                                      ),
+                                                      const PopupMenuDivider(),
+                                                      const PopupMenuItem(
+                                                        value: 'excluir',
+                                                        child: ListTile(
+                                                          dense: true,
+                                                          contentPadding: EdgeInsets.zero,
+                                                          leading: Icon(Icons.delete_outline_rounded, size: 20, color: AppColors.danger),
+                                                          title: Text('Excluir do Catálogo', style: TextStyle(color: AppColors.danger)),
+                                                        ),
+                                                      ),
+                                                    ],
                                                   ),
                                                 ],
                                               ),
@@ -919,7 +1404,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                           runSpacing: 6,
                                           crossAxisAlignment: WrapCrossAlignment.center,
                                           children: [
-                                            if (isKit) ...[
+                                            if (isKit)
                                               ElevatedButton.icon(
                                                 key: Key('btn_vender_kit_${p['id']}'),
                                                 onPressed: () => _venderConjunto(p),
@@ -930,14 +1415,8 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                                   foregroundColor: Colors.white,
                                                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                                 ),
-                                              ),
-                                              OutlinedButton.icon(
-                                                key: Key('btn_editar_kit_${p['id']}'),
-                                                onPressed: () => _abrirMontarConjunto(existingKit: p),
-                                                icon: const Icon(Icons.edit_outlined, size: 17),
-                                                label: const Text('Editar Conjunto'),
-                                              ),
-                                            ] else ...[
+                                              )
+                                            else ...[
                                               ElevatedButton.icon(
                                                 onPressed: () => _abrirModalDarEntrada(p),
                                                 icon: const Icon(Icons.add_box_outlined, size: 17),
@@ -960,34 +1439,10 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                               ),
                                             ],
                                             OutlinedButton.icon(
-                                              key: Key('btn_foto_produto_${p['id']}'),
-                                              onPressed: () => _editarFotoProduto(p),
-                                              icon: const Icon(Icons.add_a_photo_outlined, size: 17),
-                                              label: Text(thumbBytes != null ? 'Trocar Foto' : 'Foto'),
-                                            ),
-                                            OutlinedButton.icon(
                                               key: Key('btn_enviar_orcamento_${p['id']}'),
                                               onPressed: () => _enviarOrcamentoDoCatalogo(p),
                                               icon: const Icon(Icons.share_rounded, size: 17),
-                                              label: const Text('Enviar Orçamento'),
-                                            ),
-                                            if (!isKit)
-                                              OutlinedButton.icon(
-                                                key: Key('btn_reabrir_precificacao_${p['id']}'),
-                                                onPressed: () => _reabrirNaPrecificacao(p),
-                                                icon: const Icon(Icons.calculate_outlined, size: 17),
-                                                label: const Text('Precificar'),
-                                              ),
-                                            OutlinedButton.icon(
-                                              onPressed: () => _mostrarEtiquetaCodigoBarras(p),
-                                              icon: const Icon(Icons.qr_code_2_rounded, size: 18),
-                                              label: const Text('Etiqueta'),
-                                            ),
-                                            IconButton(
-                                              key: Key('btn_excluir_produto_${p['id']}'),
-                                              tooltip: 'Excluir produto',
-                                              icon: const Icon(Icons.delete_outline, color: AppColors.danger),
-                                              onPressed: () => _excluirProduto(p),
+                                              label: const Text('Compartilhar'),
                                             ),
                                           ],
                                         ),

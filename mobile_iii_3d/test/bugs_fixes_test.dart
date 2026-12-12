@@ -684,11 +684,13 @@ void main() {
     Navigator.of(tester.element(find.text('Exportar Orçamento ao Cliente'))).pop();
     await tester.pumpAndSettle();
 
-    // Reabrir na Precificação carrega receita e ficha técnica de volta
+    // Reabrir na Precificação pelo menu ⋮ carrega receita e ficha técnica de volta
     PricingDraftState.reset();
-    final btnPrecificar = find.byKey(const Key('btn_reabrir_precificacao_prod_ficha_test'));
-    await tester.ensureVisible(btnPrecificar);
-    await tester.tap(btnPrecificar);
+    final menuBtn = find.byKey(const Key('menu_acoes_produto_prod_ficha_test'));
+    await tester.ensureVisible(menuBtn);
+    await tester.tap(menuBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reabrir na Precificação'));
     for (int i = 0; i < 20; i++) {
       await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 50)));
       await tester.pump();

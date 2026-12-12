@@ -39,6 +39,16 @@ class ImagePasteService {
     return compressForStorage(bytes);
   }
 
+  /// Abre a câmera do dispositivo (PWA/Web via capture="environment", com fallback seguro para seletor de imagem).
+  static Future<Uint8List?> captureImageFromCamera() async {
+    if (kIsWeb) {
+      final bytes = await capturePlatformCameraImage();
+      if (bytes == null || bytes.isEmpty) return null;
+      return compressForStorage(bytes);
+    }
+    return pickImageFromGallery();
+  }
+
   /// Abre seletor de imagem do dispositivo/galeria e comprime automaticamente.
   static Future<Uint8List?> pickImageFromGallery() async {
     final files = await FilePicker.pickFiles(type: FileType.image);

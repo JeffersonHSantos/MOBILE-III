@@ -60,7 +60,7 @@ class _LoginScreenState extends State<LoginScreen> {
               backgroundColor: isPendingLink
                   ? const Color(0xFFD97706)
                   : const Color(0xFFDC2626),
-              duration: Duration(seconds: isPendingLink ? 7 : 4),
+              duration: Duration(seconds: isPendingLink ? 4 : 3),
             ),
           );
         });
@@ -187,7 +187,7 @@ class _LoginScreenState extends State<LoginScreen> {
           SnackBar(
             content: Text('Redirecionando para autenticação com $providerName...'),
             backgroundColor: const Color(0xFF4F46E5),
-            duration: const Duration(seconds: 4),
+            duration: const Duration(seconds: 3),
           ),
         );
         return;
@@ -210,7 +210,7 @@ class _LoginScreenState extends State<LoginScreen> {
             backgroundColor: isPendingLink
                 ? const Color(0xFFD97706)
                 : const Color(0xFFDC2626),
-            duration: Duration(seconds: isPendingLink ? 7 : 4),
+            duration: Duration(seconds: isPendingLink ? 4 : 3),
           ),
         );
         return;

@@ -68,6 +68,8 @@ class PublicQuoteData {
   final Uint8List? empresaLogoBytes;
   final String? empresaWhatsApp;
   final List<Map<String, String>> empresaRedes;
+  final bool isCatalogItem;
+  final int? estoqueDisponivel;
 
   const PublicQuoteData({
     this.id,
@@ -97,9 +99,12 @@ class PublicQuoteData {
     this.empresaLogoBytes,
     this.empresaWhatsApp,
     this.empresaRedes = const [],
+    this.isCatalogItem = false,
+    this.estoqueDisponivel,
   });
 
   bool get isInteractive => id != null && id!.isNotEmpty;
+  bool get isSingleCatalogOffer => isCatalogItem && kitItems.isEmpty;
 
   bool get isExpired {
     if (status == 'EXPIRADO') return true;
@@ -167,6 +172,8 @@ class PublicQuoteData {
       empresaLogoBytes: empresaLogoBytes,
       empresaWhatsApp: empresaWhatsApp,
       empresaRedes: empresaRedes,
+      isCatalogItem: isCatalogItem,
+      estoqueDisponivel: estoqueDisponivel,
     );
   }
 
@@ -236,6 +243,8 @@ class PublicQuoteData {
       empresaLogoBytes: ImagePasteService.decodeBase64Safe(map['empresaLogoBase64']),
       empresaWhatsApp: map['empresaWhatsApp']?.toString(),
       empresaRedes: redes,
+      isCatalogItem: map['isCatalogItem'] == true,
+      estoqueDisponivel: (map['estoqueDisponivel'] as num?)?.toInt(),
     );
   }
 
@@ -253,18 +262,22 @@ class PublicQuoteData {
       if (projeto.isEmpty || valor == null) return null;
 
       final qtd = ((map['q'] as num?)?.toInt() ?? 1).clamp(1, 9999);
+      final isCat = map['cat'] == 1 || map['cat'] == true;
+      final est = (map['est'] as num?)?.toInt();
       return PublicQuoteData(
         projeto: projeto,
         materiaisResumo: (map['m'] ?? '').toString().trim(),
         pesoGramas: (map['g'] as num?)?.toDouble(),
         tempoMinutos: (map['t'] as num?)?.toInt() ?? 0,
         valorFinal: valor,
-        quantidadePecas: qtd,
-        valorUnitario: (map['vu'] as num?)?.toDouble(),
+        quantidadePecas: isCat ? 1 : qtd,
+        valorUnitario: isCat ? null : (map['vu'] as num?)?.toDouble(),
         alturaMm: (map['h'] as num?)?.toDouble(),
         formaPagamento: (map['fp'] ?? 'Pix').toString().trim(),
         validadeDias: ((map['val'] as num?)?.toInt() ?? 15).clamp(1, 365),
         expiresAt: _parseDate(map['exp']),
+        isCatalogItem: isCat,
+        estoqueDisponivel: est,
       );
     } catch (_) {
       return null;
@@ -348,6 +361,8 @@ class PublicQuoteService {
     String? clienteNome,
     String? existingPublicQuoteId,
     String initialStatus = 'PENDENTE',
+    bool isCatalogItem = false,
+    int? estoqueDisponivel,
   }) async {
     final wsId = CloudSyncService.activeWorkspaceId;
     final uid = CloudSyncService.activeUid;
@@ -405,10 +420,14 @@ class PublicQuoteService {
           'valorOriginalSemDesconto': double.parse(valorOriginalSemDesconto.toStringAsFixed(2)),
         if (kitItems.isNotEmpty)
           'kitItems': kitItems.map((e) => e.toMap()).toList(),
-        'quantidadePecas': quantidadePecas.clamp(1, 9999),
-        'valorUnitario': (valorUnitario != null && quantidadePecas > 1)
-            ? double.parse(valorUnitario.toStringAsFixed(2))
-            : null,
+        'quantidadePecas': (isCatalogItem && kitItems.isEmpty) ? 1 : quantidadePecas.clamp(1, 9999),
+        'valorUnitario': (isCatalogItem && kitItems.isEmpty)
+            ? null
+            : ((valorUnitario != null && quantidadePecas > 1)
+                ? double.parse(valorUnitario.toStringAsFixed(2))
+                : null),
+        if (isCatalogItem) 'isCatalogItem': true,
+        'estoqueDisponivel': ?estoqueDisponivel,
         'alturaMm': (alturaMm != null && alturaMm > 0) ? double.parse(alturaMm.toStringAsFixed(1)) : null,
         'canalNome': canalNome,
         'formaPagamento': formaPagamento,

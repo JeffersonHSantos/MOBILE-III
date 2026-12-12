@@ -117,7 +117,9 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
   }
 
   Future<void> _abrirWhatsApp(PublicQuoteData quote) async {
-    final qtdTxt = quote.quantidadePecas > 1 ? ' (${quote.quantidadePecas} un)' : '';
+    final qtdTxt = (!quote.isSingleCatalogOffer && quote.quantidadePecas > 1)
+        ? ' (${quote.quantidadePecas} un)'
+        : '';
     final codTxt = (quote.codigoOrcamento != null && quote.codigoOrcamento!.isNotEmpty)
         ? ' (${quote.codigoOrcamento})'
         : '';
@@ -214,6 +216,8 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
       thumbnailBytes: quote.thumbnailBytes,
       codigoOrcamento: quote.codigoOrcamento,
       clienteNome: quote.clienteNome,
+      isCatalogItem: quote.isCatalogItem,
+      estoqueDisponivel: quote.estoqueDisponivel,
     );
 
     await QuoteExportService.exportPdf(
@@ -442,8 +446,11 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
   }
 
   Widget _buildProposalBody(BuildContext context, PublicQuoteData quote, String companyName) {
-    final unitValue = quote.valorUnitario ??
-        (quote.quantidadePecas > 1 ? quote.valorFinal / quote.quantidadePecas : null);
+    final isCatalogSingle = quote.isSingleCatalogOffer;
+    final unitValue = isCatalogSingle
+        ? null
+        : (quote.valorUnitario ??
+            (quote.quantidadePecas > 1 ? quote.valorFinal / quote.quantidadePecas : null));
     final createdAt = quote.createdAt ?? DateTime.now();
     final expiresAt = quote.expiresAt ?? createdAt.add(Duration(days: quote.validadeDias));
     final dateFmt = DateFormat('dd/MM/yyyy');
@@ -461,18 +468,73 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
           : ('Aguardando Aprovação', AppColors.warningDark, Icons.hourglass_top_rounded),
     };
 
+    final int? estDisp = quote.estoqueDisponivel;
+    final ({String label, Color color, IconData icon, String tileValue, String tileSub})? stockInfo =
+        estDisp == null
+            ? null
+            : estDisp <= 0
+                ? (
+                    label: 'Sob encomenda',
+                    color: AppColors.info,
+                    icon: Icons.schedule_rounded,
+                    tileValue: 'Sob encomenda',
+                    tileSub: 'Produzido após confirmação',
+                  )
+                : estDisp == 1
+                    ? (
+                        label: 'Última unidade em estoque!',
+                        color: AppColors.warningDark,
+                        icon: Icons.warning_amber_rounded,
+                        tileValue: '1 unidade',
+                        tileSub: 'Última unidade disponível!',
+                      )
+                    : estDisp <= 3
+                        ? (
+                            label: 'Últimas $estDisp un em estoque!',
+                            color: AppColors.warningDark,
+                            icon: Icons.warning_amber_rounded,
+                            tileValue: '$estDisp unidades',
+                            tileSub: 'Restam poucas unidades!',
+                          )
+                        : (
+                            label: 'Em estoque: $estDisp un',
+                            color: AppColors.success,
+                            icon: Icons.inventory_2_rounded,
+                            tileValue: '$estDisp unidades',
+                            tileSub: 'Disponível para pronta entrega',
+                          );
+
     final specItems = <_SpecTileData>[
-      _SpecTileData(
-        icon: Icons.layers_rounded,
-        color: AppColors.primary,
-        label: 'Quantidade',
-        value: quote.quantidadePecas > 1
-            ? '${quote.quantidadePecas} unidades'
-            : '1 unidade',
-        subValue: (quote.quantidadePecas > 1 && unitValue != null)
-            ? '${_currency.format(unitValue)} / un'
-            : null,
-      ),
+      if (isCatalogSingle) ...[
+        if (stockInfo != null)
+          _SpecTileData(
+            icon: stockInfo.icon,
+            color: stockInfo.color,
+            label: 'Estoque Disponível',
+            value: stockInfo.tileValue,
+            subValue: stockInfo.tileSub,
+          ),
+      ] else ...[
+        _SpecTileData(
+          icon: Icons.layers_rounded,
+          color: AppColors.primary,
+          label: 'Quantidade',
+          value: quote.quantidadePecas > 1
+              ? '${quote.quantidadePecas} unidades'
+              : '1 unidade',
+          subValue: (quote.quantidadePecas > 1 && unitValue != null)
+              ? '${_currency.format(unitValue)} / un'
+              : null,
+        ),
+        if (stockInfo != null)
+          _SpecTileData(
+            icon: stockInfo.icon,
+            color: stockInfo.color,
+            label: 'Estoque Disponível',
+            value: stockInfo.tileValue,
+            subValue: stockInfo.tileSub,
+          ),
+      ],
       _SpecTileData(
         icon: Icons.palette_outlined,
         color: AppColors.cyan,
@@ -486,14 +548,14 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
           label: 'Tamanho (Altura)',
           value: 'Altura ${quote.alturaFormatadaCm}',
         ),
-      if (quote.pesoGramas != null && quote.pesoGramas! > 0)
+      if (!isCatalogSingle && quote.pesoGramas != null && quote.pesoGramas! > 0)
         _SpecTileData(
           icon: Icons.scale_outlined,
           color: AppColors.info,
           label: 'Peso Estimado',
           value: '${quote.pesoGramas!.toStringAsFixed(1).replaceAll('.', ',')} g',
         ),
-      if (quote.tempoMinutos > 0)
+      if (quote.tempoMinutos > 0 && !(isCatalogSingle && (estDisp ?? 0) > 0))
         _SpecTileData(
           icon: Icons.schedule_rounded,
           color: AppColors.warningDark,
@@ -551,6 +613,13 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
                           color: statusColor,
                           icon: statusIcon,
                         ),
+                        if (stockInfo != null)
+                          AppStatusBadge(
+                            key: const Key('badge_public_quote_estoque'),
+                            label: stockInfo.label,
+                            color: stockInfo.color,
+                            icon: stockInfo.icon,
+                          ),
                       ],
                     ),
                     const SizedBox(height: 14),
@@ -875,9 +944,11 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
-                            'VALOR FINAL DO ORÇAMENTO',
-                            style: TextStyle(
+                          Text(
+                            isCatalogSingle
+                                ? 'VALOR DO PRODUTO'
+                                : 'VALOR FINAL DO ORÇAMENTO',
+                            style: const TextStyle(
                               color: AppColors.cyanBright,
                               fontSize: 11,
                               fontWeight: FontWeight.w800,
@@ -898,9 +969,11 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
                             const SizedBox(height: 2),
                           ],
                           Text(
-                            quote.quantidadePecas > 1 && unitValue != null
+                            (!isCatalogSingle && quote.quantidadePecas > 1 && unitValue != null)
                                 ? '${quote.quantidadePecas}x de ${_currency.format(unitValue)} (${quote.formaPagamento})'
-                                : 'Condição: ${quote.formaPagamento}',
+                                : (isCatalogSingle && stockInfo != null)
+                                    ? '${stockInfo.label} • ${quote.formaPagamento}'
+                                    : 'Condição: ${quote.formaPagamento}',
                             style: const TextStyle(color: Color(0xFFC7D2FE), fontSize: 12.5),
                           ),
                         ],
