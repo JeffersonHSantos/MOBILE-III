@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
+import '../../../services/cloud_sync_service.dart';
 import '../../../widgets/app_ui.dart';
 
 class DamagesScreen extends StatefulWidget {
@@ -21,7 +22,18 @@ class _DamagesScreenState extends State<DamagesScreen> {
   @override
   void initState() {
     super.initState();
+    CloudSyncService.dataVersion.addListener(_onCloudSync);
     _carregarDados();
+  }
+
+  @override
+  void dispose() {
+    CloudSyncService.dataVersion.removeListener(_onCloudSync);
+    super.dispose();
+  }
+
+  void _onCloudSync() {
+    if (mounted) _carregarDados();
   }
 
   Future<void> _carregarDados() async {

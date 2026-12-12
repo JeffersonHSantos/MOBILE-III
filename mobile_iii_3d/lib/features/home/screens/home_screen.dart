@@ -3,7 +3,6 @@ import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/auth_service.dart';
 import '../../../services/cloud_sync_service.dart';
-import '../../../services/theme_service.dart';
 import '../../../widgets/app_ui.dart';
 import '../../auth/screens/login_screen.dart';
 import '../../clients/screens/clients_screen.dart';
@@ -299,42 +298,22 @@ class _HomeScreenState extends State<HomeScreen> {
               const SizedBox(height: 12),
               Divider(height: 1, color: ctx.appBorder),
               const SizedBox(height: 10),
-              ValueListenableBuilder<ThemeMode>(
-                valueListenable: ThemeService.themeMode,
-                builder: (_, mode, _) {
-                  final isDarkMode = mode == ThemeMode.dark;
-                  return Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () => ThemeService.toggle(),
-                          icon: Icon(
-                            isDarkMode ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
-                            size: 18,
-                          ),
-                          label: Text(isDarkMode ? 'Modo Claro' : 'Modo Escuro'),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () {
-                            Navigator.pop(ctx);
-                            _fazerLogout();
-                          },
-                          icon: const Icon(Icons.logout_rounded, size: 18, color: AppColors.danger),
-                          label: const Text(
-                            'Sair da conta',
-                            style: TextStyle(color: AppColors.danger),
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            side: BorderSide(color: AppColors.danger.withValues(alpha: 0.45)),
-                          ),
-                        ),
-                      ),
-                    ],
-                  );
-                },
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _fazerLogout();
+                  },
+                  icon: const Icon(Icons.logout_rounded, size: 18, color: AppColors.danger),
+                  label: const Text(
+                    'Sair da conta',
+                    style: TextStyle(color: AppColors.danger),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    side: BorderSide(color: AppColors.danger.withValues(alpha: 0.45)),
+                  ),
+                ),
               ),
             ],
           ),
@@ -494,61 +473,22 @@ class _HomeScreenState extends State<HomeScreen> {
           const Divider(color: Color(0xFF1E293B), height: 1),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-            child: ValueListenableBuilder<ThemeMode>(
-              valueListenable: ThemeService.themeMode,
-              builder: (_, mode, _) {
-                final isDarkMode = mode == ThemeMode.dark;
-                if (!isExpanded) {
-                  return Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        tooltip: isDarkMode ? 'Modo Claro' : 'Modo Escuro',
-                        icon: Icon(
-                          isDarkMode ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
-                          color: AppColors.cyanBright,
-                        ),
-                        onPressed: () => ThemeService.toggle(),
-                      ),
-                      IconButton(
-                        tooltip: 'Sair da conta',
-                        icon: const Icon(Icons.logout_rounded, color: Color(0xFFF87171)),
-                        onPressed: _fazerLogout,
-                      ),
-                    ],
-                  );
-                }
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ListTile(
-                      dense: true,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      leading: Icon(
-                        isDarkMode ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
-                        color: AppColors.cyanBright,
-                        size: 20,
-                      ),
-                      title: Text(
-                        isDarkMode ? 'Modo Claro' : 'Modo Escuro',
-                        style: const TextStyle(color: Color(0xFFE2E8F0), fontSize: 13, fontWeight: FontWeight.w600),
-                      ),
-                      onTap: () => ThemeService.toggle(),
+            child: !isExpanded
+                ? IconButton(
+                    tooltip: 'Sair da conta',
+                    icon: const Icon(Icons.logout_rounded, color: Color(0xFFF87171)),
+                    onPressed: _fazerLogout,
+                  )
+                : ListTile(
+                    dense: true,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    leading: const Icon(Icons.logout_rounded, color: Color(0xFFF87171), size: 20),
+                    title: const Text(
+                      'Sair da conta',
+                      style: TextStyle(color: Color(0xFFFCA5A5), fontSize: 13, fontWeight: FontWeight.w600),
                     ),
-                    ListTile(
-                      dense: true,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      leading: const Icon(Icons.logout_rounded, color: Color(0xFFF87171), size: 20),
-                      title: const Text(
-                        'Sair da conta',
-                        style: TextStyle(color: Color(0xFFFCA5A5), fontSize: 13, fontWeight: FontWeight.w600),
-                      ),
-                      onTap: _fazerLogout,
-                    ),
-                  ],
-                );
-              },
-            ),
+                    onTap: _fazerLogout,
+                  ),
           ),
         ],
       ),
@@ -795,18 +735,6 @@ class _DashboardViewState extends State<_DashboardView> {
             onPressed: _carregarContadores,
           ),
           if (widget.showMobileActions) ...[
-            ValueListenableBuilder<ThemeMode>(
-              valueListenable: ThemeService.themeMode,
-              builder: (_, mode, _) => IconButton(
-                tooltip: mode == ThemeMode.dark ? 'Modo Claro' : 'Modo Escuro',
-                icon: Icon(
-                  mode == ThemeMode.dark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
-                  color: AppColors.cyanBright,
-                  size: 20,
-                ),
-                onPressed: () => ThemeService.toggle(),
-              ),
-            ),
             IconButton(
               tooltip: 'Sair da conta',
               icon: const Icon(Icons.logout_rounded),
@@ -829,7 +757,7 @@ class _DashboardViewState extends State<_DashboardView> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                  // 1. HERO HEADER FUTURISTA
+                  // 1. HERO HEADER
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.all(20),

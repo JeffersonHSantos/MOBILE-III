@@ -189,9 +189,6 @@ _(Válido por 24 horas • uso único)_''';
     if (provider != 'local' && idStr.isNotEmpty) {
       return 'fb_$idStr';
     }
-    if (emailStr == 'admin@teste.com') {
-      return 'local_admin';
-    }
     final base = emailStr.isNotEmpty ? emailStr : idStr;
     return 'local_${base.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_')}';
   }

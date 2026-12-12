@@ -1,15 +1,98 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
+import '../../../services/cloud_sync_service.dart';
 import '../../../utils/number_parser.dart';
 import '../../../widgets/app_ui.dart';
 import '../../../widgets/barcode_scanner_modal.dart';
 import '../../../widgets/filament_color_picker.dart';
 
+class PrinterMaintenanceSummary {
+  final double horasTrabalhadas;
+  final int impressoesConcluidas;
+  final double horasAteLubrificacao;
+  final double horasAteRevisaoBico;
+  final bool alertaLubrificacao;
+  final bool alertaRevisaoBico;
+
+  const PrinterMaintenanceSummary({
+    required this.horasTrabalhadas,
+    required this.impressoesConcluidas,
+    required this.horasAteLubrificacao,
+    required this.horasAteRevisaoBico,
+    required this.alertaLubrificacao,
+    required this.alertaRevisaoBico,
+  });
+}
+
 class FilamentsScreen extends StatefulWidget {
   final int initialTabIndex;
 
   const FilamentsScreen({super.key, this.initialTabIndex = 0});
+
+  static const double cicloLubrificacaoHoras = 300.0;
+  static const double cicloRevisaoBicoHoras = 500.0;
+
+  /// Calcula horas trabalhadas por impressora a partir da fila concluída e estima alertas preventivos.
+  static PrinterMaintenanceSummary computePrinterMaintenance({
+    required String impressoraId,
+    required List<Map<String, dynamic>> producoes,
+    required List<Map<String, dynamic>> vendas,
+  }) {
+    final vendasPorId = <String, Map<String, dynamic>>{
+      for (final v in vendas)
+        if (v['id'] != null) v['id'].toString(): v,
+    };
+
+    double totalMinutos = 0.0;
+    int concluidas = 0;
+
+    for (final p in producoes) {
+      if (p['impressoraId']?.toString() != impressoraId) continue;
+      if ((p['status'] ?? '').toString().toUpperCase() != 'SUCESSO') continue;
+      concluidas++;
+
+      double minutos = (p['tempoImpressaoMinutos'] as num?)?.toDouble() ?? 0.0;
+      if (minutos <= 0) {
+        final venda = p['vendaId'] != null ? vendasPorId[p['vendaId'].toString()] : null;
+        final texto = '${venda?['observacoes'] ?? ''} ${p['observacoes'] ?? ''}';
+        final mMin = RegExp(r'Tempo:\s*(\d+)\s*min', caseSensitive: false).firstMatch(texto);
+        if (mMin != null) {
+          minutos = double.tryParse(mMin.group(1)!) ?? 0.0;
+        } else {
+          final mHm = RegExp(r'(\d+)\s*h\s*(\d+)?\s*m', caseSensitive: false).firstMatch(texto);
+          if (mHm != null) {
+            final h = double.tryParse(mHm.group(1)!) ?? 0.0;
+            final m = double.tryParse(mHm.group(2) ?? '0') ?? 0.0;
+            minutos = (h * 60.0) + m;
+          }
+        }
+      }
+      totalMinutos += minutos;
+    }
+
+    final horas = totalMinutos / 60.0;
+    final remLub = horas <= 0
+        ? cicloLubrificacaoHoras
+        : (cicloLubrificacaoHoras - (horas % cicloLubrificacaoHoras));
+    final remBico = horas <= 0
+        ? cicloRevisaoBicoHoras
+        : (cicloRevisaoBicoHoras - (horas % cicloRevisaoBicoHoras));
+
+    final alertaLub = horas >= (cicloLubrificacaoHoras - 20.0) &&
+        (remLub <= 20.0 || (horas % cicloLubrificacaoHoras) < 0.01);
+    final alertaBico = horas >= (cicloRevisaoBicoHoras - 25.0) &&
+        (remBico <= 25.0 || (horas % cicloRevisaoBicoHoras) < 0.01);
+
+    return PrinterMaintenanceSummary(
+      horasTrabalhadas: horas,
+      impressoesConcluidas: concluidas,
+      horasAteLubrificacao: remLub,
+      horasAteRevisaoBico: remBico,
+      alertaLubrificacao: alertaLub,
+      alertaRevisaoBico: alertaBico,
+    );
+  }
 
   @override
   State<FilamentsScreen> createState() => _FilamentsScreenState();
@@ -21,6 +104,8 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
   List<Map<String, dynamic>> _filamentos = [];
   List<Map<String, dynamic>> _insumos = [];
   List<Map<String, dynamic>> _impressoras = [];
+  List<Map<String, dynamic>> _producoes = [];
+  List<Map<String, dynamic>> _vendas = [];
   String _filtroMaterial = 'Todos';
   bool _isLoading = true;
 
@@ -35,13 +120,19 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     _tabController.addListener(() {
       if (mounted) setState(() {});
     });
+    CloudSyncService.dataVersion.addListener(_onCloudSync);
     _carregarDados();
   }
 
   @override
   void dispose() {
+    CloudSyncService.dataVersion.removeListener(_onCloudSync);
     _tabController.dispose();
     super.dispose();
+  }
+
+  void _onCloudSync() {
+    if (mounted) _carregarDados();
   }
 
   Future<void> _carregarDados() async {
@@ -49,10 +140,15 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     final fils = await DbHelper.getAll('filamentos');
     final ins = await DbHelper.getAll('insumos');
     final imps = await DbHelper.getAll('impressoras');
+    final prods = await DbHelper.getAll('historico_producao');
+    final vendas = await DbHelper.getAll('vendas');
+    if (!mounted) return;
     setState(() {
       _filamentos = fils;
       _insumos = ins;
       _impressoras = imps;
+      _producoes = prods;
+      _vendas = vendas;
       _isLoading = false;
     });
   }
@@ -1295,6 +1391,13 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
 
         final amortizacaoHora = vidaUtil > 0 ? (valorAq / vidaUtil) : 0.0;
         final custoHoraTotal = amortizacaoHora + manutencao;
+        final maint = FilamentsScreen.computePrinterMaintenance(
+          impressoraId: (imp['id'] ?? '').toString(),
+          producoes: _producoes,
+          vendas: _vendas,
+        );
+        final usoVidaPct = vidaUtil > 0 ? (maint.horasTrabalhadas / vidaUtil).clamp(0.0, 1.0) : 0.0;
+        final precisaManutencao = maint.alertaLubrificacao || maint.alertaRevisaoBico;
 
         return Card(
           margin: const EdgeInsets.only(bottom: 14),
@@ -1369,6 +1472,70 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                         label: 'Custo/h Total',
                         value: '${_currencyFormat.format(custoHoraTotal)}/h',
                         highlight: true,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  key: Key('printer_hours_${imp['id']}'),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: precisaManutencao
+                        ? context.appTint(AppColors.warning)
+                        : context.appSurfaceAlt,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: precisaManutencao
+                          ? context.appTintBorder(AppColors.warning)
+                          : context.appBorder,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            precisaManutencao ? Icons.build_circle_rounded : Icons.schedule_rounded,
+                            size: 16,
+                            color: precisaManutencao ? AppColors.warning : context.appPrimary,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              '${maint.horasTrabalhadas.toStringAsFixed(1)}h trabalhadas (${maint.impressoesConcluidas} impressão(ões))',
+                              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+                            ),
+                          ),
+                          if (precisaManutencao)
+                            const AppStatusBadge(
+                              label: 'MANUTENÇÃO',
+                              color: AppColors.warning,
+                              compact: true,
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: LinearProgressIndicator(
+                          value: usoVidaPct,
+                          minHeight: 6,
+                          backgroundColor: context.appBorder,
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            precisaManutencao ? AppColors.warning : AppColors.cyan,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        maint.alertaRevisaoBico
+                            ? 'Atenção: revisão/troca de bico recomendada (ciclo 500h).'
+                            : maint.alertaLubrificacao
+                                ? 'Atenção: lubrificação preventiva recomendada (ciclo 300h).'
+                                : 'Próx. lubrificação (300h): em ${maint.horasAteLubrificacao.toStringAsFixed(0)}h • Bico (500h): em ${maint.horasAteRevisaoBico.toStringAsFixed(0)}h',
+                        style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
                       ),
                     ],
                   ),

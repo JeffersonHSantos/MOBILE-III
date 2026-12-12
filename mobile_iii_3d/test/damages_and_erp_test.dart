@@ -187,8 +187,7 @@ void main() {
   });
 
   test('DbHelper exportar e importar JSON exclui login/senha e preserva todos orçamentos e payback', () async {
-    // Garante usuário local + usuário com senha única para confirmar que nunca vaza nem é sobrescrito
-    await DbHelper.ensureDemoUser();
+    // Garante usuário local com senha única para confirmar que nunca vaza nem é sobrescrito
     try {
       await DbHelper.registerUser(
         email: 'sigilo_backup@teste.com',

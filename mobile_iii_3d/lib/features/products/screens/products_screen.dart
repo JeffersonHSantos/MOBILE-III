@@ -1,8 +1,11 @@
 import 'dart:convert';
-import 'dart:typed_data';
 import 'package:barcode_widget/barcode_widget.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/bundle_service.dart';
 import '../../../services/cloud_sync_service.dart';
@@ -965,6 +968,224 @@ class _ProductsScreenState extends State<ProductsScreen> {
     );
   }
 
+  Future<void> _duplicarProduto(Map<String, dynamic> produto) async {
+    final origId = produto['id']?.toString() ?? '';
+    final nomeAtual = (produto['nome'] ?? 'Produto 3D').toString().trim();
+    final novoNome = '$nomeAtual (Cópia)';
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final novoId = 'prod_${stamp}_dup';
+    final novoCodigo = '3D-${stamp.toString().substring(stamp.toString().length - 6)}';
+
+    final copia = Map<String, dynamic>.from(produto);
+    copia['id'] = novoId;
+    copia['nome'] = novoNome;
+    copia['codigoBarrasProduto'] = novoCodigo;
+    copia['estoqueProntoUnidades'] = 0;
+    await DbHelper.insert('produtos', copia);
+
+    // Clona a receita de filamentos e insumos vinculada à peça original
+    final prodFils = (await DbHelper.getAll('produto_filamentos'))
+        .where((pf) => pf['produtoId']?.toString() == origId)
+        .toList();
+    for (int i = 0; i < prodFils.length; i++) {
+      final pf = Map<String, dynamic>.from(prodFils[i]);
+      pf['id'] = 'pf_${stamp}_${i}_dup';
+      pf['produtoId'] = novoId;
+      await DbHelper.insert('produto_filamentos', pf);
+    }
+
+    final prodIns = (await DbHelper.getAll('produto_insumos'))
+        .where((pi) => pi['produtoId']?.toString() == origId)
+        .toList();
+    for (int i = 0; i < prodIns.length; i++) {
+      final pi = Map<String, dynamic>.from(prodIns[i]);
+      pi['id'] = 'pi_${stamp}_${i}_dup';
+      pi['produtoId'] = novoId;
+      await DbHelper.insert('produto_insumos', pi);
+    }
+
+    CloudSyncService.dataVersion.value++;
+    await _carregarProdutos(silent: true);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('"$novoNome" criado no catálogo com estoque inicial 0!'),
+          backgroundColor: AppColors.success,
+        ),
+      );
+    }
+  }
+
+  Future<void> _abrirLinkModelo(String rawUrl) async {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return;
+    final normalized = (trimmed.startsWith('http://') || trimmed.startsWith('https://'))
+        ? trimmed
+        : 'https://$trimmed';
+    final uri = Uri.tryParse(normalized);
+    if (uri == null) return;
+    final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (!ok && mounted) {
+      await Clipboard.setData(ClipboardData(text: normalized));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Link do modelo copiado para a área de transferência!'),
+          backgroundColor: AppColors.primary,
+        ),
+      );
+    }
+  }
+
+  Future<void> _abrirArquivoLocal3mf(String path) async {
+    final clean = path.trim();
+    if (clean.isEmpty) return;
+    if (kIsWeb) {
+      await Clipboard.setData(ClipboardData(text: clean));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Caminho do arquivo .3MF copiado! Cole no Explorador/Bambu Studio.'),
+            backgroundColor: AppColors.primary,
+          ),
+        );
+      }
+      return;
+    }
+    final uri = Uri.file(clean);
+    final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (!ok && mounted) {
+      await Clipboard.setData(ClipboardData(text: clean));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Não foi possível abrir diretamente. Caminho .3MF copiado!'),
+          backgroundColor: AppColors.warningDark,
+        ),
+      );
+    }
+  }
+
+  Future<void> _editarBibliotecaModelo3D(Map<String, dynamic> produto) async {
+    final linkCtrl = TextEditingController(
+      text: (produto['linkModeloOriginal'] ?? '').toString(),
+    );
+    final arquivoNomeCtrl = TextEditingController(
+      text: (produto['arquivoFatiadoNome'] ?? '').toString(),
+    );
+    final pathLocalCtrl = TextEditingController(
+      text: (produto['arquivoFatiadoPathLocal'] ?? '').toString(),
+    );
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const Key('dialog_biblioteca_modelo_3d'),
+        title: const Row(
+          children: [
+            Icon(Icons.folder_special_rounded, color: AppColors.primary),
+            SizedBox(width: 8),
+            Expanded(child: Text('Biblioteca .3MF & Link do Modelo')),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Vincule o link do modelo (MakerWorld, Printables, Drive) ou o arquivo .3MF local para reabrir rapidamente no Bambu Studio.',
+                style: TextStyle(fontSize: 12.5, color: context.appTextSecondary),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                key: const Key('input_link_modelo_3d'),
+                controller: linkCtrl,
+                keyboardType: TextInputType.url,
+                decoration: const InputDecoration(
+                  labelText: 'Link do modelo (MakerWorld / Drive)',
+                  hintText: 'https://makerworld.com/models/...',
+                  prefixIcon: Icon(Icons.link_rounded),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                key: const Key('input_nome_arquivo_3mf'),
+                controller: arquivoNomeCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Nome do arquivo .3MF / projeto',
+                  hintText: 'Ex: Mini_Jesus_PLA_AMS.3mf',
+                  prefixIcon: Icon(Icons.insert_drive_file_outlined),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                key: const Key('input_path_3mf_local'),
+                controller: pathLocalCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Caminho local do .3MF (PC / Bambu Studio)',
+                  hintText: r'Ex: D:\Modelos3D\Mini_Jesus.3mf',
+                  prefixIcon: Icon(Icons.desktop_windows_rounded),
+                ),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final files = await FilePicker.pickFiles(
+                    type: FileType.custom,
+                    allowedExtensions: ['3mf', 'stl', 'gcode'],
+                  );
+                  if (files.isEmpty) return;
+                  final f = files.first;
+                  if (f.name.isNotEmpty) arquivoNomeCtrl.text = f.name;
+                  if (!kIsWeb && f.path != null && f.path!.isNotEmpty) {
+                    pathLocalCtrl.text = f.path!;
+                  }
+                },
+                icon: const Icon(Icons.folder_open_rounded, size: 18),
+                label: const Text('Selecionar arquivo .3MF'),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
+          ElevatedButton.icon(
+            key: const Key('btn_salvar_biblioteca_modelo_3d'),
+            onPressed: () async {
+              final updated = Map<String, dynamic>.from(produto);
+              updated['linkModeloOriginal'] = linkCtrl.text.trim();
+              updated['arquivoFatiadoNome'] = arquivoNomeCtrl.text.trim();
+              updated['arquivoFatiadoPathLocal'] = pathLocalCtrl.text.trim();
+              await DbHelper.update('produtos', updated, produto['id'].toString());
+              CloudSyncService.dataVersion.value++;
+              await _carregarProdutos(silent: true);
+              if (!ctx.mounted) return;
+              Navigator.pop(ctx);
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Vínculo .3MF / link do modelo salvo com sucesso!'),
+                    backgroundColor: AppColors.success,
+                  ),
+                );
+              }
+            },
+            icon: const Icon(Icons.save_rounded, size: 18),
+            label: const Text('Salvar Vínculo'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.primary,
+              foregroundColor: Colors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _excluirProduto(Map<String, dynamic> produto) async {
     final ok = await showConfirmDeleteDialog(
       context,
@@ -1102,6 +1323,8 @@ class _ProductsScreenState extends State<ProductsScreen> {
                             final tempo = (p['tempoImpressaoMinutos'] as num?)?.toInt() ?? 0;
                             final pecasMesa = ((p['quantidadePecasNaMesa'] as num?)?.toInt() ?? 1).clamp(1, 9999);
                             final arquivoNome = (p['arquivoFatiadoNome'] ?? '').toString().trim();
+                            final linkModelo = (p['linkModeloOriginal'] ?? '').toString().trim();
+                            final pathLocal3mf = (p['arquivoFatiadoPathLocal'] ?? '').toString().trim();
                             final extra = _parseFichaExtra(p);
                             final isKit = extra['isKit'] == true;
                             final kitItems = isKit ? BundleService.extractPublicKitItems(p) : const <PublicQuoteKitItem>[];
@@ -1220,6 +1443,12 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                                         case 'editar_kit':
                                                           _abrirMontarConjunto(existingKit: p);
                                                           break;
+                                                        case 'modelo_3d':
+                                                          _editarBibliotecaModelo3D(p);
+                                                          break;
+                                                        case 'duplicar':
+                                                          _duplicarProduto(p);
+                                                          break;
                                                         case 'etiqueta':
                                                           _mostrarEtiquetaCodigoBarras(p);
                                                           break;
@@ -1267,6 +1496,25 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                                             title: Text('Reabrir na Precificação'),
                                                           ),
                                                         ),
+                                                      if (!isKit)
+                                                        const PopupMenuItem(
+                                                          value: 'modelo_3d',
+                                                          child: ListTile(
+                                                            dense: true,
+                                                            contentPadding: EdgeInsets.zero,
+                                                            leading: Icon(Icons.folder_special_outlined, size: 20),
+                                                            title: Text('Link / Arquivo .3MF'),
+                                                          ),
+                                                        ),
+                                                      const PopupMenuItem(
+                                                        value: 'duplicar',
+                                                        child: ListTile(
+                                                          dense: true,
+                                                          contentPadding: EdgeInsets.zero,
+                                                          leading: Icon(Icons.copy_all_rounded, size: 20),
+                                                          title: Text('Duplicar Produto'),
+                                                        ),
+                                                      ),
                                                       const PopupMenuItem(
                                                         value: 'etiqueta',
                                                         child: ListTile(
@@ -1309,6 +1557,73 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                                         overflow: TextOverflow.ellipsis,
                                                       ),
                                                     ),
+                                                  ],
+                                                ),
+                                              ],
+                                              if (linkModelo.isNotEmpty || pathLocal3mf.isNotEmpty) ...[
+                                                const SizedBox(height: 6),
+                                                Wrap(
+                                                  spacing: 6,
+                                                  runSpacing: 4,
+                                                  children: [
+                                                    if (linkModelo.isNotEmpty)
+                                                      InkWell(
+                                                        key: Key('btn_abrir_link_modelo_${p['id']}'),
+                                                        onTap: () => _abrirLinkModelo(linkModelo),
+                                                        borderRadius: BorderRadius.circular(8),
+                                                        child: Container(
+                                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                                          decoration: BoxDecoration(
+                                                            color: context.appTint(AppColors.cyan),
+                                                            borderRadius: BorderRadius.circular(8),
+                                                            border: Border.all(color: context.appTintBorder(AppColors.cyan)),
+                                                          ),
+                                                          child: const Row(
+                                                            mainAxisSize: MainAxisSize.min,
+                                                            children: [
+                                                              Icon(Icons.open_in_new_rounded, size: 12, color: AppColors.cyan),
+                                                              SizedBox(width: 4),
+                                                              Text(
+                                                                'Abrir Modelo',
+                                                                style: TextStyle(
+                                                                  fontSize: 11,
+                                                                  fontWeight: FontWeight.w700,
+                                                                  color: AppColors.cyan,
+                                                                ),
+                                                              ),
+                                                            ],
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    if (pathLocal3mf.isNotEmpty)
+                                                      InkWell(
+                                                        key: Key('btn_abrir_3mf_local_${p['id']}'),
+                                                        onTap: () => _abrirArquivoLocal3mf(pathLocal3mf),
+                                                        borderRadius: BorderRadius.circular(8),
+                                                        child: Container(
+                                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                                          decoration: BoxDecoration(
+                                                            color: context.appTint(AppColors.primary),
+                                                            borderRadius: BorderRadius.circular(8),
+                                                            border: Border.all(color: context.appTintBorder(AppColors.primary)),
+                                                          ),
+                                                          child: Row(
+                                                            mainAxisSize: MainAxisSize.min,
+                                                            children: [
+                                                              Icon(Icons.view_in_ar_rounded, size: 12, color: context.appPrimary),
+                                                              const SizedBox(width: 4),
+                                                              Text(
+                                                                'Abrir .3MF',
+                                                                style: TextStyle(
+                                                                  fontSize: 11,
+                                                                  fontWeight: FontWeight.w700,
+                                                                  color: context.appPrimary,
+                                                                ),
+                                                              ),
+                                                            ],
+                                                          ),
+                                                        ),
+                                                      ),
                                                   ],
                                                 ),
                                               ],

@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
+import '../../../services/cloud_sync_service.dart';
+import '../../../services/finance_report_service.dart';
 import '../../../widgets/app_ui.dart';
 import '../../../widgets/finance_charts.dart';
 
@@ -17,6 +19,7 @@ class FinanceScreen extends StatefulWidget {
 class _FinanceScreenState extends State<FinanceScreen> {
   final _currencyFormat = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
   List<Map<String, dynamic>> _movimentacoes = [];
+  List<Map<String, dynamic>> _avarias = [];
   List<Map<String, dynamic>> _impressoras = [];
   List<Map<String, dynamic>> _filamentos = [];
   List<Map<String, dynamic>> _insumos = [];
@@ -28,18 +31,31 @@ class _FinanceScreenState extends State<FinanceScreen> {
   @override
   void initState() {
     super.initState();
+    CloudSyncService.dataVersion.addListener(_onCloudSync);
     _carregar();
+  }
+
+  @override
+  void dispose() {
+    CloudSyncService.dataVersion.removeListener(_onCloudSync);
+    super.dispose();
+  }
+
+  void _onCloudSync() {
+    if (mounted) _carregar();
   }
 
   Future<void> _carregar() async {
     setState(() => _isLoading = true);
     final movs = await DbHelper.getAll('movimentacoes_caixa');
+    final avs = await DbHelper.getAll('avarias');
     final imps = await DbHelper.getAll('impressoras');
     final fils = await DbHelper.getAll('filamentos');
     final ins = await DbHelper.getAll('insumos');
     if (mounted) {
       setState(() {
         _movimentacoes = movs.reversed.toList();
+        _avarias = avs;
         _impressoras = imps;
         _filamentos = fils;
         _insumos = ins;
@@ -127,7 +143,61 @@ class _FinanceScreenState extends State<FinanceScreen> {
     }).toList();
   }
 
-  Future<void> _exportarCsv(List<Map<String, dynamic>> lista) async {
+  String _labelPeriodoAtual() {
+    switch (_periodoFiltro) {
+      case '7D':
+        return 'Últimos 7 dias';
+      case '30D':
+        return 'Últimos 30 dias';
+      case 'MES':
+        return 'Mês Atual (${DateFormat('MM/yyyy').format(DateTime.now())})';
+      default:
+        return 'Todo o Período';
+    }
+  }
+
+  Future<void> _exportarPdf({
+    required List<Map<String, dynamic>> lista,
+    required double totalEntradas,
+    required double totalSaidas,
+    required double investimentoMaquinas,
+    required double totalEntradasHistorico,
+  }) async {
+    try {
+      await FinanceReportService.shareMonthlyPdf(
+        periodoLabel: _labelPeriodoAtual(),
+        movimentacoes: lista,
+        avarias: _avarias,
+        totalEntradas: totalEntradas,
+        totalSaidas: totalSaidas,
+        investimentoMaquinas: investimentoMaquinas,
+        totalEntradasHistorico: totalEntradasHistorico,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Relatório Financeiro .PDF gerado com sucesso!'),
+            backgroundColor: AppColors.success,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Não foi possível gerar o PDF financeiro: $e'),
+            backgroundColor: AppColors.dangerDark,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _exportarCsv(
+    List<Map<String, dynamic>> lista, {
+    required double totalEntradas,
+    required double totalSaidas,
+  }) async {
     if (lista.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -138,20 +208,17 @@ class _FinanceScreenState extends State<FinanceScreen> {
       return;
     }
 
-    final buffer = StringBuffer();
-    buffer.writeln('Data;Tipo;Categoria;Descricao;Status;Valor');
-    for (final m in lista) {
-      final dt = DateTime.tryParse((m['dataMovimentacao'] ?? '').toString());
-      final dtStr = dt != null ? DateFormat('dd/MM/yyyy HH:mm').format(dt) : '';
-      final tipo = (m['tipo'] ?? '').toString();
-      final cat = (m['categoria'] ?? '').toString();
-      final desc = (m['descricao'] ?? '').toString().replaceAll(';', ',').replaceAll('\n', ' ');
-      final status = (m['status'] ?? '').toString();
-      final val = ((m['valor'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2).replaceAll('.', ',');
-      buffer.writeln('$dtStr;$tipo;$cat;$desc;$status;$val');
-    }
-
-    final csvContent = buffer.toString();
+    final totalAvarias = _avarias.fold<double>(
+      0.0,
+      (sum, a) => sum + ((a['custoEstimadoPerda'] as num?)?.toDouble() ?? 0.0),
+    );
+    final csvContent = FinanceReportService.buildMonthlyCsv(
+      movimentacoes: lista,
+      periodoLabel: _labelPeriodoAtual(),
+      totalEntradas: totalEntradas,
+      totalSaidas: totalSaidas,
+      totalAvarias: totalAvarias,
+    );
     await Clipboard.setData(ClipboardData(text: csvContent));
 
     try {
@@ -390,10 +457,26 @@ class _FinanceScreenState extends State<FinanceScreen> {
         title: const Text('Financeiro, Caixa & ROI'),
         actions: [
           IconButton(
+            key: const Key('btn_finance_export_pdf'),
+            tooltip: 'Exportar Relatório Mensal .PDF',
+            icon: const Icon(Icons.picture_as_pdf_rounded),
+            onPressed: () => _exportarPdf(
+              lista: movsFiltradas,
+              totalEntradas: totalEntradasPeriodo,
+              totalSaidas: totalSaidasPeriodo,
+              investimentoMaquinas: investimentoMaquinas,
+              totalEntradasHistorico: totalEntradasHistorico,
+            ),
+          ),
+          IconButton(
             key: const Key('btn_finance_export_csv'),
             tooltip: 'Exportar extrato .CSV',
             icon: const Icon(Icons.download_rounded),
-            onPressed: () => _exportarCsv(movsFiltradas),
+            onPressed: () => _exportarCsv(
+              movsFiltradas,
+              totalEntradas: totalEntradasPeriodo,
+              totalSaidas: totalSaidasPeriodo,
+            ),
           ),
           IconButton(
             tooltip: 'Atualizar',

@@ -1,0 +1,664 @@
+part of 'pricing_calculator_screen.dart';
+
+extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
+  // ==========================================
+  // SALVAR COMO PRODUTO NO CATÁLOGO
+  // ==========================================
+  Future<void> _salvarNoCatalogoProdutos(PricingCalculationResult calc) async {
+    final filsAtuais = await DbHelper.getAll('filamentos');
+    final insAtuais = await DbHelper.getAll('insumos');
+    if (!mounted) return;
+    _filamentosEstoque = filsAtuais;
+    _insumosEstoque = insAtuais;
+
+    final prodId = 'prod_${DateTime.now().millisecondsSinceEpoch}';
+    final nomeProdCtrl = TextEditingController(text: _nomeItemController.text.trim());
+    final eanCtrl = TextEditingController(
+      text: '7893D${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
+    );
+    final estoqueProntoCtrl = TextEditingController(
+      text: calc.quantidadePecasNaMesa.toString(),
+    );
+    final isLote = calc.quantidadePecasNaMesa > 1;
+    final precoEfetivo = isLote
+        ? _precoCanalUnitarioExibido(calc)
+        : _precoCanalMesaExibido(calc);
+    final pesoPurgaMesa = NumberParser.parseDouble(_pesoPurgaController.text, 0.0);
+
+    final hasLinkedFilaments = _filamentosSlots.any(
+      (f) => f.filamentoId != null && !f.filamentoId!.startsWith('manual_') && f.pesoGramas > 0,
+    );
+    final hasManualFilaments = _filamentosSlots.any(
+      (f) => (f.filamentoId == null || f.filamentoId!.startsWith('manual_')) && f.pesoGramas > 0,
+    );
+    final hasLinkedInsumos = _insumosAdicionados.any(
+      (i) => i.insumoId != null && i.quantidade > 0,
+    );
+    bool darBaixaEstoque = hasLinkedFilaments || hasLinkedInsumos;
+
+    Map<String, double> calcularBaixaFilamentos(int qtdEstoque) {
+      final fator = qtdEstoque > 0 ? (qtdEstoque / calc.quantidadePecasNaMesa) : 1.0;
+      final Map<String, double> mapa = {};
+      bool purgaAplicada = false;
+      for (final f in _filamentosSlots) {
+        if (f.filamentoId != null && !f.filamentoId!.startsWith('manual_')) {
+          double pesoSlot = f.pesoGramas;
+          if (!purgaAplicada && pesoPurgaMesa > 0) {
+            pesoSlot += pesoPurgaMesa;
+            purgaAplicada = true;
+          }
+          final desconto = pesoSlot * fator;
+          if (desconto > 0) {
+            mapa[f.filamentoId!] = (mapa[f.filamentoId!] ?? 0.0) + desconto;
+          }
+        }
+      }
+      return mapa;
+    }
+
+    Map<String, int> calcularBaixaInsumos(int qtdEstoque) {
+      final fator = qtdEstoque > 0 ? (qtdEstoque / calc.quantidadePecasNaMesa) : 1.0;
+      final Map<String, int> mapa = {};
+      for (final ins in _insumosAdicionados) {
+        if (ins.insumoId != null && ins.quantidade > 0) {
+          final qtdIns = (ins.quantidade * fator).round();
+          if (qtdIns > 0) {
+            mapa[ins.insumoId!] = (mapa[ins.insumoId!] ?? 0) + qtdIns;
+          }
+        }
+      }
+      return mapa;
+    }
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) {
+          final qtdDigitada = (int.tryParse(estoqueProntoCtrl.text.trim()) ?? 0).clamp(0, 999999);
+          final baixaFils = calcularBaixaFilamentos(qtdDigitada);
+          final baixaIns = calcularBaixaInsumos(qtdDigitada);
+          final totalGramasBaixa = baixaFils.values.fold<double>(0.0, (s, g) => s + g);
+
+          return AlertDialog(
+            title: const Text('Salvar no Catálogo de Produtos'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextFormField(
+                    key: const Key('input_catalogo_nome_produto'),
+                    controller: nomeProdCtrl,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: const InputDecoration(
+                      labelText: 'Nome do Produto no Catálogo',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    isLote
+                        ? 'Preço Unitário Sugerido (${calc.quantidadePecasNaMesa} na mesa): ${_currencyFormat.format(precoEfetivo)}'
+                        : 'Preço Sugerido: ${_currencyFormat.format(precoEfetivo)}',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: eanCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Código de Barras do Produto',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    key: const Key('input_catalogo_estoque_pronto'),
+                    controller: estoqueProntoCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: 'Estoque Pronto em Prateleira (un)',
+                      helperText: isLote
+                          ? 'Preenchido com o lote da mesa (${calc.quantidadePecasNaMesa} un). Ajuste se necessário.'
+                          : null,
+                      border: const OutlineInputBorder(),
+                    ),
+                    onChanged: (_) => setDlgState(() {}),
+                  ),
+                  if (hasLinkedFilaments || hasLinkedInsumos) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(8, 6, 10, 10),
+                      decoration: BoxDecoration(
+                        color: context.appTint(AppColors.primary, lightAlpha: 0.06, darkAlpha: 0.14),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: context.appTintBorder(AppColors.primary, lightAlpha: 0.28, darkAlpha: 0.40),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Material(
+                            type: MaterialType.transparency,
+                            child: CheckboxListTile(
+                              key: const Key('chk_baixa_filamento_catalogo'),
+                              value: darBaixaEstoque,
+                              onChanged: (v) => setDlgState(() => darBaixaEstoque = v ?? false),
+                              contentPadding: EdgeInsets.zero,
+                              dense: true,
+                              controlAffinity: ListTileControlAffinity.leading,
+                              title: Text(
+                                hasLinkedInsumos && hasLinkedFilaments
+                                    ? 'Dar baixa nos filamentos e insumos usados'
+                                    : hasLinkedFilaments
+                                        ? 'Dar baixa nos filamentos usados nesta impressão'
+                                        : 'Dar baixa nos insumos usados',
+                                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                              ),
+                              subtitle: Text(
+                                darBaixaEstoque
+                                    ? (totalGramasBaixa > 0
+                                        ? 'Total a abater: -${totalGramasBaixa.toStringAsFixed(2)}g'
+                                        : 'Será descontado do saldo em estoque')
+                                    : 'Nenhum material será descontado do estoque agora.',
+                                style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
+                              ),
+                            ),
+                          ),
+                          if (darBaixaEstoque && baixaFils.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            for (final entry in baixaFils.entries)
+                              Builder(
+                                builder: (_) {
+                                  final match = _filamentosEstoque.where((f) => f['id'] == entry.key);
+                                  final fil = match.isNotEmpty ? match.first : null;
+                                  final nomeFil = fil != null
+                                      ? '${fil['marca']} - ${fil['corNome']}'
+                                      : 'Filamento';
+                                  final saldoAtual = (fil?['pesoAtualGramas'] as num?)?.toDouble() ?? 0.0;
+                                  final saldoDepois = (saldoAtual - entry.value).clamp(0.0, 999999.0);
+                                  return Padding(
+                                    padding: const EdgeInsets.only(left: 10, top: 2),
+                                    child: Text(
+                                      '• $nomeFil: -${entry.value.toStringAsFixed(2)}g (restará ${saldoDepois.toStringAsFixed(2)}g)',
+                                      style: TextStyle(fontSize: 11.5, color: context.appTextPrimary),
+                                    ),
+                                  );
+                                },
+                              ),
+                          ],
+                          if (darBaixaEstoque && baixaIns.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            for (final entry in baixaIns.entries)
+                              Builder(
+                                builder: (_) {
+                                  final match = _insumosEstoque.where((i) => i['id'] == entry.key);
+                                  final ins = match.isNotEmpty ? match.first : null;
+                                  final nomeIns = (ins?['nome'] ?? 'Insumo').toString();
+                                  return Padding(
+                                    padding: const EdgeInsets.only(left: 10, top: 2),
+                                    child: Text(
+                                      '• $nomeIns: -${entry.value} un',
+                                      style: TextStyle(fontSize: 11.5, color: context.appTextPrimary),
+                                    ),
+                                  );
+                                },
+                              ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (hasManualFilaments) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'Obs.: filamentos manuais (não vinculados a um carretel do Estoque) não sofrem baixa automática.',
+                      style: TextStyle(fontSize: 11, color: context.appTextSecondary),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+              ElevatedButton(
+                key: const Key('btn_confirmar_salvar_catalogo'),
+                onPressed: () async {
+                  final nomeFinal = nomeProdCtrl.text.trim().isEmpty
+                      ? (_nomeItemController.text.trim().isEmpty
+                          ? 'Produto 3D'
+                          : _nomeItemController.text.trim())
+                      : nomeProdCtrl.text.trim();
+                  if (nomeFinal != _nomeItemController.text.trim()) {
+                    _nomeItemController.text = nomeFinal;
+                  }
+                  final estoqueSalvo =
+                      (int.tryParse(estoqueProntoCtrl.text.trim()) ?? 0).clamp(0, 999999);
+
+                  final canal = _canaisVenda.firstWhere(
+                    (c) => c['id'] == _canalVendaSelecionadoId,
+                    orElse: () => {'nome': 'Venda Direta'},
+                  );
+                  final fp = _formasPagamento.firstWhere(
+                    (f) => f['id'] == _formaPagamentoSelecionadaId,
+                    orElse: () => {'nome': 'Pix'},
+                  );
+                  final encodedThumb = ImagePasteService.encodeBase64IfValid(_thumbnailBytes);
+                  final fichaPayload = {
+                    if (_fichaTecnica != null) 'techSheet': _fichaTecnica!.toMap(),
+                    'thumbnailBase64': ?encodedThumb,
+                    'resumoMateriais': _buildResumoMateriaisConsolidado(),
+                    'canalNome': (canal['nome'] ?? 'Venda Direta').toString(),
+                    'formaPagamento': (fp['nome'] ?? 'Pix').toString(),
+                    'valorMesaTotal': _precoCanalMesaExibido(calc),
+                    'custoBaseUnitario': calc.custoUnitarioComFalha,
+                    'custoBaseTotal': calc.custoComMargemFalha,
+                    'margemLucro': _margemLucro,
+                    'taxaFalha': _taxaFalha,
+                    'modoArredondamento': _modoArredondamento.name,
+                    'filamentosSnapshot': _filamentosSlots
+                        .map((f) => {
+                              'filamentoId': f.filamentoId,
+                              'nomeCor': f.nomeCor,
+                              'material': f.material,
+                              'precoPorQuilo': f.precoPorQuilo,
+                              'pesoGramas': f.pesoGramas,
+                              'slotAms': f.slotAms,
+                              'colorHex': f.colorHex,
+                            })
+                        .toList(),
+                  };
+
+                  await DbHelper.insert('produtos', {
+                    'id': prodId,
+                    'nome': nomeFinal,
+                    'impressoraPadraoId': _impressoraSelecionadaId,
+                    'tempoImpressaoMinutos': calc.tempoTotalEfetivoMinutos,
+                    'tempoMaoDeObraMinutos': int.tryParse(_tempoMaoDeObraController.text) ?? 15,
+                    'pesoPurgaSuporteGramas': pesoPurgaMesa,
+                    'quantidadeTrocasFilamento': int.tryParse(_trocasFilamentoController.text) ?? 0,
+                    'estoqueProntoUnidades': estoqueSalvo,
+                    'precoVendaSugerido': precoEfetivo,
+                    'codigoBarrasProduto': eanCtrl.text.trim(),
+                    'arquivoFatiadoNome': _arquivoImportadoNome ?? '',
+                    'quantidadePecasNaMesa': calc.quantidadePecasNaMesa,
+                    'fichaTecnicaJson': jsonEncode(fichaPayload),
+                  });
+
+                  for (final f in _filamentosSlots) {
+                    if (f.filamentoId != null && !f.filamentoId!.startsWith('manual_')) {
+                      await DbHelper.insert('produto_filamentos', {
+                        'produtoId': prodId,
+                        'filamentoId': f.filamentoId,
+                        'pesoUtilizadoGramas': f.pesoGramas,
+                        'slotAms': f.slotAms,
+                      });
+                    }
+                  }
+
+                  for (final ins in _insumosAdicionados) {
+                    if (ins.insumoId != null) {
+                      await DbHelper.insert('produto_insumos', {
+                        'produtoId': prodId,
+                        'insumoId': ins.insumoId,
+                        'quantidadeUtilizada': ins.quantidade,
+                      });
+                    }
+                  }
+
+                  double totalBaixadoGramas = 0.0;
+                  int totalBaixadoInsumos = 0;
+                  if (darBaixaEstoque) {
+                    final mapaFils = calcularBaixaFilamentos(estoqueSalvo);
+                    for (final entry in mapaFils.entries) {
+                      await DbHelper.darBaixaEstoqueFilamento(
+                        filamentoId: entry.key,
+                        pesoGramas: entry.value,
+                      );
+                      totalBaixadoGramas += entry.value;
+                    }
+                    final mapaIns = calcularBaixaInsumos(estoqueSalvo);
+                    for (final entry in mapaIns.entries) {
+                      await DbHelper.darBaixaEstoqueInsumo(
+                        insumoId: entry.key,
+                        quantidade: entry.value,
+                      );
+                      totalBaixadoInsumos += entry.value;
+                    }
+                    if (mounted) {
+                      final updatedFils = await DbHelper.getAll('filamentos');
+                      final updatedIns = await DbHelper.getAll('insumos');
+                      if (mounted) {
+                        _updateState(() {
+                          _filamentosEstoque = updatedFils;
+                          _insumosEstoque = updatedIns;
+                        });
+                      }
+                    }
+                  }
+                  CloudSyncService.dataVersion.value++;
+
+                  if (!ctx.mounted) return;
+                  Navigator.pop(ctx);
+                  if (mounted) {
+                    final detalheBaixa = totalBaixadoGramas > 0 && totalBaixadoInsumos > 0
+                        ? ' (-${totalBaixadoGramas.toStringAsFixed(2)}g de filamento e -$totalBaixadoInsumos insumo(s) do estoque)'
+                        : totalBaixadoGramas > 0
+                            ? ' (-${totalBaixadoGramas.toStringAsFixed(2)}g baixados do estoque de filamentos)'
+                            : totalBaixadoInsumos > 0
+                                ? ' (-$totalBaixadoInsumos insumo(s) baixados do estoque)'
+                                : '';
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('Produto "$nomeFinal" salvo no Catálogo$detalheBaixa!'),
+                        backgroundColor: const Color(0xFF10B981),
+                      ),
+                    );
+                  }
+                },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF4F46E5),
+                  foregroundColor: Colors.white,
+                ),
+                child: const Text('Salvar Produto'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  int get _validadeOrcamentoDias =>
+      ((_configGeral?['validadeOrcamentoDias'] as num?)?.toInt() ?? 15).clamp(1, 365);
+
+  QuoteExportData _buildExportData(PricingCalculationResult calc) {
+    final canal = _canaisVenda.firstWhere(
+      (c) => c['id'] == _canalVendaSelecionadoId,
+      orElse: () => {'nome': 'Venda Direta'},
+    );
+    final fp = _formasPagamento.firstWhere(
+      (f) => f['id'] == _formaPagamentoSelecionadaId,
+      orElse: () => {'nome': 'Pix'},
+    );
+    final materiais = _buildResumoMateriaisConsolidado();
+
+    final precoMesa = _precoCanalMesaExibido(calc);
+    final precoUnit = calc.quantidadePecasNaMesa > 1
+        ? precoMesa / calc.quantidadePecasNaMesa
+        : null;
+    final pesoTotalGramas =
+        _filamentosSlots.fold<double>(0.0, (s, f) => s + f.pesoGramas) +
+            NumberParser.parseDouble(_pesoPurgaController.text, 0.0);
+
+    return QuoteExportData(
+      projeto: _nomeItemController.text.trim().isEmpty
+          ? 'Projeto 3D'
+          : _nomeItemController.text.trim(),
+      materiaisResumo: materiais,
+      tempoMinutos: calc.tempoTotalEfetivoMinutos,
+      valorFinal: precoMesa,
+      canalNome: (canal['nome'] ?? 'Venda Direta').toString(),
+      formaPagamento: (fp['nome'] ?? 'Pix').toString(),
+      validadeDias: _validadeOrcamentoDias,
+      quantidadePecas: calc.quantidadePecasNaMesa,
+      valorUnitario: precoUnit,
+      alturaMm: _fichaTecnica?.maxHeightMm,
+      pesoGramas: pesoTotalGramas > 0 ? pesoTotalGramas : null,
+      thumbnailBytes: _thumbnailBytes,
+    );
+  }
+
+  Future<QuoteExportData> _garantirOrcamentoParaLinkInterativo(
+    PricingCalculationResult calc,
+    QuoteExportData baseData,
+  ) async {
+    final vendaId = 'venda_${DateTime.now().millisecondsSinceEpoch}';
+    final stamp = DateTime.now().millisecondsSinceEpoch.toString();
+    final numOrc = stamp.substring(stamp.length - 6);
+    final codigo = 'ORC-$numOrc';
+    final precoMesa = _precoCanalMesaExibido(calc);
+    final unitario = calc.quantidadePecasNaMesa > 1 ? precoMesa / calc.quantidadePecasNaMesa : precoMesa;
+
+    final pesoPurga = NumberParser.parseDouble(_pesoPurgaController.text, 0.0);
+    final filamentosPayload = <Map<String, dynamic>>[];
+    bool purgaAplicada = false;
+    for (final f in _filamentosSlots) {
+      if (f.filamentoId != null && !f.filamentoId!.startsWith('manual_')) {
+        double pesoTotalSlot = f.pesoGramas;
+        if (!purgaAplicada && pesoPurga > 0) {
+          pesoTotalSlot += pesoPurga;
+          purgaAplicada = true;
+        }
+        filamentosPayload.add({
+          'filamentoId': f.filamentoId,
+          'nome': f.nomeCor,
+          'pesoGramas': pesoTotalSlot,
+        });
+      }
+    }
+    final insumosPayload = _insumosAdicionados
+        .where((i) => i.insumoId != null && i.quantidade > 0)
+        .map((i) => {'insumoId': i.insumoId, 'nome': i.nome, 'quantidade': i.quantidade})
+        .toList();
+
+    await DbHelper.insert('vendas', {
+      'id': vendaId,
+      'codigoOrcamento': codigo,
+      'clienteId': null,
+      'canalVendaId': _canalVendaSelecionadoId,
+      'formaPagamentoId': _formaPagamentoSelecionadaId,
+      'dataCriacao': DateTime.now().toIso8601String(),
+      'dataValidade': DateTime.now().add(Duration(days: _validadeOrcamentoDias)).toIso8601String(),
+      'valorTotal': precoMesa,
+      'descontoAplicado': 0.0,
+      'valorJaPago': 0.0,
+      'statusOrcamento': 'PENDENTE',
+      'statusProducao': 'ORCAMENTO',
+      'statusPagamento': 'PENDENTE',
+      'observacoes': 'Item: ${_nomeItemController.text} | '
+          '${calc.quantidadePecasNaMesa > 1 ? "Qtd: ${calc.quantidadePecasNaMesa} un (${_currencyFormat.format(unitario)}/un) | " : ""}'
+          '${_fichaTecnica?.alturaFormatadaCm != null ? "Altura: ${_fichaTecnica!.alturaFormatadaCm} | " : ""}'
+          'Tempo: ${calc.tempoTotalEfetivoMinutos} min | '
+          'Filamentos: ${_buildResumoMateriaisConsolidado()}'
+          '${_insumosAdicionados.isNotEmpty ? " | Insumos: ${_insumosAdicionados.map((i) => "${i.quantidade}x ${i.nome}").join(", ")}" : ""}',
+      'filamentosJson': jsonEncode(filamentosPayload),
+      'insumosJson': jsonEncode(insumosPayload),
+      if (ImagePasteService.encodeBase64IfValid(_thumbnailBytes) != null)
+        'thumbnailBase64': ImagePasteService.encodeBase64IfValid(_thumbnailBytes),
+    });
+    CloudSyncService.dataVersion.value++;
+
+    return baseData.copyWith(vendaId: vendaId, codigoOrcamento: codigo);
+  }
+
+  Future<void> _abrirMenuExportacaoCliente(PricingCalculationResult calc) async {
+    final exportData = _buildExportData(calc);
+    await QuoteExportService.showExportBottomSheet(
+      context,
+      exportData,
+      onPrepareInteractiveLink: () => _garantirOrcamentoParaLinkInterativo(calc, exportData),
+    );
+  }
+
+  // ==========================================
+  // SALVAR COMO ORÇAMENTO
+  // ==========================================
+  Future<void> _salvarComoOrcamento(
+    PricingCalculationResult calc, {
+    double descontoInicial = 0.0,
+  }) async {
+    final clientes = await DbHelper.getAll('clientes');
+    String? clienteIdSelecionado = clientes.isNotEmpty ? clientes.first['id'] : null;
+    final descontoCtrl = TextEditingController(text: descontoInicial.toStringAsFixed(2));
+    final sinalCtrl = TextEditingController(text: '0.00');
+
+    if (!mounted) return;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (context, setDlgState) {
+            final precoEfetivo = _precoCanalMesaExibido(calc);
+            final desconto = NumberParser.parseDouble(descontoCtrl.text, 0.0);
+            final valorFinal = (precoEfetivo - desconto).clamp(0.0, 999999.0);
+            final unitarioFinal = calc.quantidadePecasNaMesa > 1
+                ? valorFinal / calc.quantidadePecasNaMesa
+                : valorFinal;
+
+            return AlertDialog(
+              title: const Text('Salvar como Orçamento'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Selecione o cliente:'),
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      value: clienteIdSelecionado,
+                      isExpanded: true,
+                      items: clientes.map((c) {
+                        return DropdownMenuItem<String>(
+                          value: c['id'],
+                          child: Text(c['nome'] ?? 'Sem nome'),
+                        );
+                      }).toList(),
+                      onChanged: (val) => setDlgState(() => clienteIdSelecionado = val),
+                      decoration: const InputDecoration(border: OutlineInputBorder()),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextFormField(
+                            controller: descontoCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(
+                              labelText: 'Desconto (R\$)',
+                              border: OutlineInputBorder(),
+                            ),
+                            onChanged: (_) => setDlgState(() {}),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextFormField(
+                            controller: sinalCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(
+                              labelText: 'Sinal Pago (R\$)',
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      'Valor Final do Orçamento: ${_currencyFormat.format(valorFinal)}',
+                      style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF4F46E5), fontSize: 16),
+                    ),
+                    if (calc.quantidadePecasNaMesa > 1) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Lote com ${calc.quantidadePecasNaMesa} peças na mesa • ${_currencyFormat.format(unitarioFinal)} / un',
+                        style: const TextStyle(fontSize: 12.5, color: Color(0xFF64748B), fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Cancelar'),
+                ),
+                ElevatedButton(
+                  onPressed: () async {
+                    final numOrc = DateTime.now().millisecondsSinceEpoch.toString().substring(7);
+                    final sinal = double.tryParse(sinalCtrl.text.replaceAll(',', '.')) ?? 0.0;
+                    final statusPag = sinal >= valorFinal && valorFinal > 0
+                        ? 'PAGO'
+                        : sinal > 0
+                            ? 'PARCIAL'
+                            : 'PENDENTE';
+
+                    final pesoPurga = NumberParser.parseDouble(_pesoPurgaController.text, 0.0);
+                    final filamentosPayload = <Map<String, dynamic>>[];
+                    bool purgaAplicada = false;
+                    for (final f in _filamentosSlots) {
+                      if (f.filamentoId != null && !f.filamentoId!.startsWith('manual_')) {
+                        double pesoTotalSlot = f.pesoGramas;
+                        if (!purgaAplicada && pesoPurga > 0) {
+                          pesoTotalSlot += pesoPurga;
+                          purgaAplicada = true;
+                        }
+                        filamentosPayload.add({
+                          'filamentoId': f.filamentoId,
+                          'nome': f.nomeCor,
+                          'pesoGramas': pesoTotalSlot,
+                        });
+                      }
+                    }
+
+                    final insumosPayload = _insumosAdicionados
+                        .where((i) => i.insumoId != null && i.quantidade > 0)
+                        .map((i) => {
+                              'insumoId': i.insumoId,
+                              'nome': i.nome,
+                              'quantidade': i.quantidade,
+                            })
+                        .toList();
+
+                    await DbHelper.insert('vendas', {
+                      'codigoOrcamento': 'ORC-$numOrc',
+                      'clienteId': clienteIdSelecionado,
+                      'canalVendaId': _canalVendaSelecionadoId,
+                      'formaPagamentoId': _formaPagamentoSelecionadaId,
+                      'dataCriacao': DateTime.now().toIso8601String(),
+                      'dataValidade': DateTime.now().add(Duration(days: _validadeOrcamentoDias)).toIso8601String(),
+                      'valorTotal': valorFinal,
+                      'descontoAplicado': desconto,
+                      'valorJaPago': sinal,
+                      'statusOrcamento': 'PENDENTE',
+                      'statusProducao': 'ORCAMENTO',
+                      'statusPagamento': statusPag,
+                      'observacoes': 'Item: ${_nomeItemController.text} | '
+                          '${calc.quantidadePecasNaMesa > 1 ? "Qtd: ${calc.quantidadePecasNaMesa} un (${_currencyFormat.format(unitarioFinal)}/un) | " : ""}'
+                          '${_fichaTecnica?.alturaFormatadaCm != null ? "Altura: ${_fichaTecnica!.alturaFormatadaCm} | " : ""}'
+                          'Tempo: ${calc.tempoTotalEfetivoMinutos} min | '
+                          'Filamentos: ${_buildResumoMateriaisConsolidado()}'
+                          '${_insumosAdicionados.isNotEmpty ? " | Insumos: ${_insumosAdicionados.map((i) => "${i.quantidade}x ${i.nome}").join(", ")}" : ""}',
+                      'filamentosJson': jsonEncode(filamentosPayload),
+                      'insumosJson': jsonEncode(insumosPayload),
+                      if (ImagePasteService.encodeBase64IfValid(_thumbnailBytes) != null)
+                        'thumbnailBase64': ImagePasteService.encodeBase64IfValid(_thumbnailBytes),
+                    });
+
+                    if (!ctx.mounted) return;
+                    Navigator.pop(ctx);
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Orçamento salvo com status PENDENTE!'),
+                          backgroundColor: Color(0xFF10B981),
+                        ),
+                      );
+                    }
+                  },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF4F46E5),
+                    foregroundColor: Colors.white,
+                  ),
+                  child: const Text('Confirmar Orçamento'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+}

@@ -37,7 +37,7 @@ void main() {
     databaseFactory = databaseFactoryFfi;
   });
 
-  testWidgets('SettingsScreen integra Backup, Manual e Sobre o App dentro de Config.', (tester) async {
+  testWidgets('SettingsScreen integra Equipe, Backup, Manual e Modo Escuro sem Sobre o App', (tester) async {
     await tester.runAsync(() async => await DbHelper.database);
 
     await tester.pumpWidget(MaterialApp(
@@ -46,9 +46,13 @@ void main() {
     ));
     await _pumpUntilLoaded(tester);
 
+    expect(find.byKey(const Key('btn_config_equipe')), findsOneWidget);
     expect(find.byKey(const Key('btn_config_backup')), findsOneWidget);
     expect(find.byKey(const Key('btn_config_manual')), findsOneWidget);
-    expect(find.byKey(const Key('btn_config_sobre')), findsOneWidget);
+    expect(find.byKey(const Key('btn_config_sobre')), findsNothing);
+    expect(find.text('Sobre o App'), findsNothing);
+    expect(find.text('Modo Escuro'), findsOneWidget);
+    expect(find.text('Modo Escuro Futurista'), findsNothing);
 
     // 1. Navegar para Backup
     await tester.tap(find.byKey(const Key('btn_config_backup')));
@@ -63,13 +67,6 @@ void main() {
     expect(find.text('Manual do Usuário'), findsOneWidget);
     Navigator.of(tester.element(find.text('Manual do Usuário'))).pop();
     await tester.pumpAndSettle();
-
-    // 3. Navegar para Sobre o App
-    await tester.tap(find.byKey(const Key('btn_config_sobre')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('Documentação'), findsOneWidget);
-    expect(find.text('README.md'), findsOneWidget);
   });
 
   testWidgets('Rota pública /orcamento?q=... abre proposta sem login e decodifica todos os dados', (tester) async {

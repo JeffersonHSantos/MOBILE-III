@@ -118,7 +118,7 @@ class MyApp extends StatelessWidget {
       builder: (context, mode, _) {
         return MaterialApp(
           debugShowCheckedModeBanner: false,
-          title: 'Mobile III 3D',
+          title: 'Bru e Jeff 3D — ERP',
           themeMode: mode,
           theme: ThemeService.lightTheme,
           darkTheme: ThemeService.darkTheme,

@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
+import '../../../services/cloud_sync_service.dart';
+import '../../../utils/number_parser.dart';
 import '../../../widgets/app_ui.dart';
 import '../../damages/screens/damages_screen.dart';
 
@@ -22,7 +24,18 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
   @override
   void initState() {
     super.initState();
+    CloudSyncService.dataVersion.addListener(_onCloudSync);
     _carregarDados();
+  }
+
+  @override
+  void dispose() {
+    CloudSyncService.dataVersion.removeListener(_onCloudSync);
+    super.dispose();
+  }
+
+  void _onCloudSync() {
+    if (mounted) _carregarDados();
   }
 
   Future<void> _carregarDados() async {
@@ -218,12 +231,82 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
 
     if (!baixouFilamentoEstruturado) {
       final filamentos = await DbHelper.getAll('filamentos');
-      if (filamentos.isNotEmpty) {
-        final primeiroFil = filamentos.first;
-        await DbHelper.darBaixaEstoqueFilamento(
-          filamentoId: primeiroFil['id'],
-          pesoGramas: 60.0,
+      if (filamentos.isNotEmpty && mounted) {
+        String selectedFilId = filamentos.first['id'].toString();
+        final gramasCtrl = TextEditingController();
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => StatefulBuilder(
+            builder: (dlgCtx, setDlgState) => AlertDialog(
+              key: const Key('dialog_baixa_manual_producao'),
+              title: const Text('Baixa Manual de Filamento'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Esta ordem não possui receita de filamento vinculada. Informe o carretel e as gramas usadas ou pule esta etapa.',
+                    style: TextStyle(fontSize: 13),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    value: selectedFilId,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Carretel utilizado'),
+                    items: filamentos
+                        .map((f) => DropdownMenuItem<String>(
+                              value: f['id'].toString(),
+                              child: Text(
+                                '${f['marca'] ?? ''} ${f['corNome'] ?? ''} (${((f['pesoAtualGramas'] as num?)?.toDouble() ?? 0).toStringAsFixed(0)}g)',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ))
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setDlgState(() => selectedFilId = v);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    key: const Key('input_gramas_baixa_manual'),
+                    controller: gramasCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Peso usado (gramas)',
+                      hintText: 'Ex: 45,5',
+                      suffixText: 'g',
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  key: const Key('btn_pular_baixa_producao'),
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Pular baixa'),
+                ),
+                ElevatedButton(
+                  key: const Key('btn_confirmar_baixa_producao'),
+                  onPressed: () => Navigator.pop(ctx, true),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    foregroundColor: Colors.white,
+                  ),
+                  child: const Text('Abater Estoque'),
+                ),
+              ],
+            ),
+          ),
         );
+
+        final pesoInformado = NumberParser.parseDouble(gramasCtrl.text, 0.0);
+        if (confirmed == true && pesoInformado > 0) {
+          await DbHelper.darBaixaEstoqueFilamento(
+            filamentoId: selectedFilId,
+            pesoGramas: pesoInformado,
+          );
+          baixouFilamentoEstruturado = true;
+        }
       }
     }
 
@@ -279,12 +362,18 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
       }
     }
 
+    CloudSyncService.dataVersion.value++;
     await _carregarDados();
 
     if (mounted) {
-      final msg = qtdInsumosBaixados > 0
-          ? 'Produção concluída com SUCESSO! Filamentos e $qtdInsumosBaixados insumo(s) baixados do estoque e caixa lançado.'
-          : 'Produção concluída com SUCESSO! Estoque baixado e caixa lançado.';
+      final String msg;
+      if (baixouFilamentoEstruturado && qtdInsumosBaixados > 0) {
+        msg = 'Produção concluída com SUCESSO! Filamentos e $qtdInsumosBaixados insumo(s) baixados do estoque e caixa lançado.';
+      } else if (baixouFilamentoEstruturado) {
+        msg = 'Produção concluída com SUCESSO! Estoque baixado e caixa lançado.';
+      } else {
+        msg = 'Produção concluída com SUCESSO! Caixa lançado (sem baixa de filamento).';
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(msg),
@@ -374,6 +463,7 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
       }
     }
 
+    CloudSyncService.dataVersion.value++;
     await _carregarDados();
 
     if (mounted) {

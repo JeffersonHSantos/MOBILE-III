@@ -347,6 +347,16 @@ class AuthService {
     }
   }
 
+  static const bool _enableDemoEnv =
+      bool.fromEnvironment('ENABLE_DEMO_LOGIN', defaultValue: false);
+
+  /// Conta demo desligada por padrão em produção; só é ativada explicitamente
+  /// com `--dart-define=ENABLE_DEMO_LOGIN=true` ou em testes unitários.
+  @visibleForTesting
+  static bool allowDemoLoginForTests = false;
+
+  static bool get isDemoLoginAllowed => _enableDemoEnv || allowDemoLoginForTests;
+
   static Future<Map<String, dynamic>?> signInWithEmailPassword(
     String email,
     String password,
@@ -360,8 +370,8 @@ class AuthService {
       return null;
     }
 
-    try {
-      if (isFirebaseReady) {
+    if (isFirebaseReady) {
+      try {
         final credential = await _auth.signInWithEmailAndPassword(
           email: normalizedEmail,
           password: normalizedPassword,
@@ -380,13 +390,32 @@ class AuthService {
             'emailVerified': user.emailVerified,
           };
         }
+      } on FirebaseAuthException catch (e) {
+        lastError = _friendlyFirebaseAuthMessage(e, 'E-mail/Senha');
+        debugPrint('Tentativa Firebase Email/Senha falhou: ${e.code} - ${e.message}');
+      } catch (e) {
+        lastError = 'Não foi possível autenticar agora: $e';
       }
-    } on FirebaseAuthException catch (e) {
-      lastError = _friendlyFirebaseAuthMessage(e, 'E-mail/Senha');
-      debugPrint('Tentativa Firebase Email/Senha falhou: ${e.code} - ${e.message}');
-    } catch (_) {}
 
-    if (normalizedEmail.toLowerCase() == 'admin@teste.com' &&
+      if (isDemoLoginAllowed &&
+          normalizedEmail.toLowerCase() == 'admin@teste.com' &&
+          normalizedPassword == '123456') {
+        lastError = null;
+        return {
+          'id': 1,
+          'email': 'admin@teste.com',
+          'nome': 'Administrador',
+          'provider': 'local',
+        };
+      }
+
+      lastError ??= 'E-mail ou senha inválidos. Tente novamente.';
+      return null;
+    }
+
+    // Ambiente sem Firebase inicializado (offline / testes unitários)
+    if (isDemoLoginAllowed &&
+        normalizedEmail.toLowerCase() == 'admin@teste.com' &&
         normalizedPassword == '123456') {
       lastError = null;
       return {

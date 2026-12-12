@@ -1,5 +1,5 @@
 name: mobile_iii_3d
-description: "A new Flutter project."
+description: "Bru e Jeff 3D — ERP e Calculadora de Precificação para Impressão 3D."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -44,7 +44,8 @@ dependencies:
   file_picker: ^13.4.1
   uuid: ^4.6.0
   intl: ^0.20.3
-  flutter_riverpod: ^3.5.0
+  crypto: ^3.0.6
+  web: ^1.1.0
   xml: ^7.1.0
   shared_preferences: ^2.5.6
   barcode_widget: ^2.0.4
@@ -107,7 +108,3 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
-
-  assets:
-    - README.md
-    - DOCUMENTACAO_TRABALHO_FINAL.md

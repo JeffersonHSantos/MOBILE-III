@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_iii_3d/database/db_helper.dart';
 import 'package:mobile_iii_3d/services/auth_service.dart';
+import 'package:mobile_iii_3d/utils/password_hasher.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
@@ -9,38 +10,59 @@ void main() {
     databaseFactory = databaseFactoryFfi;
   });
 
-  test('email login succeeds with local database demo user', () async {
-    final result = await AuthService.signInWithEmailPassword(
+  test('conta demo fixa admin@teste.com fica bloqueada por padrão em produção', () async {
+    AuthService.allowDemoLoginForTests = false;
+    final blocked = await AuthService.signInWithEmailPassword(
       'admin@teste.com',
       '123456',
     );
-
-    expect(result, isNotNull);
-    expect(result!['email'], 'admin@teste.com');
-    expect(result['provider'], 'local');
+    expect(blocked, isNull);
   });
 
-  test('email login fails with invalid credentials', () async {
-    final result = await AuthService.signInWithEmailPassword(
-      'admin@teste.com',
-      'senha_errada',
+  test('cadastro local salva senha com hash salgado e autentica sem vazar hash', () async {
+    final email = 'seguranca_${DateTime.now().microsecondsSinceEpoch}@studio3d.com';
+    await DbHelper.registerUser(
+      email: email,
+      password: 'MinhaSenhaForte!2026',
+      name: 'Operador Seguro',
     );
 
-    expect(result, isNull);
+    final ok = await AuthService.signInWithEmailPassword(email, 'MinhaSenhaForte!2026');
+    expect(ok, isNotNull);
+    expect(ok!['email'], email);
+    expect(ok['provider'], 'local');
+    expect(ok.containsKey('senha'), isFalse);
+
+    final wrong = await AuthService.signInWithEmailPassword(email, 'senha_errada');
+    expect(wrong, isNull);
+
+    // Confirma que PasswordHasher usa salt único e não aceita texto puro
+    final h1 = PasswordHasher.hash('segredo');
+    final h2 = PasswordHasher.hash('segredo');
+    expect(h1, isNot(equals(h2)));
+    expect(PasswordHasher.verify('segredo', h1), isTrue);
+    expect(PasswordHasher.verify('segredo', 'segredo'), isFalse);
   });
 
-  test('upsertSocialUser and query work without throwing errors', () async {
+  test('upsertSocialUser salva perfil sem armazenar firebaseUid como senha local', () async {
+    const socialEmail = 'social_tester@studio3d.com';
     await DbHelper.upsertSocialUser(
-      email: 'social_tester@teste.com',
+      email: socialEmail,
       name: 'Social Tester',
       provider: 'google',
-      firebaseUid: 'uid_123456',
+      firebaseUid: 'uid_firebase_privado',
     );
 
-    final loggedUser = await DbHelper.login('social_tester@teste.com', 'uid_123456');
-    expect(loggedUser, isNotNull);
-    expect(loggedUser!['nome'], 'Social Tester');
-    expect(loggedUser['provider'], 'google');
+    // Nunca pode autenticar via login local usando firebaseUid
+    final blockedLogin = await DbHelper.login(socialEmail, 'uid_firebase_privado');
+    expect(blockedLogin, isNull);
+
+    // Consulta segura retorna os dados do perfil sem expor coluna senha
+    final profile = await DbHelper.getUserByEmail(socialEmail);
+    expect(profile, isNotNull);
+    expect(profile!['nome'], 'Social Tester');
+    expect(profile['provider'], 'google');
+    expect(profile.containsKey('senha'), isFalse);
   });
 
   test('signOut executes without exceptions', () async {

@@ -1,13 +1,13 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../../../database/db_helper.dart';
+import '../../../services/cloud_sync_service.dart';
 import '../../../services/company_settings_service.dart';
 import '../../../services/image_paste_service.dart';
 import '../../../services/theme_service.dart';
 import '../../../utils/number_parser.dart';
 import '../../../widgets/app_ui.dart';
 import '../../../widgets/project_photo_picker.dart';
-import '../../about/screens/about_screen.dart';
 import '../../backup/screens/backup_screen.dart';
 import '../../manual/screens/manual_screen.dart';
 import '../../pricing/screens/pricing_calculator_screen.dart';
@@ -43,11 +43,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
+    CloudSyncService.dataVersion.addListener(_onCloudSync);
     _carregar();
   }
 
   @override
   void dispose() {
+    CloudSyncService.dataVersion.removeListener(_onCloudSync);
     _kwhCtrl.dispose();
     _maoDeObraCtrl.dispose();
     _falhaCtrl.dispose();
@@ -60,6 +62,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ctrl.dispose();
     }
     super.dispose();
+  }
+
+  void _onCloudSync() {
+    if (mounted) _carregar();
   }
 
   Future<void> _carregar() async {
@@ -459,12 +465,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // 1. CENTRAL DO SISTEMA: BACKUP, MANUAL E SOBRE O APP
+                      // 1. CENTRAL DO SISTEMA: EQUIPE, BACKUP E MANUAL
                       const AppSectionHeader(
                         icon: Icons.apps_rounded,
                         iconColor: AppColors.cyan,
                         title: 'Sistema, Backup & Ajuda',
-                        subtitle: 'Exportação segura em JSON, guia de precificação e documentação',
+                        subtitle: 'Estúdio compartilhado, exportação segura em JSON e guia de precificação',
                       ),
                       const SizedBox(height: 12),
                       Card(
@@ -548,29 +554,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 );
                               },
                             ),
-                            Divider(height: 1, color: context.appBorder),
-                            ListTile(
-                              key: const Key('btn_config_sobre'),
-                              leading: CircleAvatar(
-                                backgroundColor: context.appTint(AppColors.purple),
-                                child: const Icon(Icons.info_outline_rounded, color: AppColors.purple),
-                              ),
-                              title: const Text(
-                                'Sobre o App',
-                                style: TextStyle(fontWeight: FontWeight.w700),
-                              ),
-                              subtitle: Text(
-                                'Documentação do projeto, arquitetura e README oficial',
-                                style: TextStyle(fontSize: 12, color: context.appTextSecondary),
-                              ),
-                              trailing: const Icon(Icons.chevron_right_rounded),
-                              onTap: () {
-                                Navigator.push(
-                                  context,
-                                  MaterialPageRoute(builder: (_) => const AboutScreen()),
-                                );
-                              },
-                            ),
                           ],
                         ),
                       ),
@@ -598,7 +581,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ),
                               ),
                               title: const Text(
-                                'Modo Escuro Futurista',
+                                'Modo Escuro',
                                 style: TextStyle(fontWeight: FontWeight.w700),
                               ),
                               subtitle: Text(

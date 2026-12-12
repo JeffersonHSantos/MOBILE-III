@@ -5,6 +5,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 import '../services/company_settings_service.dart';
+import '../utils/password_hasher.dart';
+import 'web_storage.dart';
 
 class DbHelper {
   static Database? _authDb;
@@ -159,15 +161,7 @@ class DbHelper {
   // ARMAZENAMENTO EM MEMÓRIA PARA WEB (OFFLINE / DEV)
   // ==========================================
   static final Map<String, List<Map<String, dynamic>>> _webStore = {
-    'usuarios': [
-      {
-        'id': 1,
-        'email': 'admin@teste.com',
-        'senha': '123456',
-        'nome': 'Administrador',
-        'provider': 'local',
-      }
-    ],
+    'usuarios': [],
     'configuracoes_gerais': [
       {
         'id': 'config_default',
@@ -239,7 +233,6 @@ class DbHelper {
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
-    await ensureDemoUser();
     return _authDb!;
   }
 
@@ -592,9 +585,16 @@ class DbHelper {
     _webInitialized = true;
     try {
       final prefs = await SharedPreferences.getInstance();
+      bool migratedFromPrefs = false;
 
-      // Carrega tabela global de usuários locais
-      final savedUsersJson = prefs.getString(_webUsersStorageKey);
+      // Carrega tabela global de usuários locais (IndexedDB primeiro, com migração automática do localStorage)
+      String? savedUsersJson = await WebStorage.read(_webUsersStorageKey);
+      if (savedUsersJson == null || savedUsersJson.isEmpty) {
+        savedUsersJson = prefs.getString(_webUsersStorageKey);
+        if (savedUsersJson != null && savedUsersJson.isNotEmpty) {
+          migratedFromPrefs = true;
+        }
+      }
       if (savedUsersJson != null && savedUsersJson.isNotEmpty) {
         final decodedUsers = jsonDecode(savedUsersJson);
         if (decodedUsers is List) {
@@ -605,8 +605,14 @@ class DbHelper {
         }
       }
 
-      // Carrega tabelas operacionais do escopo ativo
-      final savedJson = prefs.getString(_scopedWebStorageKey);
+      // Carrega tabelas operacionais do escopo ativo (IndexedDB primeiro, com migração do localStorage)
+      String? savedJson = await WebStorage.read(_scopedWebStorageKey);
+      if (savedJson == null || savedJson.isEmpty) {
+        savedJson = prefs.getString(_scopedWebStorageKey);
+        if (savedJson != null && savedJson.isNotEmpty) {
+          migratedFromPrefs = true;
+        }
+      }
       if (savedJson != null && savedJson.isNotEmpty) {
         final decoded = jsonDecode(savedJson) as Map<String, dynamic>;
         for (final key in decoded.keys) {
@@ -617,10 +623,12 @@ class DbHelper {
               [];
           _webStore[key] = list;
         }
+        if (migratedFromPrefs) {
+          await _persistWebStore();
+        }
       } else {
         await _persistWebStore();
       }
-      await ensureDemoUser();
     } catch (e) {
       debugPrint('Aviso ao carregar persistência Web: $e');
     }
@@ -629,15 +637,23 @@ class DbHelper {
   static Future<void> _persistWebStore() async {
     if (!kIsWeb) return;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final users = _webStore['usuarios'] ?? [];
-      await prefs.setString(_webUsersStorageKey, jsonEncode(users));
-
+      final usersJson = jsonEncode(_webStore['usuarios'] ?? []);
       final operationalOnly = Map<String, dynamic>.from(_webStore);
       if (_activeUserScope != null) {
         operationalOnly.remove('usuarios');
       }
-      await prefs.setString(_scopedWebStorageKey, jsonEncode(operationalOnly));
+      final opJson = jsonEncode(operationalOnly);
+
+      // Persiste no IndexedDB (sem limite de 5 MB do localStorage)
+      final idbUsersOk = await WebStorage.write(_webUsersStorageKey, usersJson);
+      final idbOpOk = await WebStorage.write(_scopedWebStorageKey, opJson);
+
+      if (!idbUsersOk || !idbOpOk) {
+        // Fallback seguro caso o navegador bloqueie IndexedDB (ex.: janela anônima restrita)
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_webUsersStorageKey, usersJson);
+        await prefs.setString(_scopedWebStorageKey, opJson);
+      }
     } catch (e) {
       debugPrint('Aviso ao salvar persistência Web: $e');
     }
@@ -747,58 +763,64 @@ class DbHelper {
   // ==========================================
   // AUTENTICAÇÃO E USUÁRIOS
   // ==========================================
-  static Future<void> ensureDemoUser() async {
-    if (kIsWeb) {
-      final users = _webStore.putIfAbsent('usuarios', () => []);
-      if (!users.any((u) => u['email'] == 'admin@teste.com')) {
-        users.add({
-          'id': 1,
-          'email': 'admin@teste.com',
-          'senha': '123456',
-          'nome': 'Administrador',
-          'provider': 'local',
-        });
-      }
-      return;
-    }
-
-    final db = _authDb ?? await _authDatabase;
-    final result = await db.query(
-      'usuarios',
-      where: 'email = ?',
-      whereArgs: ['admin@teste.com'],
-    );
-
-    if (result.isEmpty) {
-      await db.insert('usuarios', {
-        'email': 'admin@teste.com',
-        'senha': '123456',
-        'nome': 'Administrador',
-        'provider': 'local',
-      });
-    }
+  static Map<String, dynamic> _sanitizePublicUser(Map<String, dynamic> raw) {
+    final copy = Map<String, dynamic>.from(raw);
+    copy.remove('senha');
+    return copy;
   }
 
-  static Future<Map<String, dynamic>?> login(String email, String password) async {
+  static Future<Map<String, dynamic>?> getUserByEmail(String email) async {
     final normalizedEmail = email.trim().toLowerCase();
+    if (normalizedEmail.isEmpty) return null;
 
     if (kIsWeb) {
       await _ensureWebInit();
       final match = (_webStore['usuarios'] ?? []).where(
-        (u) => u['email'] == normalizedEmail && u['senha'] == password,
+        (u) => (u['email'] ?? '').toString().toLowerCase() == normalizedEmail,
       );
       if (match.isEmpty) return null;
-      return Map<String, dynamic>.from(match.first);
+      return _sanitizePublicUser(match.first);
     }
 
     final db = await _authDatabase;
     final result = await db.query(
       'usuarios',
-      where: 'email = ? AND senha = ?',
-      whereArgs: [normalizedEmail, password],
+      where: 'email = ?',
+      whereArgs: [normalizedEmail],
     );
+    return result.isNotEmpty ? _sanitizePublicUser(result.first) : null;
+  }
 
-    return result.isNotEmpty ? result.first : null;
+  static Future<Map<String, dynamic>?> login(String email, String password) async {
+    final normalizedEmail = email.trim().toLowerCase();
+    if (normalizedEmail.isEmpty || password.isEmpty) return null;
+
+    if (kIsWeb) {
+      await _ensureWebInit();
+      final match = (_webStore['usuarios'] ?? []).where(
+        (u) =>
+            (u['email'] ?? '').toString().toLowerCase() == normalizedEmail &&
+            (u['provider'] ?? 'local').toString().toLowerCase() == 'local',
+      );
+      if (match.isEmpty) return null;
+      final user = match.first;
+      final stored = (user['senha'] ?? '').toString();
+      if (!PasswordHasher.verify(password, stored)) return null;
+      return _sanitizePublicUser(user);
+    }
+
+    final db = await _authDatabase;
+    final result = await db.query(
+      'usuarios',
+      where: 'email = ? AND provider = ?',
+      whereArgs: [normalizedEmail, 'local'],
+    );
+    if (result.isEmpty) return null;
+
+    final user = result.first;
+    final stored = (user['senha'] ?? '').toString();
+    if (!PasswordHasher.verify(password, stored)) return null;
+    return _sanitizePublicUser(user);
   }
 
   static Future<void> upsertSocialUser({
@@ -808,6 +830,7 @@ class DbHelper {
     required String firebaseUid,
   }) async {
     final normalizedEmail = email.trim().toLowerCase();
+    final safeProvider = provider.trim().isEmpty ? 'social' : provider.trim().toLowerCase();
 
     if (kIsWeb) {
       await _ensureWebInit();
@@ -816,9 +839,10 @@ class DbHelper {
       final userRecord = {
         'id': index >= 0 ? users[index]['id'] : users.length + 1,
         'email': normalizedEmail,
-        'senha': firebaseUid,
+        // Nunca armazena UID nem senha em texto puro na coluna de credenciais locais
+        'senha': '',
         'nome': name,
-        'provider': provider,
+        'provider': safeProvider,
       };
 
       if (index >= 0) {
@@ -839,9 +863,9 @@ class DbHelper {
 
     final values = {
       'email': normalizedEmail,
-      'senha': firebaseUid,
+      'senha': '',
       'nome': name,
-      'provider': provider,
+      'provider': safeProvider,
     };
 
     if (existing.isEmpty) {
@@ -858,6 +882,7 @@ class DbHelper {
     String provider = 'local',
   }) async {
     final normalizedEmail = email.trim().toLowerCase();
+    final hashedPassword = password.isEmpty ? '' : PasswordHasher.hash(password);
 
     if (kIsWeb) {
       await _ensureWebInit();
@@ -869,7 +894,7 @@ class DbHelper {
       users.add({
         'id': newId,
         'email': normalizedEmail,
-        'senha': password,
+        'senha': hashedPassword,
         'nome': name,
         'provider': provider,
       });
@@ -890,7 +915,7 @@ class DbHelper {
 
     return db.insert('usuarios', {
       'email': normalizedEmail,
-      'senha': password,
+      'senha': hashedPassword,
       'nome': name,
       'provider': provider,
     });
@@ -1393,7 +1418,6 @@ class DbHelper {
       _webStore['configuracoes_gerais'] = [Map<String, dynamic>.from(defaultConfig)];
       _webStore['canais_venda'] = defaultCanais.map((e) => Map<String, dynamic>.from(e)).toList();
       _webStore['formas_pagamento'] = defaultFormas.map((e) => Map<String, dynamic>.from(e)).toList();
-      await ensureDemoUser();
       await _persistWebStore();
       if (!suppressSyncHooks && onFullSnapshotChanged != null) {
         onFullSnapshotChanged!();
@@ -1420,7 +1444,6 @@ class DbHelper {
     }
     await batch.commit(noResult: true);
 
-    await ensureDemoUser();
     if (!suppressSyncHooks && onFullSnapshotChanged != null) {
       onFullSnapshotChanged!();
     }
