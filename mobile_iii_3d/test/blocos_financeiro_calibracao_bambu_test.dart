@@ -618,5 +618,123 @@ void main() {
       final fil = await tester.runAsync(() => DbHelper.getById('filamentos', 'fil_ui_pla'));
       expect((fil?['pesoAtualGramas'] as num?)?.toDouble(), closeTo(558.0, 0.01));
     });
+
+    testWidgets('Adicionar Manual aceita múltiplos filamentos, Venda com valor e Uso Próprio', (tester) async {
+      await tester.runAsync(() async {
+        await DbHelper.limparTodosDados();
+        await DbHelper.insert('impressoras', {
+          'id': 'imp_m1',
+          'nome': 'Nossa-Bambu(A1)',
+          'potenciaWatts': 150,
+          'valorAquisicao': 3200.0,
+          'vidaUtilHoras': 3000,
+          'custoManutencaoHora': 0.80,
+        });
+        await DbHelper.insert('filamentos', {
+          'id': 'fil_m1',
+          'marca': 'Bambu',
+          'material': 'PLA',
+          'corNome': 'Branco',
+          'corHex': '#FFFFFF',
+          'pesoInicialGramas': 1000.0,
+          'pesoAtualGramas': 800.0,
+          'precoPago': 100.0,
+        });
+        await DbHelper.insert('filamentos', {
+          'id': 'fil_m2',
+          'marca': 'Bambu',
+          'material': 'PLA',
+          'corNome': 'Vermelho',
+          'corHex': '#DC2626',
+          'pesoInicialGramas': 1000.0,
+          'pesoAtualGramas': 700.0,
+          'precoPago': 100.0,
+        });
+      });
+
+      await tester.pumpWidget(const MaterialApp(home: BambuHistoryImportScreen()));
+      await _pumpUntilLoaded(tester);
+
+      // 1. Adicionar Manual como VENDA com 2 filamentos (60g Branco + 40g Vermelho)
+      await tester.tap(find.byKey(const Key('btn_bambu_add_manual')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('dialog_bambu_manual')), findsOneWidget);
+
+      await tester.enterText(find.byKey(const Key('input_bambu_manual_titulo')), 'Pill Buddy Multicolor');
+      await tester.enterText(find.byKey(const Key('input_bambu_manual_horas')), '1:30');
+      await tester.enterText(find.byKey(const Key('input_bambu_manual_gramas_0')), '60');
+
+      // Adiciona 2º filamento (auto-seleciona o 2º carretel não usado: fil_m2 Vermelho)
+      await tester.tap(find.byKey(const Key('btn_bambu_manual_add_filamento')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('input_bambu_manual_gramas_1')), '40');
+      await tester.pumpAndSettle();
+
+      // Marca como VENDA e informa valor de venda R$ 95,00
+      final dlgScroll = find.descendant(
+        of: find.byKey(const Key('dialog_bambu_manual')),
+        matching: find.byType(Scrollable),
+      );
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('chip_manual_destino_VENDA')),
+        180,
+        scrollable: dlgScroll.first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('chip_manual_destino_VENDA')));
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('input_bambu_manual_valor_venda')),
+        180,
+        scrollable: dlgScroll.first,
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('input_bambu_manual_valor_venda')), '95.00');
+      await tester.tap(find.byKey(const Key('btn_confirmar_bambu_manual')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Pill Buddy Multicolor'), findsOneWidget);
+      expect(find.text('100.0g'), findsOneWidget);
+
+      // 2. Adicionar Manual como USO PRÓPRIO (1 filamento 25g)
+      await tester.tap(find.byKey(const Key('btn_bambu_add_manual')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('input_bambu_manual_titulo')), 'Suporte Bancada');
+      await tester.enterText(find.byKey(const Key('input_bambu_manual_gramas_0')), '25');
+      final dlgScroll2 = find.descendant(
+        of: find.byKey(const Key('dialog_bambu_manual')),
+        matching: find.byType(Scrollable),
+      );
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('chip_manual_destino_USO_PROPRIO')),
+        180,
+        scrollable: dlgScroll2.first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('chip_manual_destino_USO_PROPRIO')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('btn_confirmar_bambu_manual')));
+      await tester.pumpAndSettle();
+
+      // Confirma importação dos 2 itens
+      await tester.tap(find.byKey(const Key('btn_bambu_confirmar_importacao')));
+      await _pumpAsyncWork(tester);
+
+      // Verifica baixa dos 2 carretéis: fil_m1 = 800 - 60 - 25 = 715g; fil_m2 = 700 - 40 = 660g
+      final fil1 = await tester.runAsync(() => DbHelper.getById('filamentos', 'fil_m1'));
+      final fil2 = await tester.runAsync(() => DbHelper.getById('filamentos', 'fil_m2'));
+      expect((fil1?['pesoAtualGramas'] as num?)?.toDouble(), closeTo(715.0, 0.01));
+      expect((fil2?['pesoAtualGramas'] as num?)?.toDouble(), closeTo(660.0, 0.01));
+
+      // Verifica Venda de R$ 95,00 e lançamento de Uso Próprio no Caixa
+      final vendas = await tester.runAsync(() => DbHelper.getAll('vendas'));
+      expect(vendas!.length, 1);
+      expect((vendas.first['valorTotal'] as num).toDouble(), closeTo(95.0, 0.01));
+
+      final movs = await tester.runAsync(() => DbHelper.getAll('movimentacoes_caixa'));
+      expect(movs!.any((m) => m['categoria'] == 'VENDA' && (m['valor'] as num).toDouble() == 95.0), isTrue);
+      expect(movs.any((m) => m['categoria'] == 'USO_PROPRIO'), isTrue);
+    });
   });
 }
