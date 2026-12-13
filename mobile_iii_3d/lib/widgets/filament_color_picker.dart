@@ -449,7 +449,7 @@ class FilamentColorField extends StatelessWidget {
             decoration: BoxDecoration(
               color: isDark
                   ? Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.4)
-                  : const Color(0xFFF8FAFC),
+                  : (Theme.of(context).inputDecorationTheme.fillColor ?? const Color(0xFFEAE0D0)),
               borderRadius: BorderRadius.circular(12),
               border: Border.all(color: Theme.of(context).dividerColor),
             ),

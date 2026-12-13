@@ -1,11 +1,12 @@
 import 'dart:typed_data';
 
+import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
-import 'package:printing/printing.dart';
 
 import 'company_settings_service.dart';
+import 'pdf_share_service.dart';
 
 /// Serviço de geração de Relatórios Financeiros (PDF executivo + CSV) para fechamento mensal/MEI.
 class FinanceReportService {
@@ -306,6 +307,7 @@ class FinanceReportService {
   }
 
   static Future<void> shareMonthlyPdf({
+    BuildContext? context,
     required String periodoLabel,
     required List<Map<String, dynamic>> movimentacoes,
     required List<Map<String, dynamic>> avarias,
@@ -324,9 +326,23 @@ class FinanceReportService {
       totalEntradasHistorico: totalEntradasHistorico,
     );
     final stamp = DateFormat('yyyy-MM').format(DateTime.now());
-    await Printing.sharePdf(
+    final fileName = 'relatorio_financeiro_3d_$stamp.pdf';
+    if (context != null && context.mounted) {
+      await PdfShareService.deliverPdf(
+        context,
+        bytes: bytes,
+        fileName: fileName,
+        title: 'Relatório Financeiro ($periodoLabel)',
+        shareText: 'Relatório financeiro em PDF ($periodoLabel).',
+      );
+      return;
+    }
+    await PdfShareService.deliverPdf(
+      null,
       bytes: bytes,
-      filename: 'relatorio_financeiro_3d_$stamp.pdf',
+      fileName: fileName,
+      title: 'Relatório Financeiro ($periodoLabel)',
+      shareText: 'Relatório financeiro em PDF ($periodoLabel).',
     );
   }
 }

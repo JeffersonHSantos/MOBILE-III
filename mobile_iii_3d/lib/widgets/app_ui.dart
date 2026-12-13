@@ -11,12 +11,14 @@ class AppColors {
   static const navy = Color(0xFF0F172A);
   static const navyIndigo = Color(0xFF1E1B4B);
 
-  static const lightBg = Color(0xFFF4F6FB);
-  static const lightCard = Color(0xFFFFFFFF);
-  static const lightSurfaceAlt = Color(0xFFF8FAFC);
-  static const lightBorder = Color(0xFFE2E8F0);
-  static const lightTextPrimary = Color(0xFF0F172A);
-  static const lightTextSecondary = Color(0xFF64748B);
+  // Paleta Modo Claro — Bege Quente Editorial (mais conforto visual e contraste refinado)
+  static const lightAppBar = Color(0xFF282019);
+  static const lightBg = Color(0xFFF2EAE0);
+  static const lightCard = Color(0xFFFCF8F2);
+  static const lightSurfaceAlt = Color(0xFFEAE0D0);
+  static const lightBorder = Color(0xFFD9CCB6);
+  static const lightTextPrimary = Color(0xFF231C14);
+  static const lightTextSecondary = Color(0xFF6B5D4D);
 
   static const darkBg = Color(0xFF090D16);
   static const darkCard = Color(0xFF111827);

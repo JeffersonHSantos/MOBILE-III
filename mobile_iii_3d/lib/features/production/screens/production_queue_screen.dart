@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/cloud_sync_service.dart';
+import '../../../services/delivery_label_service.dart';
 import '../../../services/order_workflow_service.dart';
 import '../../../utils/number_parser.dart';
 import '../../../widgets/app_ui.dart';
@@ -20,6 +21,7 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
   List<Map<String, dynamic>> _producoes = [];
   List<Map<String, dynamic>> _impressoras = [];
   Map<String, Map<String, dynamic>> _vendasPorId = {};
+  Map<String, Map<String, dynamic>> _clientesPorId = {};
   String _filtroStatus = 'ATIVAS'; // 'ATIVAS', 'CONCLUIDAS', 'FALHAS', 'TODAS'
   bool _isLoading = true;
 
@@ -45,6 +47,7 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
     final prods = await DbHelper.getAll('historico_producao');
     final imps = await DbHelper.getAll('impressoras');
     final vendas = await DbHelper.getAll('vendas');
+    final clientes = await DbHelper.getAll('clientes');
     if (mounted) {
       setState(() {
         _producoes = prods.reversed.toList();
@@ -53,9 +56,28 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
           for (final v in vendas)
             if (v['id'] != null) v['id'].toString(): v,
         };
+        _clientesPorId = {
+          for (final c in clientes)
+            if (c['id'] != null) c['id'].toString(): c,
+        };
         _isLoading = false;
       });
     }
+  }
+
+  Future<void> _gerarEtiquetaProducao(Map<String, dynamic> item) async {
+    final venda = item['vendaId'] != null ? _vendasPorId[item['vendaId'].toString()] : null;
+    final clienteId = venda?['clienteId']?.toString();
+    final cliente = clienteId != null ? _clientesPorId[clienteId] : null;
+    final nomeImp = _getNomeImpressora(item['impressoraId']?.toString());
+
+    final data = DeliveryLabelData.fromRecords(
+      venda: venda,
+      producao: item,
+      cliente: cliente,
+      impressoraNome: nomeImp,
+    );
+    await DeliveryLabelService.exportLabelPdf(context, data);
   }
 
   String _getNomeImpressora(String? impressoraId) {
@@ -806,6 +828,13 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
                                                   onPressed: () => _reenviarParaFila(item),
                                                   icon: const Icon(Icons.replay_rounded, size: 16),
                                                   label: const Text('Reenviar para Fila'),
+                                                )
+                                              else
+                                                OutlinedButton.icon(
+                                                  key: Key('btn_etiqueta_prod_${item['id']}'),
+                                                  onPressed: () => _gerarEtiquetaProducao(item),
+                                                  icon: const Icon(Icons.local_shipping_outlined, size: 16),
+                                                  label: const Text('Etiqueta'),
                                                 ),
                                             ],
                                           ),

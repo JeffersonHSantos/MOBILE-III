@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../widgets/app_ui.dart';
 
 class ManualScreen extends StatelessWidget {
   final VoidCallback? onBackToCalculator;
@@ -8,11 +9,11 @@ class ManualScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bgColor = isDark ? const Color(0xFF090D16) : const Color(0xFFF1F5F9);
-    final cardBg = isDark ? const Color(0xFF111827) : Colors.white;
-    final borderColor = isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0);
-    final mutedText = isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
-    final titleColor = isDark ? Colors.white : const Color(0xFF0F172A);
+    final bgColor = isDark ? AppColors.darkBg : AppColors.lightBg;
+    final cardBg = isDark ? AppColors.darkCard : AppColors.lightCard;
+    final borderColor = isDark ? AppColors.darkBorder : AppColors.lightBorder;
+    final mutedText = isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary;
+    final titleColor = isDark ? AppColors.darkTextPrimary : AppColors.lightTextPrimary;
     final isWide = MediaQuery.of(context).size.width >= 820;
 
     return Scaffold(

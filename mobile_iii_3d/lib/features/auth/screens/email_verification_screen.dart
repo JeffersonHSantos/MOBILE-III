@@ -124,7 +124,7 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
             end: Alignment.bottomRight,
             colors: context.isDark
                 ? const [Color(0xFF090D16), Color(0xFF0F172A), Color(0xFF1E1B4B)]
-                : const [Color(0xFFEEF2FF), Color(0xFFF8FAFC), Color(0xFFE0E7FF)],
+                : const [Color(0xFFEDE3D4), Color(0xFFF6EFE6), Color(0xFFE6D9C5)],
           ),
         ),
         child: SafeArea(

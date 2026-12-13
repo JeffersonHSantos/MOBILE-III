@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/auth_service.dart';
 import '../../../services/cloud_sync_service.dart';
+import '../../../services/commercial_tools_service.dart';
 import '../../../services/order_workflow_service.dart';
 import '../../../widgets/app_ui.dart';
 import '../../auth/screens/login_screen.dart';
@@ -534,7 +535,8 @@ class _HomeScreenState extends State<HomeScreen> {
       body: _buildCurrentPage(isDesktop: false),
       bottomNavigationBar: NavigationBar(
         selectedIndex: navBarIndex,
-        backgroundColor: context.isDark ? const Color(0xFF0B1120) : Colors.white,
+        backgroundColor: context.isDark ? const Color(0xFF0B1120) : AppColors.lightCard,
+        surfaceTintColor: Colors.transparent,
         indicatorColor: context.appTint(AppColors.primary, lightAlpha: 0.14, darkAlpha: 0.28),
         elevation: 0,
         height: 64,
@@ -610,6 +612,7 @@ class _DashboardViewState extends State<_DashboardView> {
   final _currency = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
 
   int _orcamentosPendentes = 0;
+  int _orcamentosVencendoEmBreve = 0;
   int _aprovadosAguardandoAcao = 0;
   int _pagamentosPendentes = 0;
   int _filaProducao = 0;
@@ -672,6 +675,7 @@ class _DashboardViewState extends State<_DashboardView> {
     if (mounted) {
       setState(() {
         _orcamentosPendentes = vendas.where((v) => OrderWorkflowService.statusOrcamento(v) == 'PENDENTE').length;
+        _orcamentosVencendoEmBreve = CommercialToolsService.expiringSoonQuotes(vendas, withinDays: 2).length;
         _aprovadosAguardandoAcao = vendas.where(OrderWorkflowService.isAguardandoEncaminhamento).length;
         _pagamentosPendentes = vendas
             .where((v) =>
@@ -941,6 +945,7 @@ class _DashboardViewState extends State<_DashboardView> {
 
                   // 2. CENTRAL DE ALERTAS INTELIGENTES
                   if (_filamentosBaixoEstoque > 0 ||
+                      _orcamentosVencendoEmBreve > 0 ||
                       _orcamentosPendentes > 0 ||
                       _aprovadosAguardandoAcao > 0 ||
                       _pagamentosPendentes > 0 ||
@@ -949,6 +954,13 @@ class _DashboardViewState extends State<_DashboardView> {
                       spacing: 10,
                       runSpacing: 10,
                       children: [
+                        if (_orcamentosVencendoEmBreve > 0)
+                          _AlertPill(
+                            icon: Icons.notifications_active_rounded,
+                            color: AppColors.danger,
+                            text: '$_orcamentosVencendoEmBreve orçamento(s) vencem em até 48h',
+                            onTap: () => widget.onNavigateTab(2, quotesTab: 0),
+                          ),
                         if (_filamentosBaixoEstoque > 0)
                           _AlertPill(
                             icon: Icons.warning_amber_rounded,

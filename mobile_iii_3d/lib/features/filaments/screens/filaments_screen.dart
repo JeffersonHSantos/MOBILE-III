@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/cloud_sync_service.dart';
+import '../../../services/commercial_tools_service.dart';
+import '../../../services/company_settings_service.dart';
 import '../../../utils/number_parser.dart';
 import '../../../widgets/app_ui.dart';
 import '../../../widgets/barcode_scanner_modal.dart';
@@ -1026,12 +1030,315 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     }
   }
 
+  Color _parseHexColorSafe(String? hex) {
+    final cleaned = (hex ?? '').replaceAll('#', '').trim();
+    if (cleaned.length == 6) {
+      final parsed = int.tryParse('FF$cleaned', radix: 16);
+      if (parsed != null) return Color(parsed);
+    }
+    return AppColors.primary;
+  }
+
+  Future<void> _abrirListaComprasModal() async {
+    final report = CommercialToolsService.buildStockShoppingList(
+      filamentos: _filamentos,
+      insumos: _insumos,
+      producoes: _producoes,
+      vendas: _vendas,
+    );
+    final company = await CompanySettingsService.load();
+    if (!mounted) return;
+    final textoLista = CommercialToolsService.buildShoppingListWhatsAppText(
+      report,
+      empresaNome: company.empresaNome,
+    );
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) {
+        final maxHeight = MediaQuery.of(ctx).size.height * 0.82;
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxHeight),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.shopping_cart_checkout_rounded, color: AppColors.primary),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Lista de Compras Automática',
+                          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    'Cruza o estoque mínimo configurado com o material reservado na Fila de Produção ativa.',
+                    style: TextStyle(fontSize: 12, color: ctx.appTextSecondary),
+                  ),
+                  const SizedBox(height: 12),
+                  if (report.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 28),
+                      child: AppEmptyState(
+                        icon: Icons.verified_rounded,
+                        title: 'Estoque em dia!',
+                        subtitle:
+                            'Nenhum filamento ou insumo está abaixo do mínimo ou faltando para a fila de produção ativa.',
+                      ),
+                    )
+                  else ...[
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        AppStatusBadge(
+                          label: '${report.totalItens} item(ns) para repor',
+                          color: AppColors.primary,
+                          icon: Icons.list_alt_rounded,
+                          compact: true,
+                        ),
+                        if (report.totalCriticos > 0)
+                          AppStatusBadge(
+                            label: '${report.totalCriticos} crítico(s)',
+                            color: AppColors.danger,
+                            icon: Icons.priority_high_rounded,
+                            compact: true,
+                          ),
+                        if (report.custoTotalEstimado > 0)
+                          AppStatusBadge(
+                            label: 'Estimativa: ${_currencyFormat.format(report.custoTotalEstimado)}',
+                            color: AppColors.successDark,
+                            icon: Icons.payments_outlined,
+                            compact: true,
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Flexible(
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: report.itens.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        itemBuilder: (itemCtx, index) {
+                          final item = report.itens[index];
+                          final isCritico = item.urgencia == ShoppingItemUrgency.critico;
+                          final badgeColor = isCritico ? AppColors.danger : AppColors.warningDark;
+                          final unidadePacote = item.isFilament
+                              ? (item.quantidadeComprarPacotes == 1 ? 'carretel' : 'carretéis')
+                              : (item.quantidadeComprarPacotes == 1 ? 'pacote' : 'pacotes');
+                          final saldoStr = item.isFilament
+                              ? '${item.estoqueAtual.toStringAsFixed(0)}g'
+                              : '${item.estoqueAtual.toStringAsFixed(0)} un';
+                          final filaStr = item.demandaFila > 0
+                              ? (item.isFilament
+                                  ? ' • Fila: ${item.demandaFila.toStringAsFixed(0)}g'
+                                  : ' • Fila: ${item.demandaFila.toStringAsFixed(0)} un')
+                              : '';
+
+                          return Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: itemCtx.appSurfaceAlt,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: itemCtx.appTintBorder(badgeColor)),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    if (item.isFilament)
+                                      Container(
+                                        width: 14,
+                                        height: 14,
+                                        margin: const EdgeInsets.only(right: 8),
+                                        decoration: BoxDecoration(
+                                          color: _parseHexColorSafe(item.corHex),
+                                          shape: BoxShape.circle,
+                                          border: Border.all(color: itemCtx.appBorder),
+                                        ),
+                                      )
+                                    else
+                                      const Padding(
+                                        padding: EdgeInsets.only(right: 8),
+                                        child: Icon(Icons.extension_rounded, size: 16, color: AppColors.primary),
+                                      ),
+                                    Expanded(
+                                      child: Text(
+                                        item.titulo,
+                                        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    AppStatusBadge(
+                                      label: isCritico ? 'CRÍTICO' : 'BAIXO',
+                                      color: badgeColor,
+                                      compact: true,
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Saldo: $saldoStr$filaStr • ${item.motivoResumo}',
+                                  style: TextStyle(fontSize: 12, color: itemCtx.appTextSecondary),
+                                ),
+                                const SizedBox(height: 6),
+                                Wrap(
+                                  spacing: 10,
+                                  runSpacing: 6,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      'Comprar: ${item.quantidadeComprarPacotes}x $unidadePacote'
+                                      '${item.custoEstimado > 0 ? ' (~${_currencyFormat.format(item.custoEstimado)})' : ''}',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 12.5,
+                                        color: AppColors.primary,
+                                      ),
+                                    ),
+                                    if (item.fornecedor != null)
+                                      Text(
+                                        'Fornecedor: ${item.fornecedor}',
+                                        style: TextStyle(fontSize: 11.5, color: itemCtx.appTextSecondary),
+                                      ),
+                                    if (item.linkCompra != null &&
+                                        (item.linkCompra!.startsWith('http://') ||
+                                            item.linkCompra!.startsWith('https://')))
+                                      InkWell(
+                                        onTap: () {
+                                          final uri = Uri.tryParse(item.linkCompra!);
+                                          if (uri != null) {
+                                            launchUrl(uri, mode: LaunchMode.externalApplication);
+                                          }
+                                        },
+                                        child: const Text(
+                                          'Abrir link',
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppColors.info,
+                                            decoration: TextDecoration.underline,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            key: const Key('btn_copiar_lista_compras'),
+                            onPressed: () async {
+                              await Clipboard.setData(ClipboardData(text: textoLista));
+                              if (!ctx.mounted) return;
+                              Navigator.pop(ctx);
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('Lista de compras copiada para a área de transferência!'),
+                                    backgroundColor: AppColors.primary,
+                                  ),
+                                );
+                              }
+                            },
+                            icon: const Icon(Icons.copy_rounded, size: 18),
+                            label: const Text('Copiar Lista'),
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            key: const Key('btn_whatsapp_lista_compras'),
+                            onPressed: () async {
+                              await Clipboard.setData(ClipboardData(text: textoLista));
+                              final uri = CommercialToolsService.buildWhatsAppUri(message: textoLista);
+                              await launchUrl(uri, mode: LaunchMode.externalApplication);
+                              if (!ctx.mounted) return;
+                              Navigator.pop(ctx);
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('Lista aberta no WhatsApp (e copiada)!'),
+                                    backgroundColor: AppColors.success,
+                                  ),
+                                );
+                              }
+                            },
+                            icon: const Icon(Icons.chat_rounded, size: 18),
+                            label: const Text('WhatsApp'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppColors.success,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final shoppingReport = CommercialToolsService.buildStockShoppingList(
+      filamentos: _filamentos,
+      insumos: _insumos,
+      producoes: _producoes,
+      vendas: _vendas,
+    );
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Estoque & Equipamentos'),
         actions: [
+          IconButton(
+            key: const Key('btn_lista_compras_estoque'),
+            tooltip: shoppingReport.isEmpty
+                ? 'Lista de Compras (estoque em dia)'
+                : 'Lista de Compras (${shoppingReport.totalItens} item(ns))',
+            onPressed: _abrirListaComprasModal,
+            icon: Badge(
+              isLabelVisible: !shoppingReport.isEmpty,
+              label: Text('${shoppingReport.totalItens}'),
+              backgroundColor:
+                  shoppingReport.totalCriticos > 0 ? AppColors.danger : AppColors.warningDark,
+              child: const Icon(Icons.shopping_cart_checkout_rounded),
+            ),
+          ),
           IconButton(
             tooltip: 'Bipar código de barras / QR',
             icon: const Icon(Icons.qr_code_scanner_rounded),

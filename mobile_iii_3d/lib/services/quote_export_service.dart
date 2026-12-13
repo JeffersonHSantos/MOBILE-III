@@ -4,9 +4,9 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
-import 'package:printing/printing.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'company_settings_service.dart';
+import 'pdf_share_service.dart';
 import 'pix_service.dart';
 import 'public_quote_service.dart';
 
@@ -1294,9 +1294,13 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
       overrideInfinitePay: overrideInfinitePay,
     );
 
-    await Printing.sharePdf(
+    if (!context.mounted) return;
+    await PdfShareService.deliverPdf(
+      context,
       bytes: pdfBytes,
-      filename: fileName,
+      fileName: fileName,
+      title: 'Orçamento — ${data.projeto}',
+      shareText: 'Segue o orçamento em PDF de "${data.projeto}" (${_currency.format(data.valorFinal)}).',
     );
   }
 

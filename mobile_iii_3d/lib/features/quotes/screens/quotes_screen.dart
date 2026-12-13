@@ -1,9 +1,12 @@
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/cloud_sync_service.dart';
+import '../../../services/commercial_tools_service.dart';
 import '../../../services/company_settings_service.dart';
+import '../../../services/delivery_label_service.dart';
 import '../../../services/image_paste_service.dart';
 import '../../../services/order_workflow_service.dart';
 import '../../../services/public_quote_service.dart';
@@ -1136,7 +1139,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                   child: TabBarView(
                     controller: _tabController,
                     children: [
-                      _buildListaOrcamentos(_filtrarPorStatus('PENDENTE')),
+                      _buildAbaPendentes(),
                       _buildAbaAprovados(),
                       _buildListaOrcamentos(_filtrarPorStatus('RECUSADO')),
                       _buildListaOrcamentos(_filtrarPorStatus('TODOS')),
@@ -1201,6 +1204,206 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     );
   }
 
+  Map<String, dynamic>? _findCliente(dynamic clienteId) {
+    if (clienteId == null) return null;
+    for (final c in _clientes) {
+      if (c['id'] == clienteId) return c;
+    }
+    return null;
+  }
+
+  Widget _buildAbaPendentes() {
+    final pendentes = _filtrarPorStatus('PENDENTE');
+    final vencendo = CommercialToolsService.expiringSoonQuotes(_vendas, withinDays: 2);
+
+    return Column(
+      children: [
+        if (vencendo.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
+            child: Container(
+              key: const Key('banner_orcamentos_vencendo'),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: context.appTint(AppColors.warningDark, lightAlpha: 0.12, darkAlpha: 0.22),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: context.appTintBorder(AppColors.warningDark)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.notifications_active_rounded, color: AppColors.warningDark, size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      vencendo.length == 1
+                          ? '1 orçamento vence em até 48h (${vencendo.first['codigoOrcamento'] ?? 'ORC'}). Envie um lembrete!'
+                          : '${vencendo.length} orçamentos vencem em até 48h. Envie um lembrete rápido no WhatsApp!',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: context.appTextPrimary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.tonalIcon(
+                    key: const Key('btn_lembrar_vencendo_rapido'),
+                    onPressed: () => _dispararCobrancaWhatsApp(
+                      vencendo.first,
+                      WhatsAppChargeType.lembreteVencimento,
+                    ),
+                    icon: const Icon(Icons.chat_rounded, size: 15),
+                    label: const Text('Lembrar'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.success,
+                      foregroundColor: Colors.white,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        Expanded(child: _buildListaOrcamentos(pendentes)),
+      ],
+    );
+  }
+
+  Future<void> _dispararCobrancaWhatsApp(
+    Map<String, dynamic> orc,
+    WhatsAppChargeType type, {
+    double depositPercent = 0.50,
+  }) async {
+    final company = await CompanySettingsService.load();
+    final cliente = _findCliente(orc['clienteId']);
+    final clienteNome = cliente?['nome']?.toString();
+    final clientePhone = cliente?['telefoneWhatsapp']?.toString();
+
+    final msg = CommercialToolsService.buildWhatsAppBillingMessage(
+      venda: orc,
+      type: type,
+      company: company,
+      clienteNome: clienteNome,
+      depositPercent: depositPercent,
+    );
+    await Clipboard.setData(ClipboardData(text: msg));
+
+    final uri = CommercialToolsService.buildWhatsAppUri(
+      message: msg,
+      phone: clientePhone,
+    );
+    final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          launched
+              ? 'WhatsApp aberto com a mensagem pronta (também copiada)!'
+              : 'Mensagem de cobrança copiada! Cole no WhatsApp do cliente.',
+        ),
+        backgroundColor: AppColors.success,
+      ),
+    );
+  }
+
+  Future<void> _abrirMenuCobrancaWhatsApp(Map<String, dynamic> orc) async {
+    final statusOrc = OrderWorkflowService.statusOrcamento(orc);
+    final total = OrderWorkflowService.valorTotal(orc);
+    final jaPago = OrderWorkflowService.valorJaPago(orc);
+    final restante = OrderWorkflowService.valorRestante(orc);
+
+    // Se aprovado e já recebeu sinal, cobra diretamente o saldo restante em 1 clique!
+    if (statusOrc == 'APROVADO' && jaPago > 0.009 && restante > 0.009) {
+      await _dispararCobrancaWhatsApp(orc, WhatsAppChargeType.saldoRestante);
+      return;
+    }
+
+    final sinal50 = total * 0.50;
+    final codigo = (orc['codigoOrcamento'] ?? 'ORC').toString();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Cobrança / Lembrete — $codigo',
+                style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Inclui valor exato, Pix Copia e Cola e link InfinitePay automaticamente na mensagem.',
+                style: TextStyle(fontSize: 12, color: ctx.appTextSecondary),
+              ),
+              const SizedBox(height: 14),
+              if (statusOrc == 'PENDENTE') ...[
+                ElevatedButton.icon(
+                  key: const Key('btn_wa_lembrete_validade'),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _dispararCobrancaWhatsApp(orc, WhatsAppChargeType.lembreteVencimento);
+                  },
+                  icon: const Icon(Icons.notifications_active_rounded, size: 18),
+                  label: const Text('Lembrar Validade / Aprovação'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.warningDark,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+              ElevatedButton.icon(
+                key: const Key('btn_wa_cobrar_sinal'),
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _dispararCobrancaWhatsApp(orc, WhatsAppChargeType.sinal);
+                },
+                icon: const Icon(Icons.chat_rounded, size: 18),
+                label: Text('Cobrar Sinal (50% — ${_currencyFormat.format(sinal50)})'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.success,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                ),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                key: const Key('btn_wa_cobrar_total'),
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _dispararCobrancaWhatsApp(orc, WhatsAppChargeType.valorTotal);
+                },
+                icon: const Icon(Icons.payments_outlined, size: 18),
+                label: Text('Cobrar Valor Total (${_currencyFormat.format(total)})'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.successDark,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _gerarEtiquetaEntrega(Map<String, dynamic> orc) async {
+    final data = DeliveryLabelData.fromRecords(
+      venda: orc,
+      cliente: _findCliente(orc['clienteId']),
+    );
+    await DeliveryLabelService.exportLabelPdf(context, data);
+  }
+
   Future<void> _abrirCobrancaPix(Map<String, dynamic> orc) async {
     final company = await CompanySettingsService.load();
     if (!mounted) return;
@@ -1208,7 +1411,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     final total = OrderWorkflowService.valorTotal(orc);
     final valorCobrar = restante > 0 ? restante : total;
     final codigo = (orc['codigoOrcamento'] ?? orc['id'] ?? 'ORC').toString();
-    final projeto = (orc['descricaoProjeto'] ?? 'Pedido 3D').toString();
+    final projeto = OrderWorkflowService.extractTituloItem(orc);
 
     await showPixChargeDialog(
       context,
@@ -1513,6 +1716,19 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                         children: [
                           if (statusOrc == 'PENDENTE') ...[
                             OutlinedButton.icon(
+                              key: Key('btn_cobrar_whatsapp_${orc['id']}'),
+                              onPressed: () => _abrirMenuCobrancaWhatsApp(orc),
+                              icon: const Icon(Icons.chat_rounded, size: 16),
+                              label: Text(
+                                diasAteVencer != null && diasAteVencer <= 2
+                                    ? 'Lembrar'
+                                    : 'Cobrar Zap',
+                              ),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: AppColors.successDark,
+                              ),
+                            ),
+                            OutlinedButton.icon(
                               key: Key('btn_cobrar_pix_${orc['id']}'),
                               onPressed: () => _abrirCobrancaPix(orc),
                               icon: const Icon(Icons.qr_code_2_rounded, size: 16),
@@ -1596,6 +1812,15 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                             ],
                             if (statusPag != 'PAGO') ...[
                               OutlinedButton.icon(
+                                key: Key('btn_cobrar_whatsapp_${orc['id']}'),
+                                onPressed: () => _abrirMenuCobrancaWhatsApp(orc),
+                                icon: const Icon(Icons.chat_rounded, size: 16),
+                                label: Text(jaPago > 0 ? 'Cobrar Saldo' : 'Cobrar Zap'),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: AppColors.successDark,
+                                ),
+                              ),
+                              OutlinedButton.icon(
                                 key: Key('btn_cobrar_pix_${orc['id']}'),
                                 onPressed: () => _abrirCobrancaPix(orc),
                                 icon: const Icon(Icons.qr_code_2_rounded, size: 16),
@@ -1615,6 +1840,15 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                                 ),
                               ),
                             ],
+                            OutlinedButton.icon(
+                              key: Key('btn_etiqueta_orc_${orc['id']}'),
+                              onPressed: () => _gerarEtiquetaEntrega(orc),
+                              icon: const Icon(Icons.local_shipping_outlined, size: 16),
+                              label: const Text('Etiqueta'),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: context.appPrimary,
+                              ),
+                            ),
                             OutlinedButton.icon(
                               onPressed: () => _compartilharOrcamento(orc),
                               icon: const Icon(Icons.share_rounded, size: 16),

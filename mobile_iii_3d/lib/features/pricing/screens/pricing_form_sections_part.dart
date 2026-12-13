@@ -514,10 +514,10 @@ extension _PricingFormSections on _PricingCalculatorScreenState {
                     final isDark = Theme.of(context).brightness == Brightness.dark;
                     final slotCardBg = isDark
                         ? Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45)
-                        : const Color(0xFFF8FAFC);
+                        : (Theme.of(context).inputDecorationTheme.fillColor ?? const Color(0xFFEAE0D0));
                     final slotCardBorder = faltaSlot != null
                         ? const Color(0xFFEF4444)
-                        : (isDark ? Theme.of(context).dividerColor : const Color(0xFFE2E8F0));
+                        : Theme.of(context).dividerColor;
                     final slotTitleColor = Theme.of(context).colorScheme.onSurface;
                     final slotSubtitleColor =
                         Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.65);
@@ -831,9 +831,9 @@ extension _PricingFormSections on _PricingCalculatorScreenState {
                   margin: const EdgeInsets.only(bottom: 8),
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF8FAFC),
+                    color: Theme.of(context).inputDecorationTheme.fillColor ?? const Color(0xFFEAE0D0),
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                    border: Border.all(color: Theme.of(context).dividerColor),
                   ),
                   child: Row(
                     children: [

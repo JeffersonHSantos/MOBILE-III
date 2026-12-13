@@ -166,6 +166,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
   }) async {
     try {
       await FinanceReportService.shareMonthlyPdf(
+        context: context,
         periodoLabel: _labelPeriodoAtual(),
         movimentacoes: lista,
         avarias: _avarias,
@@ -174,14 +175,6 @@ class _FinanceScreenState extends State<FinanceScreen> {
         investimentoMaquinas: investimentoMaquinas,
         totalEntradasHistorico: totalEntradasHistorico,
       );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Relatório Financeiro .PDF gerado com sucesso!'),
-            backgroundColor: AppColors.success,
-          ),
-        );
-      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
