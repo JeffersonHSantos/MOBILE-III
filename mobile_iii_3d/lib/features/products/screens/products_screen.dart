@@ -34,6 +34,8 @@ class _ProductsScreenState extends State<ProductsScreen> {
   List<Map<String, dynamic>> _vendas = [];
   String _busca = '';
   String _filtroTipo = 'TODOS'; // TODOS | PECAS | CONJUNTOS
+  String _filtroEstoque = 'TODOS'; // TODOS | EM_ESTOQUE | SEM_ESTOQUE | COM_3MF | COM_PEDIDO
+  String _ordenacao = 'ESTOQUE_PRIMEIRO'; // ESTOQUE_PRIMEIRO | MENOR_PRECO | MAIOR_PRECO | NOME_AZ
   int _validadePadraoDias = 15;
   bool _isLoading = true;
 
@@ -726,6 +728,12 @@ class _ProductsScreenState extends State<ProductsScreen> {
     );
     if (saved == true && mounted) {
       await _carregarProdutos();
+      if (mounted) {
+        setState(() {
+          _filtroTipo = 'CONJUNTOS';
+          _filtroEstoque = 'TODOS';
+        });
+      }
     }
   }
 
@@ -1385,18 +1393,91 @@ class _ProductsScreenState extends State<ProductsScreen> {
     }
   }
 
+  bool _temArquivoOuLink3mf(Map<String, dynamic> p) {
+    final arq = (p['arquivoFatiadoNome'] ?? '').toString().trim();
+    final link = (p['linkModeloOriginal'] ?? '').toString().trim();
+    final pathLocal = (p['arquivoFatiadoPathLocal'] ?? '').toString().trim();
+    return arq.isNotEmpty || link.isNotEmpty || pathLocal.isNotEmpty;
+  }
+
+  String _labelOrdenacao(String key) {
+    switch (key) {
+      case 'MENOR_PRECO':
+        return 'Menor preço';
+      case 'MAIOR_PRECO':
+        return 'Maior preço';
+      case 'NOME_AZ':
+        return 'Nome A–Z';
+      default:
+        return 'Em estoque primeiro';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final estoquePorId = <String, int>{
+      for (final p in _produtos)
+        if (p['id'] != null)
+          p['id'].toString(): OrderWorkflowService.getAvailableStock(p, _produtos),
+    };
+    int estoqueDe(Map<String, dynamic> p) =>
+        estoquePorId[(p['id'] ?? '').toString()] ??
+        OrderWorkflowService.getAvailableStock(p, _produtos);
+
     final filtrados = _produtos.where((p) {
       final isKit = BundleService.isKitProduct(p);
       if (_filtroTipo == 'PECAS' && isKit) return false;
       if (_filtroTipo == 'CONJUNTOS' && !isKit) return false;
+
+      final est = estoqueDe(p);
+      if (_filtroEstoque == 'EM_ESTOQUE' && est <= 0) return false;
+      if (_filtroEstoque == 'SEM_ESTOQUE' && est > 0) return false;
+      if (_filtroEstoque == 'COM_3MF' && !_temArquivoOuLink3mf(p)) return false;
+      if (_filtroEstoque == 'COM_PEDIDO' && _pedidosAprovadosAguardandoProduto(p).isEmpty) {
+        return false;
+      }
+
       if (_busca.isEmpty) return true;
       final q = _busca.toLowerCase();
       return (p['nome'] ?? '').toString().toLowerCase().contains(q) ||
           (p['codigoBarrasProduto'] ?? '').toString().toLowerCase().contains(q);
     }).toList();
+
+    filtrados.sort((a, b) {
+      final estA = estoqueDe(a);
+      final estB = estoqueDe(b);
+      final precoA = (a['precoVendaSugerido'] as num?)?.toDouble() ?? 0.0;
+      final precoB = (b['precoVendaSugerido'] as num?)?.toDouble() ?? 0.0;
+      final nomeA = (a['nome'] ?? '').toString().toLowerCase();
+      final nomeB = (b['nome'] ?? '').toString().toLowerCase();
+
+      switch (_ordenacao) {
+        case 'MENOR_PRECO':
+          final cmp = precoA.compareTo(precoB);
+          if (cmp != 0) return cmp;
+          return estB.compareTo(estA);
+        case 'MAIOR_PRECO':
+          final cmp = precoB.compareTo(precoA);
+          if (cmp != 0) return cmp;
+          return estB.compareTo(estA);
+        case 'NOME_AZ':
+          return nomeA.compareTo(nomeB);
+        case 'ESTOQUE_PRIMEIRO':
+        default:
+          // Itens com estoque (> 0) sempre vêm antes de itens com 0 estoque
+          final temA = estA > 0 ? 1 : 0;
+          final temB = estB > 0 ? 1 : 0;
+          if (temA != temB) return temB.compareTo(temA);
+          if (estA != estB) return estB.compareTo(estA);
+          return nomeA.compareTo(nomeB);
+      }
+    });
+
     final totalKits = _produtos.where(BundleService.isKitProduct).length;
+    final totalEmEstoque = _produtos.where((p) => estoqueDe(p) > 0).length;
+    final totalSemEstoque = _produtos.length - totalEmEstoque;
+    final totalCom3mf = _produtos.where(_temArquivoOuLink3mf).length;
+    final totalComPedido = _produtos.where((p) => _pedidosAprovadosAguardandoProduto(p).isNotEmpty).length;
 
     return Scaffold(
       appBar: AppBar(
@@ -1446,7 +1527,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                   ),
                 ),
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
                   child: SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     child: Row(
@@ -1469,6 +1550,164 @@ class _ProductsScreenState extends State<ProductsScreen> {
                           label: Text('Conjuntos ($totalKits)'),
                           selected: _filtroTipo == 'CONJUNTOS',
                           onSelected: (_) => setState(() => _filtroTipo = 'CONJUNTOS'),
+                        ),
+                        const SizedBox(width: 10),
+                        ActionChip(
+                          key: const Key('btn_montar_conjunto_atalho'),
+                          avatar: const Icon(Icons.add_circle_outline_rounded, size: 16, color: AppColors.primary),
+                          label: const Text(
+                            'Montar Conjunto',
+                            style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.primary),
+                          ),
+                          backgroundColor: context.appTint(AppColors.primary, lightAlpha: 0.10, darkAlpha: 0.22),
+                          side: BorderSide(color: context.appTintBorder(AppColors.primary)),
+                          onPressed: () => _abrirMontarConjunto(),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        FilterChip(
+                          key: const Key('chip_filtro_em_estoque'),
+                          avatar: Icon(
+                            Icons.inventory_2_rounded,
+                            size: 15,
+                            color: _filtroEstoque == 'EM_ESTOQUE' ? Colors.white : AppColors.successDark,
+                          ),
+                          label: Text('Em Estoque ($totalEmEstoque)'),
+                          selected: _filtroEstoque == 'EM_ESTOQUE',
+                          selectedColor: AppColors.successDark,
+                          checkmarkColor: Colors.white,
+                          labelStyle: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: _filtroEstoque == 'EM_ESTOQUE' ? Colors.white : context.appTextPrimary,
+                          ),
+                          onSelected: (sel) => setState(
+                            () => _filtroEstoque = sel ? 'EM_ESTOQUE' : 'TODOS',
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilterChip(
+                          key: const Key('chip_filtro_sem_estoque'),
+                          avatar: Icon(
+                            Icons.hourglass_empty_rounded,
+                            size: 15,
+                            color: _filtroEstoque == 'SEM_ESTOQUE' ? Colors.white : AppColors.warningDark,
+                          ),
+                          label: Text('Sem Estoque ($totalSemEstoque)'),
+                          selected: _filtroEstoque == 'SEM_ESTOQUE',
+                          selectedColor: AppColors.warningDark,
+                          checkmarkColor: Colors.white,
+                          labelStyle: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: _filtroEstoque == 'SEM_ESTOQUE' ? Colors.white : context.appTextPrimary,
+                          ),
+                          onSelected: (sel) => setState(
+                            () => _filtroEstoque = sel ? 'SEM_ESTOQUE' : 'TODOS',
+                          ),
+                        ),
+                        if (totalCom3mf > 0) ...[
+                          const SizedBox(width: 8),
+                          FilterChip(
+                            key: const Key('chip_filtro_com_3mf'),
+                            avatar: Icon(
+                              Icons.folder_special_outlined,
+                              size: 15,
+                              color: _filtroEstoque == 'COM_3MF' ? Colors.white : AppColors.info,
+                            ),
+                            label: Text('Com .3MF ($totalCom3mf)'),
+                            selected: _filtroEstoque == 'COM_3MF',
+                            selectedColor: AppColors.info,
+                            checkmarkColor: Colors.white,
+                            labelStyle: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: _filtroEstoque == 'COM_3MF' ? Colors.white : context.appTextPrimary,
+                            ),
+                            onSelected: (sel) => setState(
+                              () => _filtroEstoque = sel ? 'COM_3MF' : 'TODOS',
+                            ),
+                          ),
+                        ],
+                        if (totalComPedido > 0) ...[
+                          const SizedBox(width: 8),
+                          FilterChip(
+                            key: const Key('chip_filtro_com_pedido'),
+                            avatar: Icon(
+                              Icons.notifications_active_rounded,
+                              size: 15,
+                              color: _filtroEstoque == 'COM_PEDIDO' ? Colors.white : AppColors.danger,
+                            ),
+                            label: Text('Com Pedido ($totalComPedido)'),
+                            selected: _filtroEstoque == 'COM_PEDIDO',
+                            selectedColor: AppColors.danger,
+                            checkmarkColor: Colors.white,
+                            labelStyle: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: _filtroEstoque == 'COM_PEDIDO' ? Colors.white : context.appTextPrimary,
+                            ),
+                            onSelected: (sel) => setState(
+                              () => _filtroEstoque = sel ? 'COM_PEDIDO' : 'TODOS',
+                            ),
+                          ),
+                        ],
+                        const SizedBox(width: 10),
+                        PopupMenuButton<String>(
+                          key: const Key('btn_ordenar_catalogo'),
+                          tooltip: 'Ordenar catálogo',
+                          onSelected: (ord) => setState(() => _ordenacao = ord),
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(
+                              value: 'ESTOQUE_PRIMEIRO',
+                              child: Text('Em estoque primeiro'),
+                            ),
+                            PopupMenuItem(
+                              value: 'MENOR_PRECO',
+                              child: Text('Menor preço'),
+                            ),
+                            PopupMenuItem(
+                              value: 'MAIOR_PRECO',
+                              child: Text('Maior preço'),
+                            ),
+                            PopupMenuItem(
+                              value: 'NOME_AZ',
+                              child: Text('Nome (A–Z)'),
+                            ),
+                          ],
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                            decoration: BoxDecoration(
+                              color: context.appSurfaceAlt,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: context.appBorder),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.sort_rounded, size: 16, color: context.appTextSecondary),
+                                const SizedBox(width: 5),
+                                Text(
+                                  _labelOrdenacao(_ordenacao),
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: context.appTextPrimary,
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                Icon(Icons.arrow_drop_down_rounded, size: 18, color: context.appTextSecondary),
+                              ],
+                            ),
+                          ),
                         ),
                       ],
                     ),

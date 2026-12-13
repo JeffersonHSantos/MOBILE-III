@@ -35,6 +35,7 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
   final Map<String, BundleItemSelection> _selecionados = {};
   Uint8List? _fotoBytes;
   String _busca = '';
+  bool _somenteEmEstoque = false;
   String _modoDesconto = 'PCT'; // 'PCT' ou 'BRL'
   double _descontoPctSolicitado = 0.0;
   double? _descontoValorSolicitado;
@@ -60,6 +61,18 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
     setState(() => _isLoading = true);
     final todos = await DbHelper.getAll('produtos');
     final individuais = todos.where((p) => !BundleService.isKitProduct(p)).toList();
+    // Itens em estoque (> 0) sempre aparecem primeiro na seleção
+    individuais.sort((a, b) {
+      final estA = (a['estoqueProntoUnidades'] as num?)?.toInt() ?? 0;
+      final estB = (b['estoqueProntoUnidades'] as num?)?.toInt() ?? 0;
+      final temA = estA > 0 ? 1 : 0;
+      final temB = estB > 0 ? 1 : 0;
+      if (temA != temB) return temB.compareTo(temA);
+      if (estA != estB) return estB.compareTo(estA);
+      return (a['nome'] ?? '').toString().toLowerCase().compareTo(
+            (b['nome'] ?? '').toString().toLowerCase(),
+          );
+    });
 
     if (widget.existingKit != null) {
       final kit = widget.existingKit!;
@@ -113,6 +126,67 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
       descontoPercentualSolicitado: _modoDesconto == 'PCT' ? _descontoPctSolicitado : 0.0,
       descontoValorSolicitado: _modoDesconto == 'BRL' ? (_descontoValorSolicitado ?? 0.0) : null,
       roundingMode: _roundingMode,
+    );
+  }
+
+  void _selecionarTudoEmEstoque({bool usarQuantidadeTotalEstoque = false}) {
+    final emEstoque = _pecasDisponiveis
+        .where((p) => ((p['estoqueProntoUnidades'] as num?)?.toInt() ?? 0) > 0)
+        .toList();
+    if (emEstoque.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Nenhuma peça com estoque disponível (> 0 un) no catálogo.'),
+          backgroundColor: AppColors.warningDark,
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      for (final prod in emEstoque) {
+        final prodId = (prod['id'] ?? '').toString();
+        if (prodId.isEmpty) continue;
+        final estoque = ((prod['estoqueProntoUnidades'] as num?)?.toInt() ?? 0).clamp(1, 9999);
+        final qtdDesejada = usarQuantidadeTotalEstoque ? estoque : 1;
+        final existing = _selecionados[prodId];
+        if (existing != null) {
+          _selecionados[prodId] = existing.copyWith(
+            quantidade: usarQuantidadeTotalEstoque ? estoque : existing.quantidade,
+          );
+        } else {
+          final costInfo = BundleService.extractProductCost(prod);
+          final extra = BundleService.parseExtra(prod);
+          final pecasMesa = ((prod['quantidadePecasNaMesa'] as num?)?.toInt() ?? 1).clamp(1, 9999);
+          final tempoMesa = (prod['tempoImpressaoMinutos'] as num?)?.toInt() ?? 0;
+          final tempoUnit = pecasMesa > 1 ? (tempoMesa / pecasMesa).round() : tempoMesa;
+          final thumb = ImagePasteService.decodeBase64Safe(extra['thumbnailBase64']);
+
+          _selecionados[prodId] = BundleItemSelection(
+            produtoId: prodId,
+            nome: (prod['nome'] ?? 'Peça 3D').toString(),
+            quantidade: qtdDesejada,
+            precoUnitario: (prod['precoVendaSugerido'] as num?)?.toDouble() ?? 0.0,
+            custoUnitario: costInfo.custoUnitario,
+            custoEstimado: costInfo.estimado,
+            tempoUnitarioMinutos: tempoUnit,
+            estoqueProntoUnidades: estoque,
+            thumbnailBytes: thumb,
+          );
+          _fotoBytes ??= thumb;
+        }
+      }
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          usarQuantidadeTotalEstoque
+              ? '${emEstoque.length} item(ns) selecionados com toda a quantidade em estoque!'
+              : '${emEstoque.length} item(ns) em estoque adicionados ao conjunto!',
+        ),
+        backgroundColor: AppColors.success,
+      ),
     );
   }
 
@@ -302,7 +376,14 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
   @override
   Widget build(BuildContext context) {
     final calc = _calcular();
+    final totalEmEstoque = _pecasDisponiveis
+        .where((p) => ((p['estoqueProntoUnidades'] as num?)?.toInt() ?? 0) > 0)
+        .length;
     final filtradas = _pecasDisponiveis.where((p) {
+      if (_somenteEmEstoque) {
+        final est = (p['estoqueProntoUnidades'] as num?)?.toInt() ?? 0;
+        if (est <= 0) return false;
+      }
       if (_busca.trim().isEmpty) return true;
       return (p['nome'] ?? '').toString().toLowerCase().contains(_busca.trim().toLowerCase());
     }).toList();
@@ -332,7 +413,12 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
                         icon: Icons.workspaces_rounded,
                         iconColor: AppColors.primary,
                         title: '1. Identidade & Foto do Conjunto',
-                        subtitle: 'Dê um nome comercial ao kit e cole (Ctrl+V) uma foto das peças juntas',
+                        subtitle: 'Salvo automaticamente na categoria Conjuntos do Catálogo',
+                        trailing: AppStatusBadge(
+                          label: 'Categoria: Conjunto',
+                          color: AppColors.primary,
+                          compact: true,
+                        ),
                       ),
                       const SizedBox(height: 10),
                       Card(
@@ -389,6 +475,62 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
                                   isDense: true,
                                 ),
                                 onChanged: (v) => setState(() => _busca = v),
+                              ),
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  FilterChip(
+                                    key: const Key('chip_bundle_somente_estoque'),
+                                    avatar: Icon(
+                                      Icons.inventory_2_rounded,
+                                      size: 15,
+                                      color: _somenteEmEstoque ? Colors.white : AppColors.successDark,
+                                    ),
+                                    label: Text('Somente em estoque ($totalEmEstoque)'),
+                                    selected: _somenteEmEstoque,
+                                    selectedColor: AppColors.successDark,
+                                    checkmarkColor: Colors.white,
+                                    labelStyle: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: _somenteEmEstoque ? Colors.white : context.appTextPrimary,
+                                    ),
+                                    onSelected: (v) => setState(() => _somenteEmEstoque = v),
+                                  ),
+                                  if (totalEmEstoque > 0)
+                                    FilledButton.tonalIcon(
+                                      key: const Key('btn_selecionar_tudo_estoque'),
+                                      onPressed: () => _selecionarTudoEmEstoque(),
+                                      icon: const Icon(Icons.done_all_rounded, size: 16),
+                                      label: const Text('Selecionar tudo em estoque'),
+                                      style: FilledButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        backgroundColor: context.appTint(AppColors.primary, lightAlpha: 0.14, darkAlpha: 0.28),
+                                        foregroundColor: context.appPrimary,
+                                      ),
+                                    ),
+                                  if (totalEmEstoque > 0 && _selecionados.isNotEmpty)
+                                    OutlinedButton.icon(
+                                      key: const Key('btn_usar_qtd_total_estoque'),
+                                      onPressed: () => _selecionarTudoEmEstoque(usarQuantidadeTotalEstoque: true),
+                                      icon: const Icon(Icons.layers_rounded, size: 15),
+                                      label: const Text('Usar qtd. total em estoque'),
+                                      style: OutlinedButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                      ),
+                                    ),
+                                  if (_selecionados.isNotEmpty)
+                                    TextButton.icon(
+                                      key: const Key('btn_limpar_selecao_conjunto'),
+                                      onPressed: () => setState(() => _selecionados.clear()),
+                                      icon: const Icon(Icons.clear_all_rounded, size: 16, color: AppColors.danger),
+                                      label: const Text('Limpar', style: TextStyle(color: AppColors.danger)),
+                                      style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                                    ),
+                                ],
                               ),
                               const SizedBox(height: 12),
                               if (filtradas.isEmpty)

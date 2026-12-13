@@ -516,10 +516,13 @@ extension _PricingSummarySections on _PricingCalculatorScreenState {
                       children: [
                         Expanded(
                           child: OutlinedButton.icon(
-                            onPressed: () => QuoteExportService.shareViaWhatsApp(
-                              context,
-                              _buildExportData(calc),
-                            ),
+                            onPressed: () async {
+                              final data = _buildExportData(calc);
+                              final prepared =
+                                  await _garantirOrcamentoParaLinkInterativo(calc, data);
+                              if (!context.mounted) return;
+                              await QuoteExportService.shareViaWhatsApp(context, prepared);
+                            },
                             icon: const Icon(Icons.chat_rounded, size: 15, color: Color(0xFF34D399)),
                             label: const Text('WhatsApp', style: TextStyle(fontSize: 11.5, color: Colors.white)),
                             style: OutlinedButton.styleFrom(
@@ -554,10 +557,13 @@ extension _PricingSummarySections on _PricingCalculatorScreenState {
                         const SizedBox(width: 8),
                         Expanded(
                           child: ElevatedButton.icon(
-                            onPressed: () => QuoteExportService.exportPdf(
-                              context,
-                              _buildExportData(calc),
-                            ),
+                            onPressed: () async {
+                              final data = _buildExportData(calc);
+                              final prepared =
+                                  await _garantirOrcamentoParaLinkInterativo(calc, data);
+                              if (!context.mounted) return;
+                              await QuoteExportService.exportPdf(context, prepared);
+                            },
                             icon: const Icon(Icons.picture_as_pdf_rounded, size: 15),
                             label: const Text('.PDF', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
                             style: ElevatedButton.styleFrom(

@@ -6,11 +6,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_iii_3d/database/db_helper.dart';
 import 'package:mobile_iii_3d/features/filaments/screens/filaments_screen.dart';
+import 'package:mobile_iii_3d/features/finance/screens/finance_screen.dart';
+import 'package:mobile_iii_3d/features/products/screens/bundle_builder_screen.dart';
+import 'package:mobile_iii_3d/features/products/screens/products_screen.dart';
+import 'package:mobile_iii_3d/features/quotes/screens/public_quote_screen.dart';
 import 'package:mobile_iii_3d/features/quotes/screens/quotes_screen.dart';
 import 'package:mobile_iii_3d/services/commercial_tools_service.dart';
 import 'package:mobile_iii_3d/services/company_settings_service.dart';
 import 'package:mobile_iii_3d/services/delivery_label_service.dart';
 import 'package:mobile_iii_3d/services/pdf_share_service.dart';
+import 'package:mobile_iii_3d/services/quote_export_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -440,6 +445,214 @@ void main() {
       );
       expect(pdfPago.length, greaterThan(1000));
       expect(utf8.decode(pdfPago.sublist(0, 5), allowMalformed: true), '%PDF-');
+    });
+  });
+
+  group('6. Código do Orçamento no WhatsApp e no Link compartilhável', () {
+    test('buildWhatsAppMessage e buildShareableLink incluem e decodificam codigoOrcamento', () {
+      const exportData = QuoteExportData(
+        projeto: 'Dragão Articulado',
+        materiaisResumo: 'PLA Silk Ouro',
+        tempoMinutos: 185,
+        valorFinal: 89.90,
+        canalNome: 'Venda Direta',
+        formaPagamento: 'Pix',
+        validadeDias: 15,
+        codigoOrcamento: 'ORC-778899',
+      );
+
+      final waMsg = QuoteExportService.buildWhatsAppMessage(exportData);
+      expect(waMsg, contains('*Código:* ORC-778899'));
+      expect(waMsg, contains('*Projeto:* Dragão Articulado'));
+
+      final link = QuoteExportService.buildShareableLink(exportData);
+      final decoded = PublicQuoteData.fromUri(Uri.parse(link));
+      expect(decoded, isNotNull);
+      expect(decoded!.codigoOrcamento, 'ORC-778899');
+      expect(decoded.projeto, 'Dragão Articulado');
+    });
+
+    testWidgets('PublicQuoteScreen não exibe botão Área do Gestor ao cliente', (tester) async {
+      final quote = PublicQuoteData(
+        codigoOrcamento: 'ORC-778899',
+        projeto: 'Dragão Articulado',
+        materiaisResumo: 'PLA Silk Ouro',
+        tempoMinutos: 185,
+        valorFinal: 89.90,
+        formaPagamento: 'Pix',
+        validadeDias: 15,
+      );
+
+      await tester.pumpWidget(MaterialApp(home: PublicQuoteScreen(initialData: quote)));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Área do Gestor'), findsNothing);
+      expect(find.text('PROPOSTA ORC-778899'), findsOneWidget);
+    });
+  });
+
+  group('7. Financeiro: Detalhes do item vendido e menu kebab no Extrato', () {
+    testWidgets('clicar no lançamento exibe item vendido e menu kebab oferece ações estilo Catálogo', (tester) async {
+      await tester.runAsync(() async {
+        await DbHelper.limparTodosDados();
+        await DbHelper.insert('clientes', {
+          'id': 'cli_fin_1',
+          'nome': 'Fernanda Lima',
+          'telefoneWhatsapp': '(54) 99222-3333',
+        });
+        await DbHelper.insert('vendas', {
+          'id': 'venda_fin_1',
+          'codigoOrcamento': 'ORC-554433',
+          'clienteId': 'cli_fin_1',
+          'valorTotal': 140.0,
+          'valorJaPago': 140.0,
+          'statusOrcamento': 'APROVADO',
+          'statusProducao': 'CONCLUIDO',
+          'statusPagamento': 'PAGO',
+          'quantidadePecas': 2,
+          'dataCriacao': DateTime.now().toIso8601String(),
+          'observacoes': 'Item: Porta-Controles Darth Vader | Qtd: 2 un | Tempo: 210 min | Filamentos: PLA Preto Fosco',
+        });
+        await DbHelper.insert('movimentacoes_caixa', {
+          'id': 'mov_fin_1',
+          'tipo': 'ENTRADA',
+          'categoria': 'VENDA',
+          'referenciaId': 'venda_fin_1',
+          'descricao': 'Pagamento ORC-554433',
+          'valor': 140.0,
+          'dataMovimentacao': DateTime.now().toIso8601String(),
+          'status': 'PAGO',
+        });
+      });
+
+      await tester.pumpWidget(const MaterialApp(home: FinanceScreen()));
+      await _pumpUntilLoaded(tester);
+
+      final scroll = find.byType(Scrollable).first;
+      final tile = find.byKey(const Key('tile_mov_mov_fin_1'));
+      await tester.scrollUntilVisible(tile, 200, scrollable: scroll);
+      await tester.drag(scroll, const Offset(0, -180));
+      await tester.pumpAndSettle();
+      expect(tile, findsOneWidget);
+
+      // Clicar no lançamento abre detalhes com informações do item vendido
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('card_detalhe_item_vendido')), findsOneWidget);
+      expect(find.text('Porta-Controles Darth Vader'), findsOneWidget);
+      expect(find.text('ORC-554433'), findsOneWidget);
+      expect(find.textContaining('Fernanda Lima'), findsOneWidget);
+      expect(find.textContaining('PLA Preto Fosco'), findsOneWidget);
+
+      // Fechar modal de detalhes
+      await tester.tap(find.byIcon(Icons.close_rounded));
+      await tester.pumpAndSettle();
+
+      // Abrir menu kebab e conferir opções semelhantes ao Catálogo
+      final kebab = find.byKey(const Key('menu_mov_mov_fin_1'));
+      await tester.tap(kebab);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Ver item vendido'), findsOneWidget);
+      expect(find.text('Editar lançamento'), findsOneWidget);
+      expect(find.text('Duplicar lançamento'), findsOneWidget);
+      expect(find.text('Exportar / Enviar .PDF'), findsOneWidget);
+      expect(find.text('Enviar recibo no WhatsApp'), findsOneWidget);
+      expect(find.text('Etiqueta de Entrega (.PDF)'), findsOneWidget);
+      expect(find.text('Excluir lançamento'), findsOneWidget);
+    });
+  });
+
+  group('8. Catálogo: ordenação por estoque, novos filtros e Montar Conjunto com todo estoque', () {
+    testWidgets('ProductsScreen ordena itens em estoque na frente de zerados e filtra Em/Sem Estoque', (tester) async {
+      await tester.runAsync(() async {
+        await DbHelper.limparTodosDados();
+        await DbHelper.insert('produtos', {
+          'id': 'prod_zero_1',
+          'nome': 'AAA Peça Zerada',
+          'tempoImpressaoMinutos': 60,
+          'estoqueProntoUnidades': 0,
+          'precoVendaSugerido': 30.0,
+        });
+        await DbHelper.insert('produtos', {
+          'id': 'prod_est_1',
+          'nome': 'ZZZ Peça Com Estoque',
+          'tempoImpressaoMinutos': 90,
+          'estoqueProntoUnidades': 4,
+          'precoVendaSugerido': 55.0,
+        });
+      });
+
+      await tester.pumpWidget(const MaterialApp(home: ProductsScreen()));
+      await _pumpUntilLoaded(tester);
+
+      // Item com estoque (>0) deve aparecer acima do item zerado mesmo começando com ZZZ
+      final yComEstoque = tester.getTopLeft(find.text('ZZZ Peça Com Estoque')).dy;
+      final yZerada = tester.getTopLeft(find.text('AAA Peça Zerada')).dy;
+      expect(yComEstoque, lessThan(yZerada));
+
+      // Filtrar Em Estoque oculta a zerada
+      await tester.tap(find.byKey(const Key('chip_filtro_em_estoque')));
+      await tester.pumpAndSettle();
+      expect(find.text('ZZZ Peça Com Estoque'), findsOneWidget);
+      expect(find.text('AAA Peça Zerada'), findsNothing);
+
+      // Filtrar Sem Estoque mostra apenas a zerada
+      await tester.tap(find.byKey(const Key('chip_filtro_sem_estoque')));
+      await tester.pumpAndSettle();
+      expect(find.text('AAA Peça Zerada'), findsOneWidget);
+      expect(find.text('ZZZ Peça Com Estoque'), findsNothing);
+    });
+
+    testWidgets('BundleBuilderScreen filtra somente em estoque e seleciona tudo em estoque em 1 clique', (tester) async {
+      await tester.runAsync(() async {
+        await DbHelper.limparTodosDados();
+        await DbHelper.insert('produtos', {
+          'id': 'kit_p_zero',
+          'nome': 'Peça Sem Estoque',
+          'tempoImpressaoMinutos': 50,
+          'estoqueProntoUnidades': 0,
+          'precoVendaSugerido': 25.0,
+        });
+        await DbHelper.insert('produtos', {
+          'id': 'kit_p_est_a',
+          'nome': 'Vaso A Estoque',
+          'tempoImpressaoMinutos': 60,
+          'estoqueProntoUnidades': 3,
+          'precoVendaSugerido': 40.0,
+        });
+        await DbHelper.insert('produtos', {
+          'id': 'kit_p_est_b',
+          'nome': 'Vaso B Estoque',
+          'tempoImpressaoMinutos': 70,
+          'estoqueProntoUnidades': 2,
+          'precoVendaSugerido': 60.0,
+        });
+      });
+
+      await tester.pumpWidget(const MaterialApp(home: BundleBuilderScreen()));
+      await _pumpUntilLoaded(tester);
+
+      expect(find.text('Categoria: Conjunto'), findsOneWidget);
+
+      // Filtrar somente em estoque oculta Peça Sem Estoque
+      final chipEst = find.byKey(const Key('chip_bundle_somente_estoque'));
+      await tester.ensureVisible(chipEst);
+      await tester.tap(chipEst);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Vaso A Estoque'), findsOneWidget);
+      expect(find.text('Vaso B Estoque'), findsOneWidget);
+      expect(find.text('Peça Sem Estoque'), findsNothing);
+
+      // Selecionar tudo em estoque em 1 clique
+      final btnTudo = find.byKey(const Key('btn_selecionar_tudo_estoque'));
+      await tester.ensureVisible(btnTudo);
+      await tester.tap(btnTudo);
+      await tester.pumpAndSettle();
+
+      expect(find.text('2 modelo(s) • 2 peça(s) selecionadas'), findsOneWidget);
     });
   });
 }

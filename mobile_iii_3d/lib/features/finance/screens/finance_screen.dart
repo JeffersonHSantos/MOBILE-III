@@ -3,9 +3,16 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/cloud_sync_service.dart';
+import '../../../services/commercial_tools_service.dart';
+import '../../../services/company_settings_service.dart';
+import '../../../services/delivery_label_service.dart';
 import '../../../services/finance_report_service.dart';
+import '../../../services/image_paste_service.dart';
+import '../../../services/order_workflow_service.dart';
+import '../../../services/quote_export_service.dart';
 import '../../../widgets/app_ui.dart';
 import '../../../widgets/finance_charts.dart';
 
@@ -23,6 +30,11 @@ class _FinanceScreenState extends State<FinanceScreen> {
   List<Map<String, dynamic>> _impressoras = [];
   List<Map<String, dynamic>> _filamentos = [];
   List<Map<String, dynamic>> _insumos = [];
+  Map<String, Map<String, dynamic>> _vendasPorId = {};
+  Map<String, Map<String, dynamic>> _vendasPorCodigo = {};
+  Map<String, Map<String, dynamic>> _clientesPorId = {};
+  List<Map<String, dynamic>> _canaisVenda = [];
+  List<Map<String, dynamic>> _formasPagamento = [];
   bool _isLoading = true;
   int _selectedSection = 0; // 0 = Caixa & Extrato, 1 = Payback Completo
   String _periodoFiltro = 'TUDO'; // '7D', '30D', 'MES', 'TUDO'
@@ -47,11 +59,41 @@ class _FinanceScreenState extends State<FinanceScreen> {
 
   Future<void> _carregar() async {
     setState(() => _isLoading = true);
-    final movs = await DbHelper.getAll('movimentacoes_caixa');
-    final avs = await DbHelper.getAll('avarias');
-    final imps = await DbHelper.getAll('impressoras');
-    final fils = await DbHelper.getAll('filamentos');
-    final ins = await DbHelper.getAll('insumos');
+    final results = await Future.wait([
+      DbHelper.getAll('movimentacoes_caixa'),
+      DbHelper.getAll('avarias'),
+      DbHelper.getAll('impressoras'),
+      DbHelper.getAll('filamentos'),
+      DbHelper.getAll('insumos'),
+      DbHelper.getAll('vendas'),
+      DbHelper.getAll('clientes'),
+      DbHelper.getAll('canais_venda'),
+      DbHelper.getAll('formas_pagamento'),
+    ]);
+    final movs = results[0];
+    final avs = results[1];
+    final imps = results[2];
+    final fils = results[3];
+    final ins = results[4];
+    final vendas = results[5];
+    final clientes = results[6];
+    final canais = results[7];
+    final formas = results[8];
+
+    final vendasById = <String, Map<String, dynamic>>{};
+    final vendasByCod = <String, Map<String, dynamic>>{};
+    for (final v in vendas) {
+      final id = v['id']?.toString();
+      if (id != null && id.isNotEmpty) vendasById[id] = v;
+      final cod = (v['codigoOrcamento'] ?? '').toString().trim().toUpperCase();
+      if (cod.isNotEmpty) vendasByCod[cod] = v;
+    }
+
+    final clientesById = <String, Map<String, dynamic>>{
+      for (final c in clientes)
+        if (c['id'] != null) c['id'].toString(): c,
+    };
+
     if (mounted) {
       setState(() {
         _movimentacoes = movs.reversed.toList();
@@ -59,9 +101,592 @@ class _FinanceScreenState extends State<FinanceScreen> {
         _impressoras = imps;
         _filamentos = fils;
         _insumos = ins;
+        _vendasPorId = vendasById;
+        _vendasPorCodigo = vendasByCod;
+        _clientesPorId = clientesById;
+        _canaisVenda = canais;
+        _formasPagamento = formas;
         _isLoading = false;
       });
     }
+  }
+
+  Map<String, dynamic>? _resolverVendaVinculada(Map<String, dynamic> mov) {
+    final refId = (mov['referenciaId'] ?? '').toString().trim();
+    if (refId.isNotEmpty && _vendasPorId.containsKey(refId)) {
+      return _vendasPorId[refId];
+    }
+    final desc = (mov['descricao'] ?? '').toString().toUpperCase();
+    final match = RegExp(r'ORC-[A-Z0-9_-]+').firstMatch(desc);
+    if (match != null) {
+      final cod = match.group(0)!;
+      if (_vendasPorCodigo.containsKey(cod)) {
+        return _vendasPorCodigo[cod];
+      }
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? _resolverClienteDaVenda(Map<String, dynamic>? venda) {
+    final cliId = venda?['clienteId']?.toString();
+    if (cliId == null || cliId.isEmpty) return null;
+    return _clientesPorId[cliId];
+  }
+
+  QuoteExportData _buildExportDataFromVenda(Map<String, dynamic> venda) {
+    final obs = (venda['observacoes'] ?? '').toString();
+    final projeto = OrderWorkflowService.extractTituloItem(venda);
+    final tempoMinutos = OrderWorkflowService.extractTempoMinutos(venda);
+    final materiais = OrderWorkflowService.extractMateriaisResumo(venda);
+    final qtd = OrderWorkflowService.extractQuantidadePecas(venda);
+
+    final canal = _canaisVenda.firstWhere(
+      (c) => c['id'] == venda['canalVendaId'],
+      orElse: () => {'nome': 'Venda Direta'},
+    );
+    final fp = _formasPagamento.firstWhere(
+      (f) => f['id'] == venda['formaPagamentoId'],
+      orElse: () => {'nome': 'Pix'},
+    );
+
+    final valorFinal = OrderWorkflowService.valorTotal(venda);
+    final cliente = _resolverClienteDaVenda(venda);
+    final thumbBytes = ImagePasteService.decodeBase64Safe(venda['thumbnailBase64']);
+
+    return QuoteExportData(
+      projeto: projeto,
+      materiaisResumo: materiais.isEmpty ? obs : materiais,
+      tempoMinutos: tempoMinutos,
+      valorFinal: valorFinal,
+      canalNome: (canal['nome'] ?? 'Venda Direta').toString(),
+      formaPagamento: (fp['nome'] ?? 'Pix').toString(),
+      validadeDias: 15,
+      quantidadePecas: qtd,
+      valorUnitario: qtd > 1 ? valorFinal / qtd : null,
+      thumbnailBytes: thumbBytes,
+      vendaId: venda['id']?.toString(),
+      codigoOrcamento: venda['codigoOrcamento']?.toString(),
+      clienteNome: cliente?['nome']?.toString(),
+      publicQuoteId: venda['publicQuoteId']?.toString(),
+      statusOrcamento: OrderWorkflowService.statusOrcamento(venda),
+    );
+  }
+
+  Future<void> _editarMovimentacao(Map<String, dynamic> mov) async {
+    const tiposValidos = ['ENTRADA', 'SAIDA_ESTOQUE', 'SAIDA_INVESTIMENTO', 'SAIDA_DESPESA'];
+    const categoriasValidas = ['VENDA', 'FILAMENTO', 'INSUMO', 'IMPRESSORA', 'MANUTENCAO', 'AVARIA', 'OUTROS'];
+    const statusValidos = ['PAGO', 'PENDENTE'];
+
+    final rawTipo = (mov['tipo'] ?? 'ENTRADA').toString();
+    final rawCat = (mov['categoria'] ?? 'OUTROS').toString();
+    final rawStatus = (mov['status'] ?? 'PAGO').toString();
+
+    String tipo = tiposValidos.contains(rawTipo) ? rawTipo : 'ENTRADA';
+    String categoria = categoriasValidas.contains(rawCat) ? rawCat : 'OUTROS';
+    String status = statusValidos.contains(rawStatus) ? rawStatus : 'PAGO';
+    final descCtrl = TextEditingController(text: (mov['descricao'] ?? '').toString());
+    final valorCtrl = TextEditingController(
+      text: ((mov['valor'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2),
+    );
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) => AlertDialog(
+          title: const Text('Editar Lançamento'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  value: tipo,
+                  decoration: const InputDecoration(labelText: 'Tipo'),
+                  items: const [
+                    DropdownMenuItem(value: 'ENTRADA', child: Text('Entrada (Receita)')),
+                    DropdownMenuItem(value: 'SAIDA_ESTOQUE', child: Text('Saída - Compra de Estoque')),
+                    DropdownMenuItem(value: 'SAIDA_INVESTIMENTO', child: Text('Saída - Investimento / Máquina')),
+                    DropdownMenuItem(value: 'SAIDA_DESPESA', child: Text('Saída - Despesa Geral')),
+                  ],
+                  onChanged: (v) => setDlgState(() => tipo = v ?? 'ENTRADA'),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: categoria,
+                  decoration: const InputDecoration(labelText: 'Categoria'),
+                  items: const [
+                    DropdownMenuItem(value: 'VENDA', child: Text('Venda')),
+                    DropdownMenuItem(value: 'FILAMENTO', child: Text('Filamento')),
+                    DropdownMenuItem(value: 'INSUMO', child: Text('Insumo')),
+                    DropdownMenuItem(value: 'IMPRESSORA', child: Text('Impressora')),
+                    DropdownMenuItem(value: 'MANUTENCAO', child: Text('Manutenção')),
+                    DropdownMenuItem(value: 'AVARIA', child: Text('Avaria / Perda')),
+                    DropdownMenuItem(value: 'OUTROS', child: Text('Outros')),
+                  ],
+                  onChanged: (v) => setDlgState(() => categoria = v ?? 'OUTROS'),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: status,
+                  decoration: const InputDecoration(labelText: 'Status'),
+                  items: const [
+                    DropdownMenuItem(value: 'PAGO', child: Text('Pago')),
+                    DropdownMenuItem(value: 'PENDENTE', child: Text('Pendente')),
+                  ],
+                  onChanged: (v) => setDlgState(() => status = v ?? 'PAGO'),
+                ),
+                const SizedBox(height: 10),
+                TextFormField(
+                  key: const Key('input_editar_mov_desc'),
+                  controller: descCtrl,
+                  decoration: const InputDecoration(labelText: 'Descrição'),
+                ),
+                const SizedBox(height: 10),
+                TextFormField(
+                  key: const Key('input_editar_mov_valor'),
+                  controller: valorCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Valor (R\$)'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            ElevatedButton(
+              key: const Key('btn_salvar_edicao_mov'),
+              onPressed: () async {
+                final val = double.tryParse(valorCtrl.text.replaceAll(',', '.')) ?? 0.0;
+                if (descCtrl.text.trim().isEmpty || val <= 0) return;
+
+                final updated = Map<String, dynamic>.from(mov);
+                updated['tipo'] = tipo;
+                updated['categoria'] = categoria;
+                updated['status'] = status;
+                updated['descricao'] = descCtrl.text.trim();
+                updated['valor'] = val;
+                await DbHelper.update('movimentacoes_caixa', updated, mov['id']);
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+                await _carregar();
+                if (mounted) {
+                  ScaffoldMessenger.of(this.context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Lançamento atualizado com sucesso!'),
+                      backgroundColor: AppColors.success,
+                    ),
+                  );
+                }
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Salvar'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _duplicarMovimentacao(Map<String, dynamic> mov) async {
+    await DbHelper.insert('movimentacoes_caixa', {
+      'tipo': mov['tipo'] ?? 'ENTRADA',
+      'categoria': mov['categoria'] ?? 'OUTROS',
+      'referenciaId': mov['referenciaId'],
+      'descricao': '${mov['descricao'] ?? 'Lançamento'} (Cópia)',
+      'valor': (mov['valor'] as num?)?.toDouble() ?? 0.0,
+      'dataMovimentacao': DateTime.now().toIso8601String(),
+      'status': mov['status'] ?? 'PAGO',
+    });
+    await _carregar();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Lançamento duplicado no extrato!'),
+          backgroundColor: AppColors.primary,
+        ),
+      );
+    }
+  }
+
+  Future<void> _enviarReciboWhatsApp(
+    Map<String, dynamic> mov,
+    Map<String, dynamic> venda,
+  ) async {
+    final company = await CompanySettingsService.load();
+    final cliente = _resolverClienteDaVenda(venda);
+    final clienteNome = (cliente?['nome'] ?? '').toString().trim();
+    final saudacao = clienteNome.isNotEmpty ? 'Olá, $clienteNome!' : 'Olá!';
+    final codigo = (venda['codigoOrcamento'] ?? '').toString().trim();
+    final item = OrderWorkflowService.extractTituloItem(venda);
+    final qtd = OrderWorkflowService.extractQuantidadePecas(venda);
+    final valMov = (mov['valor'] as num?)?.toDouble() ?? 0.0;
+    final totalVenda = OrderWorkflowService.valorTotal(venda);
+    final restante = OrderWorkflowService.valorRestante(venda);
+    final dt = DateTime.tryParse((mov['dataMovimentacao'] ?? '').toString());
+    final dtStr = dt != null ? DateFormat('dd/MM/yyyy HH:mm').format(dt) : '';
+
+    final buf = StringBuffer()
+      ..writeln('$saudacao Segue o comprovante de pagamento — *${company.empresaNome}*:')
+      ..writeln('')
+      ..writeln('${codigo.isNotEmpty ? '*Pedido:* $codigo\n' : ''}*Item:* $item${qtd > 1 ? ' ($qtd un)' : ''}')
+      ..writeln('*Valor recebido:* ${_currencyFormat.format(valMov)}')
+      ..writeln('*Total do pedido:* ${_currencyFormat.format(totalVenda)}');
+    if (restante > 0.009) {
+      buf.writeln('*Saldo restante:* ${_currencyFormat.format(restante)}');
+    } else {
+      buf.writeln('*Situação:* Pago integralmente ✅');
+    }
+    if (dtStr.isNotEmpty) buf.writeln('*Data:* $dtStr');
+    buf.writeln('\nObrigado pela preferência!');
+
+    final msg = buf.toString().trim();
+    await Clipboard.setData(ClipboardData(text: msg));
+    final uri = CommercialToolsService.buildWhatsAppUri(
+      message: msg,
+      phone: cliente?['telefoneWhatsapp']?.toString(),
+    );
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Recibo aberto no WhatsApp (e copiado)!'),
+          backgroundColor: AppColors.success,
+        ),
+      );
+    }
+  }
+
+  Future<void> _copiarResumoMovimentacao(
+    Map<String, dynamic> mov,
+    Map<String, dynamic>? venda,
+  ) async {
+    final isEntrada = mov['tipo'] == 'ENTRADA';
+    final val = (mov['valor'] as num?)?.toDouble() ?? 0.0;
+    final dt = DateTime.tryParse((mov['dataMovimentacao'] ?? '').toString());
+    final dtStr = dt != null ? DateFormat('dd/MM/yyyy HH:mm').format(dt) : '-';
+    final buf = StringBuffer()
+      ..writeln('${isEntrada ? "ENTRADA" : "SAÍDA"}: ${_currencyFormat.format(val)}')
+      ..writeln('Descrição: ${mov['descricao'] ?? '-'}')
+      ..writeln('Categoria: ${mov['categoria'] ?? '-'} • Status: ${mov['status'] ?? '-'}')
+      ..writeln('Data: $dtStr');
+    if (venda != null) {
+      final cli = _resolverClienteDaVenda(venda);
+      buf
+        ..writeln('Código: ${venda['codigoOrcamento'] ?? '-'}')
+        ..writeln('Item: ${OrderWorkflowService.extractTituloItem(venda)} (${OrderWorkflowService.extractQuantidadePecas(venda)} un)')
+        ..writeln('Cliente: ${cli?['nome'] ?? 'Cliente Avulso'}');
+    }
+    await Clipboard.setData(ClipboardData(text: buf.toString().trim()));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Resumo do lançamento copiado!'),
+          backgroundColor: AppColors.primary,
+        ),
+      );
+    }
+  }
+
+  Future<void> _mostrarDetalhesMovimentacao(Map<String, dynamic> mov) async {
+    final isEntrada = mov['tipo'] == 'ENTRADA';
+    final val = (mov['valor'] as num?)?.toDouble() ?? 0.0;
+    final dt = DateTime.tryParse((mov['dataMovimentacao'] ?? '').toString());
+    final dtStr = dt != null ? DateFormat('dd/MM/yyyy HH:mm').format(dt) : 'Sem data';
+    final venda = _resolverVendaVinculada(mov);
+    final cliente = _resolverClienteDaVenda(venda);
+    final thumbBytes = venda != null
+        ? ImagePasteService.decodeBase64Safe(venda['thumbnailBase64'])
+        : null;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) {
+        final maxH = MediaQuery.of(ctx).size.height * 0.85;
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxH),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        backgroundColor: ctx.appTint(isEntrada ? AppColors.success : AppColors.danger),
+                        child: Icon(
+                          isEntrada ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
+                          color: isEntrada ? AppColors.success : AppColors.danger,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Detalhes do Lançamento',
+                              style: TextStyle(
+                                fontSize: 16.5,
+                                fontWeight: FontWeight.w800,
+                                color: ctx.appTextPrimary,
+                              ),
+                            ),
+                            Text(
+                              '${mov['categoria'] ?? 'OUTROS'} • ${mov['status'] ?? 'PAGO'} • $dtStr',
+                              style: TextStyle(fontSize: 12, color: ctx.appTextSecondary),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: ctx.appSurfaceAlt,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: ctx.appBorder),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          (mov['descricao'] ?? 'Sem descrição').toString(),
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                            color: ctx.appTextPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '${isEntrada ? "+" : "-"} ${_currencyFormat.format(val)}',
+                          style: tabularStyle(
+                            TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w900,
+                              color: isEntrada ? AppColors.success : AppColors.danger,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (venda != null) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      key: const Key('card_detalhe_item_vendido'),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: ctx.appTint(AppColors.primary, lightAlpha: 0.06, darkAlpha: 0.14),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: ctx.appTintBorder(AppColors.primary)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(Icons.shopping_bag_outlined, size: 17, color: AppColors.primary),
+                              const SizedBox(width: 6),
+                              const Expanded(
+                                child: Text(
+                                  'Item Vendido / Pedido Vinculado',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppColors.primary,
+                                  ),
+                                ),
+                              ),
+                              if ((venda['codigoOrcamento'] ?? '').toString().isNotEmpty)
+                                AppStatusBadge(
+                                  label: venda['codigoOrcamento'].toString(),
+                                  color: AppColors.primary,
+                                  compact: true,
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (thumbBytes != null) ...[
+                                Container(
+                                  width: 60,
+                                  height: 60,
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: ctx.appBorder),
+                                  ),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: Image.memory(thumbBytes, fit: BoxFit.cover),
+                                ),
+                                const SizedBox(width: 12),
+                              ],
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      OrderWorkflowService.extractTituloItem(venda),
+                                      style: TextStyle(
+                                        fontSize: 15.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: ctx.appTextPrimary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      'Quantidade: ${OrderWorkflowService.extractQuantidadePecas(venda)} un'
+                                      '${OrderWorkflowService.extractTempoMinutos(venda) > 0 ? " • Tempo: ${OrderWorkflowService.extractTempoMinutos(venda)} min" : ""}',
+                                      style: TextStyle(fontSize: 12.5, color: ctx.appTextSecondary),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Cliente: ${cliente?['nome'] ?? 'Cliente Avulso'}'
+                                      '${(cliente?['telefoneWhatsapp'] ?? '').toString().trim().isNotEmpty ? " (${cliente!['telefoneWhatsapp']})" : ""}',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: ctx.appTextPrimary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (OrderWorkflowService.extractMateriaisResumo(venda).isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              'Materiais: ${OrderWorkflowService.extractMateriaisResumo(venda)}',
+                              style: TextStyle(fontSize: 12, color: ctx.appTextSecondary),
+                            ),
+                          ],
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              AppStatusBadge(
+                                label: 'Total: ${_currencyFormat.format(OrderWorkflowService.valorTotal(venda))}',
+                                color: AppColors.primary,
+                                compact: true,
+                              ),
+                              AppStatusBadge(
+                                label: 'Pago: ${_currencyFormat.format(OrderWorkflowService.valorJaPago(venda))}',
+                                color: AppColors.successDark,
+                                compact: true,
+                              ),
+                              if (OrderWorkflowService.valorRestante(venda) > 0.009)
+                                AppStatusBadge(
+                                  label: 'Restante: ${_currencyFormat.format(OrderWorkflowService.valorRestante(venda))}',
+                                  color: AppColors.warningDark,
+                                  compact: true,
+                                ),
+                              AppStatusBadge(
+                                label: OrderWorkflowService.statusProducao(venda).replaceAll('_', ' '),
+                                color: AppColors.info,
+                                compact: true,
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ElevatedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            _enviarReciboWhatsApp(mov, venda);
+                          },
+                          icon: const Icon(Icons.chat_rounded, size: 17),
+                          label: const Text('Recibo WhatsApp'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppColors.success,
+                            foregroundColor: Colors.white,
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            QuoteExportService.exportPdf(context, _buildExportDataFromVenda(venda));
+                          },
+                          icon: const Icon(Icons.picture_as_pdf_outlined, size: 17),
+                          label: const Text('.PDF'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            final labelData = DeliveryLabelData.fromRecords(
+                              venda: venda,
+                              cliente: cliente,
+                            );
+                            DeliveryLabelService.exportLabelPdf(context, labelData);
+                          },
+                          icon: const Icon(Icons.local_shipping_outlined, size: 17),
+                          label: const Text('Etiqueta'),
+                        ),
+                      ],
+                    ),
+                  ] else ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      'Lançamento avulso do caixa (sem pedido de venda vinculado).',
+                      style: TextStyle(fontSize: 12.5, color: ctx.appTextSecondary),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _editarMovimentacao(mov);
+                            },
+                            icon: const Icon(Icons.edit_outlined, size: 17),
+                            label: const Text('Editar'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _copiarResumoMovimentacao(mov, null);
+                            },
+                            icon: const Icon(Icons.content_copy_rounded, size: 17),
+                            label: const Text('Copiar Resumo'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 
   List<Map<String, dynamic>> _filtrarPorPeriodo(List<Map<String, dynamic>> movs) {
@@ -726,7 +1351,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
               icon: Icons.receipt_long_rounded,
               iconColor: AppColors.primary,
               title: 'Extrato do Caixa (${movsFiltradas.length})',
-              subtitle: 'Toque na lixeira para remover lançamentos incorretos',
+              subtitle: 'Toque em um lançamento para ver o item vendido ou abra o menu ⋮',
             ),
             const SizedBox(height: 10),
 
@@ -745,9 +1370,16 @@ class _FinanceScreenState extends State<FinanceScreen> {
                 final val = (m['valor'] as num?)?.toDouble() ?? 0.0;
                 final dt = DateTime.tryParse((m['dataMovimentacao'] ?? '').toString());
                 final dtStr = dt != null ? DateFormat('dd/MM/yy HH:mm').format(dt) : '';
+                final vendaVinculada = _resolverVendaVinculada(m);
+                final tituloItemVendido = vendaVinculada != null
+                    ? OrderWorkflowService.extractTituloItem(vendaVinculada)
+                    : null;
+
                 return Card(
                   margin: const EdgeInsets.only(bottom: 8),
                   child: ListTile(
+                    key: Key('tile_mov_${m['id']}'),
+                    onTap: () => _mostrarDetalhesMovimentacao(m),
                     leading: CircleAvatar(
                       backgroundColor: context.appTint(isEntrada ? AppColors.success : AppColors.danger),
                       child: Icon(
@@ -755,10 +1387,18 @@ class _FinanceScreenState extends State<FinanceScreen> {
                         color: isEntrada ? AppColors.success : AppColors.danger,
                       ),
                     ),
-                    title: Text(m['descricao'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600)),
+                    title: Text(
+                      m['descricao'] ?? '',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                     subtitle: Text(
+                      '${tituloItemVendido != null ? "Item: $tituloItemVendido • " : ""}'
                       '${m['categoria']} • ${m['status']}${dtStr.isNotEmpty ? " • $dtStr" : ""}',
                       style: TextStyle(fontSize: 12, color: context.appTextSecondary),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                     ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -772,11 +1412,137 @@ class _FinanceScreenState extends State<FinanceScreen> {
                             ),
                           ),
                         ),
-                        IconButton(
-                          key: Key('btn_excluir_mov_${m['id']}'),
-                          tooltip: 'Excluir lançamento',
-                          icon: const Icon(Icons.delete_outline, size: 19, color: AppColors.danger),
-                          onPressed: () => _excluirMovimentacao(m),
+                        PopupMenuButton<String>(
+                          key: Key('menu_mov_${m['id']}'),
+                          tooltip: 'Mais opções',
+                          icon: Icon(
+                            Icons.more_vert_rounded,
+                            size: 20,
+                            color: context.appTextSecondary,
+                          ),
+                          onSelected: (acao) {
+                            switch (acao) {
+                              case 'detalhes':
+                                _mostrarDetalhesMovimentacao(m);
+                                break;
+                              case 'editar':
+                                _editarMovimentacao(m);
+                                break;
+                              case 'duplicar':
+                                _duplicarMovimentacao(m);
+                                break;
+                              case 'pdf':
+                                if (vendaVinculada != null) {
+                                  QuoteExportService.exportPdf(
+                                    context,
+                                    _buildExportDataFromVenda(vendaVinculada),
+                                  );
+                                }
+                                break;
+                              case 'whatsapp':
+                                if (vendaVinculada != null) {
+                                  _enviarReciboWhatsApp(m, vendaVinculada);
+                                }
+                                break;
+                              case 'etiqueta':
+                                if (vendaVinculada != null) {
+                                  final labelData = DeliveryLabelData.fromRecords(
+                                    venda: vendaVinculada,
+                                    cliente: _resolverClienteDaVenda(vendaVinculada),
+                                  );
+                                  DeliveryLabelService.exportLabelPdf(context, labelData);
+                                }
+                                break;
+                              case 'copiar':
+                                _copiarResumoMovimentacao(m, vendaVinculada);
+                                break;
+                              case 'excluir':
+                                _excluirMovimentacao(m);
+                                break;
+                            }
+                          },
+                          itemBuilder: (ctx) => [
+                            PopupMenuItem(
+                              value: 'detalhes',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: const Icon(Icons.visibility_outlined, size: 20),
+                                title: Text(
+                                  vendaVinculada != null
+                                      ? 'Ver item vendido'
+                                      : 'Ver detalhes',
+                                ),
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: 'editar',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.edit_outlined, size: 20),
+                                title: Text('Editar lançamento'),
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: 'duplicar',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.copy_all_rounded, size: 20),
+                                title: Text('Duplicar lançamento'),
+                              ),
+                            ),
+                            if (vendaVinculada != null) ...[
+                              const PopupMenuItem(
+                                value: 'pdf',
+                                child: ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: Icon(Icons.picture_as_pdf_outlined, size: 20),
+                                  title: Text('Exportar / Enviar .PDF'),
+                                ),
+                              ),
+                              const PopupMenuItem(
+                                value: 'whatsapp',
+                                child: ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: Icon(Icons.chat_outlined, size: 20),
+                                  title: Text('Enviar recibo no WhatsApp'),
+                                ),
+                              ),
+                              const PopupMenuItem(
+                                value: 'etiqueta',
+                                child: ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: Icon(Icons.local_shipping_outlined, size: 20),
+                                  title: Text('Etiqueta de Entrega (.PDF)'),
+                                ),
+                              ),
+                            ] else
+                              const PopupMenuItem(
+                                value: 'copiar',
+                                child: ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: Icon(Icons.content_copy_rounded, size: 20),
+                                  title: Text('Copiar resumo'),
+                                ),
+                              ),
+                            const PopupMenuDivider(),
+                            PopupMenuItem(
+                              key: Key('btn_excluir_mov_${m['id']}'),
+                              value: 'excluir',
+                              child: const ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.delete_outline_rounded, size: 20, color: AppColors.danger),
+                                title: Text('Excluir lançamento', style: TextStyle(color: AppColors.danger)),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),

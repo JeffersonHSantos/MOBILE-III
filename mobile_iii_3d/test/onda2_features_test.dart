@@ -77,14 +77,19 @@ void main() {
     expect(movRecente, findsOneWidget);
     expect(find.text('Compra PLA Antiga'), findsNothing);
 
-    // Voltar para Tudo e excluir com confirmação
+    // Voltar para Tudo e excluir pelo menu kebab com confirmação
     final chipTudo = find.byKey(const Key('chip_periodo_TUDO'));
     await tester.scrollUntilVisible(chipTudo, -300, scrollable: verticalScroll);
     await tester.tap(chipTudo);
     await tester.pumpAndSettle();
 
+    final menuKebab = find.byKey(const Key('menu_mov_mov_antiga_1'));
+    await tester.scrollUntilVisible(menuKebab, 200, scrollable: verticalScroll);
+    await tester.tap(menuKebab);
+    await tester.pumpAndSettle();
+
     final btnDel = find.byKey(const Key('btn_excluir_mov_mov_antiga_1'));
-    await tester.scrollUntilVisible(btnDel, 200, scrollable: verticalScroll);
+    expect(btnDel, findsOneWidget);
     await tester.tap(btnDel);
     await tester.pumpAndSettle();
     expect(find.text('Excluir Lançamento?'), findsOneWidget);

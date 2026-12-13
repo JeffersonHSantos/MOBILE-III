@@ -413,15 +413,6 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
               onPressed: () => ThemeService.toggle(),
             ),
           ),
-          TextButton.icon(
-            onPressed: () {
-              Navigator.of(context).pushReplacement(
-                MaterialPageRoute(builder: (_) => const LoginScreen()),
-              );
-            },
-            icon: const Icon(Icons.lock_open_rounded, color: Colors.white70, size: 16),
-            label: const Text('Área do Gestor', style: TextStyle(color: Colors.white70, fontSize: 12.5)),
-          ),
         ],
       ),
       body: SafeArea(

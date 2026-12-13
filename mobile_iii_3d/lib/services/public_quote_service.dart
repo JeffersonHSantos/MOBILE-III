@@ -281,7 +281,9 @@ class PublicQuoteData {
       final rawG = (map['g'] as num?)?.toDouble();
       final rawH = (map['h'] as num?)?.toDouble();
       final rawVu = (map['vu'] as num?)?.toDouble();
+      final rawCod = (map['c'] ?? '').toString().trim();
       return PublicQuoteData(
+        codigoOrcamento: rawCod.isEmpty ? null : rawCod,
         projeto: projeto.length > 200 ? projeto.substring(0, 200) : projeto,
         materiaisResumo: (map['m'] ?? '').toString().trim(),
         pesoGramas: (rawG != null && rawG.isFinite && rawG > 0) ? rawG : null,

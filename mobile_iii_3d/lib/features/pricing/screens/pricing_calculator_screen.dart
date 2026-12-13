@@ -76,6 +76,9 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
   String? _arquivoImportadoNome;
   SlicerTechnicalSheet? _fichaTecnica;
   Uint8List? _thumbnailBytes;
+  String? _lastAutoSavedSignature;
+  String? _lastAutoSavedVendaId;
+  String? _lastAutoSavedCodigo;
 
   bool _restoringDraft = false;
 

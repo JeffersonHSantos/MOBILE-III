@@ -413,11 +413,27 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
     PricingCalculationResult calc,
     QuoteExportData baseData,
   ) async {
+    final precoMesa = _precoCanalMesaExibido(calc);
+    final signature =
+        '${baseData.projeto}|${precoMesa.toStringAsFixed(2)}|${calc.quantidadePecasNaMesa}|${baseData.materiaisResumo}|${calc.tempoTotalEfetivoMinutos}';
+
+    if (_lastAutoSavedSignature == signature &&
+        _lastAutoSavedVendaId != null &&
+        _lastAutoSavedCodigo != null) {
+      final existing = await DbHelper.getById('vendas', _lastAutoSavedVendaId!);
+      if (existing != null) {
+        return baseData.copyWith(
+          vendaId: _lastAutoSavedVendaId,
+          codigoOrcamento: _lastAutoSavedCodigo,
+          publicQuoteId: existing['publicQuoteId']?.toString(),
+        );
+      }
+    }
+
     final vendaId = 'venda_${DateTime.now().millisecondsSinceEpoch}';
     final stamp = DateTime.now().millisecondsSinceEpoch.toString();
     final numOrc = stamp.substring(stamp.length - 6);
     final codigo = 'ORC-$numOrc';
-    final precoMesa = _precoCanalMesaExibido(calc);
     final unitario = calc.quantidadePecasNaMesa > 1 ? precoMesa / calc.quantidadePecasNaMesa : precoMesa;
 
     final pesoPurga = NumberParser.parseDouble(_pesoPurgaController.text, 0.0);
@@ -469,6 +485,9 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
         'thumbnailBase64': ImagePasteService.encodeBase64IfValid(_thumbnailBytes),
     });
     CloudSyncService.dataVersion.value++;
+    _lastAutoSavedSignature = signature;
+    _lastAutoSavedVendaId = vendaId;
+    _lastAutoSavedCodigo = codigo;
 
     return baseData.copyWith(vendaId: vendaId, codigoOrcamento: codigo);
   }

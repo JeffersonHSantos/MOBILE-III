@@ -173,10 +173,12 @@ class QuoteExportService {
         ? '*CATÁLOGO DE IMPRESSÃO 3D*'
         : '*ORÇAMENTO DE IMPRESSÃO 3D*';
     final labelValor = isCatalogSingle ? '*Valor:*' : '*Valor Final:*';
+    final codigoLimpo = (data.codigoOrcamento ?? '').trim();
+    final linhaCodigo = codigoLimpo.isNotEmpty ? '*Código:* $codigoLimpo\n' : '';
 
     return '''$tituloHeader
 ━━━━━━━━━━━━━━━━━━━━
-*Projeto:* ${data.projeto}$linhasKit$linhaQtd$linhaEstoque$linhaTamanho
+$linhaCodigo*Projeto:* ${data.projeto}$linhasKit$linhaQtd$linhaEstoque$linhaTamanho
 *Material/Cores:* ${data.materiaisResumo.isEmpty ? 'Conforme especificação' : data.materiaisResumo}$linhaTempo
 *Forma de pagamento:* ${data.formaPagamento} (${data.canalNome})
 ━━━━━━━━━━━━━━━━━━━━$linhaDesconto
@@ -213,6 +215,8 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
     final isCatalogSingle = data.isSingleCatalogOffer;
     final payload = {
       'p': data.projeto,
+      if (data.codigoOrcamento != null && data.codigoOrcamento!.trim().isNotEmpty)
+        'c': data.codigoOrcamento!.trim(),
       'm': data.materiaisResumo,
       't': data.tempoMinutos,
       'v': double.parse(data.valorFinal.toStringAsFixed(2)),
@@ -360,7 +364,7 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
               ),
               const SizedBox(height: 12),
               Text(
-                'Resumo: ${effectiveData.projeto} • ${_currency.format(effectiveData.valorFinal)}',
+                'Resumo: ${(effectiveData.codigoOrcamento ?? '').trim().isNotEmpty ? '${effectiveData.codigoOrcamento!.trim()} • ' : ''}${effectiveData.projeto} • ${_currency.format(effectiveData.valorFinal)}',
                 style: TextStyle(
                   fontWeight: FontWeight.w700,
                   color: summaryColor,
@@ -389,9 +393,11 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
                 final estoqueTag = effectiveData.estoqueBadgeCurto != null
                     ? ' • ${effectiveData.estoqueBadgeCurto}'
                     : '';
+                final codLimpo = (effectiveData.codigoOrcamento ?? '').trim();
+                final codTag = codLimpo.isNotEmpty ? ' *$codLimpo*' : '';
                 final waText = effectiveData.isSingleCatalogOffer
-                    ? 'Olá! Segue o link do produto (*${effectiveData.projeto}* — ${_currency.format(effectiveData.valorFinal)}$estoqueTag):\n$link\n\nVocê pode visualizar os detalhes e confirmar direto pelo link!'
-                    : 'Olá! Segue a proposta interativa do seu orçamento de impressão 3D (*${effectiveData.projeto}* — ${_currency.format(effectiveData.valorFinal)}):\n$link\n\nVocê pode visualizar os detalhes e aprovar direto pelo link!';
+                    ? 'Olá! Segue o link do produto$codTag (*${effectiveData.projeto}* — ${_currency.format(effectiveData.valorFinal)}$estoqueTag):\n$link\n\nVocê pode visualizar os detalhes e confirmar direto pelo link!'
+                    : 'Olá! Segue a proposta interativa do seu orçamento$codTag de impressão 3D (*${effectiveData.projeto}* — ${_currency.format(effectiveData.valorFinal)}):\n$link\n\nVocê pode visualizar os detalhes e aprovar direto pelo link!';
                 final uri = Uri.parse('https://wa.me/?text=${Uri.encodeComponent(waText)}');
                 await launchUrl(uri, mode: LaunchMode.externalApplication);
                 if (ctx.mounted) Navigator.pop(ctx);
@@ -1295,12 +1301,15 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
     );
 
     if (!context.mounted) return;
+    final codLimpo = (data.codigoOrcamento ?? '').trim();
+    final codPrefix = codLimpo.isNotEmpty ? '$codLimpo • ' : '';
     await PdfShareService.deliverPdf(
       context,
       bytes: pdfBytes,
       fileName: fileName,
-      title: 'Orçamento — ${data.projeto}',
-      shareText: 'Segue o orçamento em PDF de "${data.projeto}" (${_currency.format(data.valorFinal)}).',
+      title: 'Orçamento — $codPrefix${data.projeto}',
+      shareText:
+          'Segue o orçamento${codLimpo.isNotEmpty ? ' $codLimpo' : ''} em PDF de "${data.projeto}" (${_currency.format(data.valorFinal)}).',
     );
   }
 
