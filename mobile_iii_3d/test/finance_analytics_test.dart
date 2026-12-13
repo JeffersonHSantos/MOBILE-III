@@ -243,7 +243,7 @@ void main() {
         provisions: provisions,
       );
       expect(csv, contains('Fundo de Falhas (Risco);35,00;12,00;23,00'));
-      expect(csv, contains('Fundo de Manutencao;18,00;8,00;10,00'));
+      expect(csv, contains('Fundo de Manutencao e Calibracao;18,00;8,00;10,00'));
       expect(csv, contains('Desgaste / Depreciacao Maquinas;25,00;0,00;25,00'));
       expect(csv, contains('Energia Eletrica (kWh);9,50;4,00;5,50'));
 
@@ -328,10 +328,17 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('card_caixinha_falhas')), findsOneWidget);
-      expect(find.byKey(const Key('card_caixinha_manutencao')), findsOneWidget);
       expect(find.byKey(const Key('btn_caixinha_avaria')), findsOneWidget);
-      expect(find.byKey(const Key('btn_caixinha_manutencao')), findsOneWidget);
       expect(find.textContaining('3.0h de máquina faturadas'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('card_caixinha_manutencao')),
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('card_caixinha_manutencao')), findsOneWidget);
+      expect(find.byKey(const Key('btn_caixinha_manutencao')), findsOneWidget);
 
       // Abre aba Payback e confirma retorno real (> investido -> PAGO com sobra!)
       await tester.tap(find.byKey(const Key('tab_finance_payback')));

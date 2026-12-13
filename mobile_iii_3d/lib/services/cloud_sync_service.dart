@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../database/db_helper.dart';
 import 'auth_service.dart';
 import 'company_settings_service.dart';
@@ -115,7 +116,14 @@ class CloudSyncService {
   static final ValueNotifier<String?> statusMessage = ValueNotifier(null);
   static final ValueNotifier<WorkspaceInfo?> activeWorkspace = ValueNotifier(null);
   static final ValueNotifier<int> dataVersion = ValueNotifier(0);
+  static final ValueNotifier<int> pendingOfflineOpsCount = ValueNotifier(0);
   static final ValueNotifier<ClientQuoteDecisionEvent?> lastClientQuoteEvent = ValueNotifier(null);
+
+  static const String _offlineQueuePrefsKey = 'cloud_sync_offline_queue_v1';
+  static final Map<String, Map<String, dynamic>> _offlineQueue = {};
+  static bool _offlineQueueLoaded = false;
+  static bool _isFlushingOfflineQueue = false;
+  static Timer? _offlineRetryTimer;
 
   /// Código de convite capturado de um link `/convite?c=3D-XXXXXX` antes do login.
   static String? pendingInviteCode;
@@ -457,6 +465,7 @@ _(Válido por 24 horas • uso único)_''';
       CompanySettingsService.setActiveUserScope(targetWsId);
 
       final cloudInitialized = wsSnap.exists && (wsSnap.data()?['initialized'] == true);
+      await flushOfflineQueue(targetWsId);
       if (cloudInitialized) {
         await _pullAllFromCloud(targetWsId);
       } else if (canEditCurrentWorkspace) {
@@ -554,6 +563,7 @@ _(Válido por 24 horas • uso único)_''';
         activeWorkspace.value = _parseWorkspaceDoc(wsId, wsSnap.data()!);
       }
       final cloudInitialized = wsSnap.data()?['initialized'] == true;
+      await flushOfflineQueue(wsId);
 
       if (!forcePushLocal && cloudInitialized) {
         await _pullAllFromCloud(wsId);
@@ -659,6 +669,146 @@ _(Válido por 24 horas • uso único)_''';
     });
   }
 
+  static Future<void> _ensureOfflineQueueLoaded() async {
+    if (_offlineQueueLoaded) return;
+    _offlineQueueLoaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_offlineQueuePrefsKey);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          for (final entry in decoded.entries) {
+            if (entry.value is Map) {
+              _offlineQueue[entry.key.toString()] =
+                  Map<String, dynamic>.from(entry.value as Map);
+            }
+          }
+        }
+      }
+      pendingOfflineOpsCount.value = _offlineQueue.length;
+    } catch (_) {}
+  }
+
+  static Future<void> _persistOfflineQueue() async {
+    pendingOfflineOpsCount.value = _offlineQueue.length;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_offlineQueue.isEmpty) {
+        await prefs.remove(_offlineQueuePrefsKey);
+      } else {
+        await prefs.setString(_offlineQueuePrefsKey, jsonEncode(_offlineQueue));
+      }
+    } catch (_) {}
+  }
+
+  static void _scheduleOfflineRetry() {
+    _offlineRetryTimer?.cancel();
+    if (_offlineQueue.isEmpty) return;
+    _offlineRetryTimer = Timer(const Duration(seconds: 20), () {
+      final wsId = _activeWorkspaceId;
+      if (wsId != null) {
+        unawaited(flushOfflineQueue(wsId));
+      }
+    });
+  }
+
+  static Future<void> enqueueOfflineOp({
+    required String workspaceId,
+    required String op, // 'set' | 'delete'
+    required String table,
+    required String id,
+    Map<String, dynamic>? data,
+  }) async {
+    await _ensureOfflineQueueLoaded();
+    final key = '$workspaceId::$table::$id';
+    _offlineQueue[key] = {
+      'workspaceId': workspaceId,
+      'op': op,
+      'table': table,
+      'id': id,
+      if (data != null) 'data': _sanitizeForFirestore(data),
+      'queuedAt': DateTime.now().toIso8601String(),
+    };
+    await _persistOfflineQueue();
+    _scheduleOfflineRetry();
+  }
+
+  static Future<void> clearOfflineQueue() async {
+    _offlineRetryTimer?.cancel();
+    _offlineQueue.clear();
+    _offlineQueueLoaded = true;
+    await _persistOfflineQueue();
+  }
+
+  /// Reenvia automaticamente alterações feitas enquanto estava offline assim que a conexão volta.
+  static Future<int> flushOfflineQueue([String? workspaceIdOverride]) async {
+    await _ensureOfflineQueueLoaded();
+    if (_offlineQueue.isEmpty || _isFlushingOfflineQueue) return 0;
+    final wsId = workspaceIdOverride ?? _activeWorkspaceId;
+    if (wsId == null || !isCloudEnabledForUser || !canEditCurrentWorkspace) {
+      return 0;
+    }
+
+    final matchingKeys = _offlineQueue.entries
+        .where((e) => e.value['workspaceId']?.toString() == wsId)
+        .map((e) => e.key)
+        .toList();
+    if (matchingKeys.isEmpty) return 0;
+
+    _isFlushingOfflineQueue = true;
+    int flushed = 0;
+    try {
+      final token = 'tok_${DateTime.now().microsecondsSinceEpoch}';
+      _lastLocalChangeToken = token;
+      for (final key in matchingKeys) {
+        final item = _offlineQueue[key];
+        if (item == null) continue;
+        final op = (item['op'] ?? 'set').toString();
+        final table = (item['table'] ?? '').toString();
+        final id = (item['id'] ?? '').toString();
+        if (table.isEmpty || id.isEmpty) {
+          _offlineQueue.remove(key);
+          continue;
+        }
+        if (op == 'delete') {
+          await _workspaceDoc(wsId).collection(table).doc(id).delete();
+        } else {
+          final rawData = item['data'];
+          if (rawData is Map) {
+            await _workspaceDoc(wsId)
+                .collection(table)
+                .doc(id)
+                .set(_sanitizeForFirestore(Map<String, dynamic>.from(rawData)));
+          }
+        }
+        _offlineQueue.remove(key);
+        flushed++;
+      }
+
+      if (flushed > 0) {
+        await _workspaceDoc(wsId).update({
+          'initialized': true,
+          'lastChangeToken': token,
+          'lastUpdatedByUid': _activeUid,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        status.value = CloudSyncStatus.synced;
+        lastSyncedAt.value = DateTime.now();
+        statusMessage.value = '$flushed alteração(ões) offline sincronizadas na nuvem!';
+      }
+      await _persistOfflineQueue();
+      return flushed;
+    } catch (e) {
+      await _persistOfflineQueue();
+      _scheduleOfflineRetry();
+      _handleFirestoreError(e, 'flushOfflineQueue');
+      return flushed;
+    } finally {
+      _isFlushingOfflineQueue = false;
+    }
+  }
+
   static Future<void> pushRow(String table, String id, Map<String, dynamic> data) async {
     final wsId = _activeWorkspaceId;
     if (wsId == null ||
@@ -668,6 +818,7 @@ _(Válido por 24 horas • uso único)_''';
       return;
     }
     try {
+      await flushOfflineQueue(wsId);
       final token = 'tok_${DateTime.now().microsecondsSinceEpoch}';
       _lastLocalChangeToken = token;
       await _workspaceDoc(wsId).collection(table).doc(id).set(_sanitizeForFirestore(data));
@@ -680,6 +831,13 @@ _(Válido por 24 horas • uso único)_''';
       status.value = CloudSyncStatus.synced;
       lastSyncedAt.value = DateTime.now();
     } catch (e) {
+      await enqueueOfflineOp(
+        workspaceId: wsId,
+        op: 'set',
+        table: table,
+        id: id,
+        data: data,
+      );
       _handleFirestoreError(e, 'pushRow($table/$id)');
     }
   }
@@ -693,6 +851,7 @@ _(Válido por 24 horas • uso único)_''';
       return;
     }
     try {
+      await flushOfflineQueue(wsId);
       final token = 'tok_${DateTime.now().microsecondsSinceEpoch}';
       _lastLocalChangeToken = token;
       await _workspaceDoc(wsId).collection(table).doc(id).delete();
@@ -704,6 +863,12 @@ _(Válido por 24 horas • uso único)_''';
       status.value = CloudSyncStatus.synced;
       lastSyncedAt.value = DateTime.now();
     } catch (e) {
+      await enqueueOfflineOp(
+        workspaceId: wsId,
+        op: 'delete',
+        table: table,
+        id: id,
+      );
       _handleFirestoreError(e, 'deleteRow($table/$id)');
     }
   }

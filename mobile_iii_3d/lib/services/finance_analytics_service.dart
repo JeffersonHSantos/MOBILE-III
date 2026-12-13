@@ -124,6 +124,7 @@ class FinanceProvisionsSummary {
   final double avariasReaisTotal;
   final double reservaManutencaoArrecadada;
   final double gastosManutencaoReais;
+  final double gastosCalibracaoReais;
   final double reservaDepreciacaoArrecadada;
   final double energiaArrecadada;
   final double gastosEnergiaReais;
@@ -131,6 +132,9 @@ class FinanceProvisionsSummary {
   final double custoFilamentosVendas;
   final double custoInsumosVendas;
   final double lucroLiquidoAcumulado;
+  final List<Map<String, dynamic>> avariasDescontadas;
+  final List<Map<String, dynamic>> manutencoesDescontadas;
+  final List<Map<String, dynamic>> energiasDescontadas;
 
   const FinanceProvisionsSummary({
     required this.vendasPagasContabilizadas,
@@ -142,6 +146,7 @@ class FinanceProvisionsSummary {
     required this.avariasReaisTotal,
     required this.reservaManutencaoArrecadada,
     required this.gastosManutencaoReais,
+    this.gastosCalibracaoReais = 0.0,
     required this.reservaDepreciacaoArrecadada,
     required this.energiaArrecadada,
     this.gastosEnergiaReais = 0.0,
@@ -149,12 +154,22 @@ class FinanceProvisionsSummary {
     required this.custoFilamentosVendas,
     required this.custoInsumosVendas,
     required this.lucroLiquidoAcumulado,
+    this.avariasDescontadas = const [],
+    this.manutencoesDescontadas = const [],
+    this.energiasDescontadas = const [],
   });
 
   double get saldoFundoFalha => reservaFalhaArrecadada - avariasReaisTotal;
-  double get saldoFundoManutencao => reservaManutencaoArrecadada - gastosManutencaoReais;
+  double get totalDescontadoManutencao => gastosManutencaoReais + gastosCalibracaoReais;
+  double get saldoFundoManutencao => reservaManutencaoArrecadada - totalDescontadoManutencao;
   double get saldoFundoEnergia => energiaArrecadada - gastosEnergiaReais;
   double get totalReservasMaquina => reservaDepreciacaoArrecadada + reservaManutencaoArrecadada;
+  double get faturamentoPorHora =>
+      horasMaquinaFaturadas > 0 ? totalRecebidoVendas / horasMaquinaFaturadas : 0.0;
+  double get lucroPorHora =>
+      horasMaquinaFaturadas > 0 ? lucroLiquidoAcumulado / horasMaquinaFaturadas : 0.0;
+  double get ticketMedio =>
+      vendasPagasContabilizadas > 0 ? totalRecebidoVendas / vendasPagasContabilizadas : 0.0;
 }
 
 class ItemRealPayback {
@@ -251,11 +266,39 @@ class FinanceAnalyticsService {
     return (pago / total).clamp(0.0, 1.0);
   }
 
+  static bool _matchesDateSince(dynamic rawDate, DateTime? since) {
+    if (since == null) return true;
+    final dt = DateTime.tryParse((rawDate ?? '').toString());
+    if (dt == null) return true;
+    return !dt.isBefore(since);
+  }
+
+  /// Calcula Contas a Receber: pedidos `APROVADO` que ainda têm saldo em aberto.
+  static ({double totalAReceber, List<Map<String, dynamic>> vendasEmAberto})
+      computeAccountsReceivable(List<Map<String, dynamic>> vendas) {
+    final abertos = <Map<String, dynamic>>[];
+    double total = 0.0;
+    for (final v in vendas) {
+      if (OrderWorkflowService.statusOrcamento(v) != 'APROVADO') continue;
+      if (OrderWorkflowService.statusPagamento(v) == 'PAGO') continue;
+      final rest = OrderWorkflowService.valorRestante(v);
+      if (rest > 0.009) {
+        abertos.add(v);
+        total += rest;
+      }
+    }
+    abertos.sort(
+      (a, b) => OrderWorkflowService.valorRestante(b).compareTo(OrderWorkflowService.valorRestante(a)),
+    );
+    return (totalAReceber: total, vendasEmAberto: abertos);
+  }
+
   static FinanceProvisionsSummary computeProvisions({
     required List<Map<String, dynamic>> vendas,
     required List<Map<String, dynamic>> movimentacoes,
     required List<Map<String, dynamic>> avarias,
     required List<Map<String, dynamic>> impressoras,
+    DateTime? since,
   }) {
     int vendasPagas = 0;
     int comSnapshot = 0;
@@ -274,6 +317,8 @@ class FinanceAnalyticsService {
     for (final v in vendas) {
       final ratio = _paidRatio(v);
       if (ratio <= 0.0) continue;
+      final refDate = v['dataPagamento'] ?? v['dataCriacao'];
+      if (!_matchesDateSince(refDate, since)) continue;
 
       vendasPagas++;
       final total = OrderWorkflowService.valorTotal(v);
@@ -301,20 +346,33 @@ class FinanceAnalyticsService {
     }
 
     double avariasReais = 0.0;
+    final avariasLista = <Map<String, dynamic>>[];
     for (final a in avarias) {
-      avariasReais += ((a['custoEstimadoPerda'] as num?)?.toDouble() ?? 0.0).clamp(0.0, double.infinity);
+      if (!_matchesDateSince(a['dataAvaria'], since)) continue;
+      final perda = ((a['custoEstimadoPerda'] as num?)?.toDouble() ?? 0.0).clamp(0.0, double.infinity);
+      avariasReais += perda;
+      avariasLista.add(a);
     }
 
     double gastosManut = 0.0;
+    double gastosCalib = 0.0;
     double gastosEnergia = 0.0;
+    final manutLista = <Map<String, dynamic>>[];
+    final energiaLista = <Map<String, dynamic>>[];
     for (final m in movimentacoes) {
+      if (!_matchesDateSince(m['dataMovimentacao'], since)) continue;
       final tipo = (m['tipo'] ?? '').toString().toUpperCase();
       final cat = (m['categoria'] ?? '').toString().toUpperCase();
       final val = ((m['valor'] as num?)?.toDouble() ?? 0.0).clamp(0.0, double.infinity);
       if (tipo != 'ENTRADA' && cat == 'MANUTENCAO') {
         gastosManut += val;
+        manutLista.add(m);
+      } else if (tipo != 'ENTRADA' && cat == 'CALIBRACAO') {
+        gastosCalib += val;
+        manutLista.add(m);
       } else if (tipo != 'ENTRADA' && cat == 'ENERGIA') {
         gastosEnergia += val;
+        energiaLista.add(m);
       }
     }
 
@@ -328,6 +386,7 @@ class FinanceAnalyticsService {
       avariasReaisTotal: avariasReais,
       reservaManutencaoArrecadada: manut,
       gastosManutencaoReais: gastosManut,
+      gastosCalibracaoReais: gastosCalib,
       reservaDepreciacaoArrecadada: deprec,
       energiaArrecadada: energia,
       gastosEnergiaReais: gastosEnergia,
@@ -335,6 +394,9 @@ class FinanceAnalyticsService {
       custoFilamentosVendas: filamentos,
       custoInsumosVendas: insumos,
       lucroLiquidoAcumulado: lucro,
+      avariasDescontadas: avariasLista,
+      manutencoesDescontadas: manutLista,
+      energiasDescontadas: energiaLista,
     );
   }
 

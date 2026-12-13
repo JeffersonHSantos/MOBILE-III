@@ -66,7 +66,7 @@ class FinanceReportService {
         'Fundo de Falhas (Risco);${fmt(provisions.reservaFalhaArrecadada)};${fmt(provisions.avariasReaisTotal)};${fmt(provisions.saldoFundoFalha)}',
       );
       buf.writeln(
-        'Fundo de Manutencao;${fmt(provisions.reservaManutencaoArrecadada)};${fmt(provisions.gastosManutencaoReais)};${fmt(provisions.saldoFundoManutencao)}',
+        'Fundo de Manutencao e Calibracao;${fmt(provisions.reservaManutencaoArrecadada)};${fmt(provisions.totalDescontadoManutencao)};${fmt(provisions.saldoFundoManutencao)}',
       );
       buf.writeln(
         'Desgaste / Depreciacao Maquinas;${fmt(provisions.reservaDepreciacaoArrecadada)};0,00;${fmt(provisions.reservaDepreciacaoArrecadada)}',
@@ -313,9 +313,9 @@ class FinanceReportService {
                   _pdfSafe(_currency.format(provisions.saldoFundoFalha)),
                 ],
                 [
-                  'Fundo de Manutencao (Maquinas)',
+                  'Fundo de Manutencao e Calibracao',
                   _pdfSafe(_currency.format(provisions.reservaManutencaoArrecadada)),
-                  _pdfSafe(_currency.format(provisions.gastosManutencaoReais)),
+                  _pdfSafe(_currency.format(provisions.totalDescontadoManutencao)),
                   _pdfSafe(_currency.format(provisions.saldoFundoManutencao)),
                 ],
                 [

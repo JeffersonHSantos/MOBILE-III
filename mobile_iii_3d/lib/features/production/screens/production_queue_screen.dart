@@ -2,12 +2,14 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
+import '../../../services/bambu_history_import_service.dart';
 import '../../../services/cloud_sync_service.dart';
 import '../../../services/delivery_label_service.dart';
 import '../../../services/order_workflow_service.dart';
 import '../../../utils/number_parser.dart';
 import '../../../widgets/app_ui.dart';
 import '../../damages/screens/damages_screen.dart';
+import 'bambu_history_import_screen.dart';
 
 class ProductionQueueScreen extends StatefulWidget {
   const ProductionQueueScreen({super.key});
@@ -153,6 +155,10 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
       'quantidadeProduzida': item['quantidadeProduzida'] ?? 1,
       'status': 'AGUARDANDO_IMPRESSAO',
       'custoTotalProducao': item['custoTotalProducao'] ?? 0.0,
+      'tempoImpressaoMinutos': item['tempoImpressaoMinutos'] ?? 0,
+      'tipoOrdem': item['tipoOrdem'] ?? 'VENDA',
+      'filamentosJson': item['filamentosJson'],
+      'insumosJson': item['insumosJson'],
       'observacoes': item['observacoes'] ?? 'Reimpressão enviada pela fila',
     });
 
@@ -222,7 +228,10 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
     }
 
     bool baixouFilamentoEstruturado = false;
-    final filJson = venda?['filamentosJson']?.toString();
+    final filJsonVenda = venda?['filamentosJson']?.toString();
+    final filJson = (filJsonVenda != null && filJsonVenda.trim().isNotEmpty && filJsonVenda.trim() != '[]')
+        ? filJsonVenda
+        : item['filamentosJson']?.toString();
     if (filJson != null && filJson.trim().isNotEmpty) {
       try {
         final decoded = jsonDecode(filJson);
@@ -328,7 +337,10 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
     }
 
     int qtdInsumosBaixados = 0;
-    final insJson = venda?['insumosJson']?.toString();
+    final insJsonVenda = venda?['insumosJson']?.toString();
+    final insJson = (insJsonVenda != null && insJsonVenda.trim().isNotEmpty && insJsonVenda.trim() != '[]')
+        ? insJsonVenda
+        : item['insumosJson']?.toString();
     if (insJson != null && insJson.trim().isNotEmpty) {
       try {
         final decoded = jsonDecode(insJson);
@@ -379,13 +391,43 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
       }
     }
 
+    final tipoOrdem = (item['tipoOrdem'] ?? 'VENDA').toString().toUpperCase();
+    bool lancouCustoInterno = false;
+    if (venda == null && (tipoOrdem == 'USO_PROPRIO' || tipoOrdem == 'PRESENTE')) {
+      final custoProd = (item['custoTotalProducao'] as num?)?.toDouble() ?? 0.0;
+      if (custoProd > 0) {
+        final movsExistentes = await DbHelper.getAll('movimentacoes_caixa');
+        final jaLancado = movsExistentes.any(
+          (m) => m['referenciaId']?.toString() == id.toString() && m['categoria']?.toString() == tipoOrdem,
+        );
+        if (!jaLancado) {
+          final rotuloTipo = tipoOrdem == 'PRESENTE' ? 'Presente / Brinde' : 'Uso Próprio';
+          final obsRaw = (item['observacoes'] ?? '').toString();
+          final itemMatch = RegExp(r'Item:\s*([^|]+)').firstMatch(obsRaw);
+          final nomeItem = itemMatch?.group(1)?.trim() ?? (obsRaw.isEmpty ? 'Impressão 3D' : obsRaw);
+          await DbHelper.insert('movimentacoes_caixa', {
+            'tipo': 'SAIDA_DESPESA',
+            'categoria': tipoOrdem,
+            'referenciaId': id.toString(),
+            'descricao': '$rotuloTipo: $nomeItem',
+            'valor': custoProd,
+            'dataMovimentacao': DateTime.now().toIso8601String(),
+            'status': 'PAGO',
+          });
+          lancouCustoInterno = true;
+        }
+      }
+    }
+
     CloudSyncService.dataVersion.value++;
     await _carregarDados();
 
     if (mounted) {
       final jaPago = venda != null && OrderWorkflowService.statusPagamento(venda) == 'PAGO';
       final sufixoPag = venda == null
-          ? ''
+          ? (lancouCustoInterno
+              ? ' Custo lançado em ${tipoOrdem == 'PRESENTE' ? 'Presente / Brinde' : 'Uso Próprio'} no Financeiro.'
+              : '')
           : (jaPago
               ? ' Pedido já consta como pago.'
               : ' Confirme o pagamento em Orçamentos quando o cliente quitar.');
@@ -500,6 +542,46 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
     }
   }
 
+  ({String label, Color color, IconData icon})? _tipoOrdemMeta(String? tipoRaw) {
+    switch ((tipoRaw ?? '').toUpperCase()) {
+      case 'USO_PROPRIO':
+        return (
+          label: 'Uso Próprio',
+          color: const Color(0xFF8B5CF6),
+          icon: Icons.home_repair_service_outlined,
+        );
+      case 'PRESENTE':
+        return (
+          label: 'Presente / Brinde',
+          color: const Color(0xFFEC4899),
+          icon: Icons.card_giftcard_rounded,
+        );
+      case 'CALIBRACAO':
+        return (
+          label: 'Calibração',
+          color: const Color(0xFF0EA5E9),
+          icon: Icons.tune_rounded,
+        );
+      case 'HISTORICO':
+        return (
+          label: 'Histórico Bambu',
+          color: const Color(0xFF64748B),
+          icon: Icons.history_rounded,
+        );
+      default:
+        return null;
+    }
+  }
+
+  String _formatarTempoCurto(int minutos) {
+    if (minutos <= 0) return '';
+    final h = minutos ~/ 60;
+    final m = minutos % 60;
+    if (h == 0) return '${m}min';
+    if (m == 0) return '${h}h';
+    return '${h}h ${m}m';
+  }
+
   String _formatarStatusProducao(String status) {
     switch (status) {
       case 'AGUARDANDO_IMPRESSAO':
@@ -552,6 +634,30 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
       appBar: AppBar(
         title: const Text('Fila de Produção'),
         actions: [
+          TextButton.icon(
+            key: const Key('btn_importar_historico_bambu'),
+            onPressed: () async {
+              final res = await Navigator.push<BambuHistoryImportResult>(
+                context,
+                MaterialPageRoute(builder: (_) => const BambuHistoryImportScreen()),
+              );
+              if (res != null && mounted) {
+                await _carregarDados();
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      '${res.importados} impressão(ões) do Bambu Studio importadas (${res.totalHoras.toStringAsFixed(1)}h'
+                      '${res.totalGramasBaixadas > 0 ? ' • -${res.totalGramasBaixadas.toStringAsFixed(0)}g no estoque' : ''})!',
+                    ),
+                    backgroundColor: AppColors.success,
+                  ),
+                );
+              }
+            },
+            icon: const Icon(Icons.file_upload_outlined, size: 18),
+            label: const Text('Importar Bambu'),
+          ),
           IconButton(
             tooltip: 'Atualizar fila',
             icon: const Icon(Icons.refresh_rounded),
@@ -650,6 +756,10 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
                             final vendaVinculada = item['vendaId'] != null
                                 ? _vendasPorId[item['vendaId'].toString()]
                                 : null;
+                            final tipoOrdemStr = (item['tipoOrdem'] ?? 'VENDA').toString().toUpperCase();
+                            final tipoMeta = _tipoOrdemMeta(tipoOrdemStr);
+                            final tempoMin = (item['tempoImpressaoMinutos'] as num?)?.toInt() ?? 0;
+                            final isSemVenda = vendaVinculada == null && tipoMeta != null;
                             final statusPagVenda = vendaVinculada != null
                                 ? OrderWorkflowService.statusPagamento(vendaVinculada)
                                 : null;
@@ -714,34 +824,49 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
                                       item['observacoes'] ?? 'Sem detalhes',
                                       style: TextStyle(color: context.appTextSecondary, fontSize: 13),
                                     ),
-                                    if (vendaVinculada != null) ...[
+                                    if (vendaVinculada != null || tipoMeta != null || tempoMin > 0) ...[
                                       const SizedBox(height: 8),
                                       Wrap(
                                         spacing: 6,
                                         runSpacing: 6,
                                         children: [
-                                          if ((vendaVinculada['codigoOrcamento'] ?? '').toString().isNotEmpty)
+                                          if (tipoMeta != null)
+                                            AppStatusBadge(
+                                              label: tipoMeta.label,
+                                              color: tipoMeta.color,
+                                              icon: tipoMeta.icon,
+                                              compact: true,
+                                            ),
+                                          if (tempoMin > 0)
+                                            AppStatusBadge(
+                                              label: _formatarTempoCurto(tempoMin),
+                                              color: AppColors.info,
+                                              icon: Icons.schedule_rounded,
+                                              compact: true,
+                                            ),
+                                          if (vendaVinculada != null &&
+                                              (vendaVinculada['codigoOrcamento'] ?? '').toString().isNotEmpty)
                                             AppStatusBadge(
                                               label: vendaVinculada['codigoOrcamento'].toString(),
                                               color: AppColors.primary,
                                               icon: Icons.receipt_long_outlined,
                                               compact: true,
                                             ),
-                                          if (statusOrcVenda == 'CANCELADO')
+                                          if (vendaVinculada != null && statusOrcVenda == 'CANCELADO')
                                             const AppStatusBadge(
                                               label: 'Pedido Cancelado',
                                               color: AppColors.danger,
                                               icon: Icons.block_rounded,
                                               compact: true,
                                             )
-                                          else if (statusPagVenda == 'PAGO')
+                                          else if (vendaVinculada != null && statusPagVenda == 'PAGO')
                                             const AppStatusBadge(
                                               label: 'Pago integralmente',
                                               color: AppColors.successDark,
                                               icon: Icons.payments_outlined,
                                               compact: true,
                                             )
-                                          else if (statusPagVenda == 'PARCIAL')
+                                          else if (vendaVinculada != null && statusPagVenda == 'PARCIAL')
                                             AppStatusBadge(
                                               label:
                                                   'Sinal ${_currencyFormat.format(OrderWorkflowService.valorJaPago(vendaVinculada))} • Falta ${_currencyFormat.format(OrderWorkflowService.valorRestante(vendaVinculada))}',
@@ -749,7 +874,7 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
                                               icon: Icons.payments_outlined,
                                               compact: true,
                                             )
-                                          else
+                                          else if (vendaVinculada != null)
                                             const AppStatusBadge(
                                               label: 'Aguardando pagamento',
                                               color: AppColors.warningDark,
@@ -769,12 +894,16 @@ class _ProductionQueueScreenState extends State<ProductionQueueScreen> {
                                         runSpacing: 10,
                                         children: [
                                           Text(
-                                            _currencyFormat.format(valor),
+                                            isSemVenda
+                                                ? (valor > 0
+                                                    ? 'Custo: ${_currencyFormat.format(valor)}'
+                                                    : 'Sem receita')
+                                                : _currencyFormat.format(valor),
                                             style: tabularStyle(
                                               TextStyle(
-                                                fontSize: 18,
+                                                fontSize: isSemVenda ? 15 : 18,
                                                 fontWeight: FontWeight.w800,
-                                                color: context.appPrimary,
+                                                color: isSemVenda ? tipoMeta.color : context.appPrimary,
                                               ),
                                             ),
                                           ),

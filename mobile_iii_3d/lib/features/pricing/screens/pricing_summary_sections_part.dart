@@ -602,6 +602,22 @@ extension _PricingSummarySections on _PricingCalculatorScreenState {
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       ),
                     ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      key: const Key('btn_uso_proprio_presente'),
+                      onPressed: () => _registrarUsoProprioOuPresente(calc),
+                      icon: const Icon(Icons.card_giftcard_rounded, size: 17, color: Color(0xFFF472B6)),
+                      label: const Text(
+                        'Uso Próprio / Presente (Sem Venda)',
+                        style: TextStyle(color: Color(0xFFFCE7F3)),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        side: BorderSide(color: const Color(0xFFEC4899).withValues(alpha: 0.55)),
+                        backgroundColor: const Color(0xFFEC4899).withValues(alpha: 0.08),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
                   ],
                 ),
               ),

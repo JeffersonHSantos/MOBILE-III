@@ -713,4 +713,361 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
       },
     );
   }
+
+  // ==========================================
+  // USO PRÓPRIO / PRESENTE / BRINDE (SEM VENDA)
+  // ==========================================
+  Future<void> _registrarUsoProprioOuPresente(PricingCalculationResult calc) async {
+    final filsAtuais = await DbHelper.getAll('filamentos');
+    final insAtuais = await DbHelper.getAll('insumos');
+    if (!mounted) return;
+    _filamentosEstoque = filsAtuais;
+    _insumosEstoque = insAtuais;
+
+    final nomeProjeto = _nomeItemController.text.trim().isEmpty
+        ? 'Impressão Interna 3D'
+        : _nomeItemController.text.trim();
+
+    // Custo direto real (filamentos + insumos + energia + desgaste/manutenção, sem lucro e sem mão de obra própria)
+    final custoDiretoPadrao = (calc.custoBaseTotal - calc.custoMaoDeObra) > 0.009
+        ? (calc.custoBaseTotal - calc.custoMaoDeObra)
+        : calc.custoBaseTotal;
+    final custoCtrl = TextEditingController(text: custoDiretoPadrao.toStringAsFixed(2));
+    final obsCtrl = TextEditingController();
+
+    String tipoSelecionado = 'USO_PROPRIO'; // 'USO_PROPRIO' ou 'PRESENTE'
+    bool concluirAgora = true;
+
+    final pesoPurga = NumberParser.parseDouble(_pesoPurgaController.text, 0.0);
+    final filamentosPayload = <Map<String, dynamic>>[];
+    bool purgaAplicada = false;
+    double totalGramas = 0.0;
+    for (final f in _filamentosSlots) {
+      double pesoSlot = f.pesoGramas;
+      if (!purgaAplicada && pesoPurga > 0) {
+        pesoSlot += pesoPurga;
+        purgaAplicada = true;
+      }
+      totalGramas += pesoSlot;
+      if (f.filamentoId != null && !f.filamentoId!.startsWith('manual_') && pesoSlot > 0) {
+        filamentosPayload.add({
+          'filamentoId': f.filamentoId,
+          'nome': f.nomeCor,
+          'pesoGramas': pesoSlot,
+        });
+      }
+    }
+    final insumosPayload = _insumosAdicionados
+        .where((i) => i.insumoId != null && i.quantidade > 0)
+        .map((i) => {'insumoId': i.insumoId, 'nome': i.nome, 'quantidade': i.quantidade})
+        .toList();
+
+    final temMaterialVinculado = filamentosPayload.isNotEmpty || insumosPayload.isNotEmpty;
+    bool darBaixaEstoque = temMaterialVinculado;
+    bool lancarCustoNoCaixa = true;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (dlgCtx, setDlgState) {
+          final isPresente = tipoSelecionado == 'PRESENTE';
+          final corTipo = isPresente ? const Color(0xFFEC4899) : const Color(0xFF8B5CF6);
+          final custoAtual = NumberParser.parseDouble(custoCtrl.text, custoDiretoPadrao).clamp(0.0, 9999999.0);
+
+          return AlertDialog(
+            key: const Key('dialog_uso_proprio_presente'),
+            title: Row(
+              children: [
+                Icon(
+                  isPresente ? Icons.card_giftcard_rounded : Icons.home_repair_service_outlined,
+                  color: corTipo,
+                ),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text('Uso Próprio / Presente', style: TextStyle(fontSize: 17)),
+                ),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: dlgCtx.appTint(corTipo, lightAlpha: 0.08, darkAlpha: 0.16),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: dlgCtx.appTintBorder(corTipo)),
+                    ),
+                    child: Text(
+                      'Receita R\$ 0,00 (não infla faturamento nem ticket médio). Registra apenas o custo real no Financeiro, as horas da máquina e a baixa dos materiais.',
+                      style: TextStyle(fontSize: 12, color: dlgCtx.appTextPrimary),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Categoria',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ChoiceChip(
+                        key: const Key('chip_tipo_uso_proprio'),
+                        avatar: Icon(
+                          Icons.home_repair_service_outlined,
+                          size: 16,
+                          color: !isPresente ? Colors.white : const Color(0xFF8B5CF6),
+                        ),
+                        label: const Text('Uso Próprio'),
+                        selected: !isPresente,
+                        selectedColor: const Color(0xFF8B5CF6),
+                        labelStyle: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: !isPresente ? Colors.white : dlgCtx.appTextPrimary,
+                        ),
+                        onSelected: (_) => setDlgState(() => tipoSelecionado = 'USO_PROPRIO'),
+                      ),
+                      ChoiceChip(
+                        key: const Key('chip_tipo_presente'),
+                        avatar: Icon(
+                          Icons.card_giftcard_rounded,
+                          size: 16,
+                          color: isPresente ? Colors.white : const Color(0xFFEC4899),
+                        ),
+                        label: const Text('Presente / Brinde'),
+                        selected: isPresente,
+                        selectedColor: const Color(0xFFEC4899),
+                        labelStyle: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: isPresente ? Colors.white : dlgCtx.appTextPrimary,
+                        ),
+                        onSelected: (_) => setDlgState(() => tipoSelecionado = 'PRESENTE'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Situação da Impressão',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ChoiceChip(
+                        key: const Key('chip_destino_concluir_agora'),
+                        label: const Text('Já impresso (concluir agora)'),
+                        selected: concluirAgora,
+                        selectedColor: AppColors.success,
+                        labelStyle: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: concluirAgora ? Colors.white : dlgCtx.appTextPrimary,
+                        ),
+                        onSelected: (_) => setDlgState(() => concluirAgora = true),
+                      ),
+                      ChoiceChip(
+                        key: const Key('chip_destino_fila'),
+                        label: const Text('Enviar para Fila de Produção'),
+                        selected: !concluirAgora,
+                        selectedColor: AppColors.primary,
+                        labelStyle: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: !concluirAgora ? Colors.white : dlgCtx.appTextPrimary,
+                        ),
+                        onSelected: (_) => setDlgState(() => concluirAgora = false),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    key: const Key('input_custo_uso_proprio'),
+                    controller: custoCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Custo de Produção a Contabilizar (R\$)',
+                      helperText: 'Materiais + energia + máquina (sem lucro e sem mão de obra)',
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (_) => setDlgState(() {}),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    key: const Key('input_obs_uso_proprio'),
+                    controller: obsCtrl,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: InputDecoration(
+                      labelText: isPresente
+                          ? 'Para quem / motivo (opcional)'
+                          : 'Observação interna (opcional)',
+                      hintText: isPresente
+                          ? 'Ex: Presente aniversário, brinde cliente VIP'
+                          : 'Ex: Suporte de ferramentas para bancada',
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                  if (concluirAgora) ...[
+                    const SizedBox(height: 8),
+                    if (temMaterialVinculado)
+                      CheckboxListTile(
+                        key: const Key('chk_baixa_estoque_uso_proprio'),
+                        value: darBaixaEstoque,
+                        onChanged: (v) => setDlgState(() => darBaixaEstoque = v ?? false),
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        title: const Text(
+                          'Dar baixa nos filamentos/insumos agora',
+                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                        ),
+                        subtitle: Text(
+                          totalGramas > 0
+                              ? 'Abate ${totalGramas.toStringAsFixed(1)}g e ${insumosPayload.length} tipo(s) de insumo'
+                              : 'Abate materiais vinculados do estoque',
+                          style: TextStyle(fontSize: 11.5, color: dlgCtx.appTextSecondary),
+                        ),
+                      ),
+                    CheckboxListTile(
+                      key: const Key('chk_lancar_caixa_uso_proprio'),
+                      value: lancarCustoNoCaixa,
+                      onChanged: (v) => setDlgState(() => lancarCustoNoCaixa = v ?? false),
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      title: Text(
+                        'Registrar custo (${_currencyFormat.format(custoAtual)}) no Financeiro',
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: Text(
+                        'Entra como saída em "${isPresente ? 'Presente / Brinde' : 'Uso Próprio'}"',
+                        style: TextStyle(fontSize: 11.5, color: dlgCtx.appTextSecondary),
+                      ),
+                    ),
+                  ] else ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'Ao concluir a peça na Fila de Produção, os materiais serão baixados e o custo de ${_currencyFormat.format(custoAtual)} será lançado automaticamente no Financeiro.',
+                      style: TextStyle(fontSize: 11.5, color: dlgCtx.appTextSecondary),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+              ElevatedButton.icon(
+                key: const Key('btn_confirmar_uso_proprio'),
+                onPressed: () async {
+                  final custoEfetivo =
+                      NumberParser.parseDouble(custoCtrl.text, custoDiretoPadrao).clamp(0.0, 9999999.0);
+                  final notaExtra = obsCtrl.text.trim();
+                  final rotuloTipo = isPresente ? 'Presente / Brinde' : 'Uso Próprio';
+                  final prodId = 'prod_int_${DateTime.now().millisecondsSinceEpoch}';
+                  final nowIso = DateTime.now().toIso8601String();
+
+                  final obsCompleta = '[$rotuloTipo] Item: $nomeProjeto'
+                      '${calc.quantidadePecasNaMesa > 1 ? ' | Qtd: ${calc.quantidadePecasNaMesa} un' : ''}'
+                      ' | Tempo: ${calc.tempoTotalEfetivoMinutos} min'
+                      ' | Filamentos: ${_buildResumoMateriaisConsolidado()}'
+                      '${notaExtra.isNotEmpty ? ' | Obs: $notaExtra' : ''}';
+
+                  await DbHelper.insert('historico_producao', {
+                    'id': prodId,
+                    'vendaId': null,
+                    'produtoId': 'interno',
+                    'impressoraId': _impressoraSelecionadaId ??
+                        (_impressoras.isNotEmpty ? _impressoras.first['id'] : 'imp_1'),
+                    'dataProducao': nowIso,
+                    'quantidadeProduzida': calc.quantidadePecasNaMesa,
+                    'status': concluirAgora ? 'SUCESSO' : 'AGUARDANDO_IMPRESSAO',
+                    'custoTotalProducao': custoEfetivo,
+                    'tempoImpressaoMinutos': calc.tempoTotalEfetivoMinutos,
+                    'tipoOrdem': tipoSelecionado,
+                    'filamentosJson': jsonEncode(filamentosPayload),
+                    'insumosJson': jsonEncode(insumosPayload),
+                    'observacoes': obsCompleta,
+                  });
+
+                  if (concluirAgora) {
+                    if (darBaixaEstoque) {
+                      for (final fil in filamentosPayload) {
+                        final fid = fil['filamentoId']?.toString();
+                        final g = (fil['pesoGramas'] as num?)?.toDouble() ?? 0.0;
+                        if (fid != null && g > 0) {
+                          await DbHelper.darBaixaEstoqueFilamento(
+                            filamentoId: fid,
+                            pesoGramas: g,
+                          );
+                        }
+                      }
+                      for (final ins in insumosPayload) {
+                        final iid = ins['insumoId']?.toString();
+                        final q = (ins['quantidade'] as num?)?.toInt() ?? 0;
+                        if (iid != null && q > 0) {
+                          await DbHelper.darBaixaEstoqueInsumo(
+                            insumoId: iid,
+                            quantidade: q,
+                          );
+                        }
+                      }
+                      if (mounted) {
+                        final updatedFils = await DbHelper.getAll('filamentos');
+                        final updatedIns = await DbHelper.getAll('insumos');
+                        if (mounted) {
+                          _updateState(() {
+                            _filamentosEstoque = updatedFils;
+                            _insumosEstoque = updatedIns;
+                          });
+                        }
+                      }
+                    }
+
+                    if (lancarCustoNoCaixa && custoEfetivo > 0) {
+                      await DbHelper.insert('movimentacoes_caixa', {
+                        'tipo': 'SAIDA_DESPESA',
+                        'categoria': tipoSelecionado,
+                        'referenciaId': prodId,
+                        'descricao': '$rotuloTipo: $nomeProjeto${notaExtra.isNotEmpty ? ' ($notaExtra)' : ''}',
+                        'valor': custoEfetivo,
+                        'dataMovimentacao': nowIso,
+                        'status': 'PAGO',
+                      });
+                    }
+                  }
+
+                  CloudSyncService.dataVersion.value++;
+                  if (!ctx.mounted) return;
+                  Navigator.pop(ctx);
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          concluirAgora
+                              ? '$rotuloTipo "$nomeProjeto" concluído! Horas da máquina e custo registrados.'
+                              : '$rotuloTipo "$nomeProjeto" enviado para a Fila de Produção!',
+                        ),
+                        backgroundColor: corTipo,
+                      ),
+                    );
+                  }
+                },
+                icon: Icon(concluirAgora ? Icons.check_circle_outline : Icons.playlist_add_rounded, size: 18),
+                label: Text(concluirAgora ? 'Concluir Agora' : 'Enviar para Fila'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: corTipo,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
 }

@@ -6,6 +6,7 @@ import '../../../database/db_helper.dart';
 import '../../../services/cloud_sync_service.dart';
 import '../../../services/commercial_tools_service.dart';
 import '../../../services/company_settings_service.dart';
+import '../../../services/filament_calibration_service.dart';
 import '../../../utils/number_parser.dart';
 import '../../../widgets/app_ui.dart';
 import '../../../widgets/barcode_scanner_modal.dart';
@@ -969,6 +970,489 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     }
   }
 
+  Future<void> _abrirFichaCalibracao(Map<String, dynamic> filamento) async {
+    final fichaAtual = FilamentCalibrationData.decode(filamento['calibracaoJson']);
+    final configList = await DbHelper.getAll('configuracoes_gerais');
+    final custoKwh = configList.isNotEmpty
+        ? ((configList.first['valorKwh'] as num?)?.toDouble() ?? 0.95)
+        : 0.95;
+    if (!mounted) return;
+
+    bool calibrado = fichaAtual.calibrado;
+    final fatorKCtrl = TextEditingController(
+      text: fichaAtual.fatorK != null ? fichaAtual.fatorK!.toStringAsFixed(3) : '',
+    );
+    final vazaoCtrl = TextEditingController(
+      text: fichaAtual.vazaoFlowRatio != null ? fichaAtual.vazaoFlowRatio!.toStringAsFixed(2) : '',
+    );
+    final tempBicoCtrl = TextEditingController(
+      text: fichaAtual.tempBicoC != null ? fichaAtual.tempBicoC.toString() : '',
+    );
+    final tempMesaCtrl = TextEditingController(
+      text: fichaAtual.tempMesaC != null ? fichaAtual.tempMesaC.toString() : '',
+    );
+    final velVolCtrl = TextEditingController(
+      text: fichaAtual.velVolumetricaMax != null ? fichaAtual.velVolumetricaMax!.toStringAsFixed(1) : '',
+    );
+    final notasCtrl = TextEditingController(text: fichaAtual.retracaoNotas ?? '');
+    final testesSelecionados = Set<String>.from(fichaAtual.testesRealizados);
+
+    // Campos de consumo da rodada de calibração
+    final gramasTesteCtrl = TextEditingController();
+    final tempoTesteCtrl = TextEditingController();
+    String? impressoraSelecionadaId =
+        _impressoras.isNotEmpty ? _impressoras.first['id']?.toString() : null;
+    bool darBaixaCarretel = true;
+    bool lancarFinanceiro = true;
+
+    final pesoInicial = (filamento['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0;
+    final precoPago = (filamento['precoPago'] as num?)?.toDouble() ?? 100.0;
+    final custoGrama = pesoInicial > 0 ? (precoPago / pesoInicial) : 0.10;
+
+    FilamentCalibrationData montarFicha() {
+      double? parseOptDouble(String s) {
+        final trimmed = s.trim().replaceAll(',', '.');
+        if (trimmed.isEmpty) return null;
+        return double.tryParse(trimmed);
+      }
+
+      int? parseOptInt(String s) {
+        final trimmed = s.trim();
+        if (trimmed.isEmpty) return null;
+        return int.tryParse(trimmed);
+      }
+
+      return FilamentCalibrationData(
+        calibrado: calibrado,
+        dataCalibracao: fichaAtual.dataCalibracao,
+        fatorK: parseOptDouble(fatorKCtrl.text),
+        vazaoFlowRatio: parseOptDouble(vazaoCtrl.text),
+        tempBicoC: parseOptInt(tempBicoCtrl.text),
+        tempMesaC: parseOptInt(tempMesaCtrl.text),
+        velVolumetricaMax: parseOptDouble(velVolCtrl.text),
+        retracaoNotas: notasCtrl.text.trim().isEmpty ? null : notasCtrl.text.trim(),
+        testesRealizados: testesSelecionados.toList(),
+        totalGramasCalibracao: fichaAtual.totalGramasCalibracao,
+        totalCustoCalibracao: fichaAtual.totalCustoCalibracao,
+      );
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (sheetCtx, setSheetState) {
+          final gramasDigitadas = NumberParser.parseDouble(gramasTesteCtrl.text, 0.0).clamp(0.0, 99999.0);
+          final minutosDigitados = (int.tryParse(tempoTesteCtrl.text.trim()) ?? 0).clamp(0, 99999);
+          final impSel = _impressoras.firstWhere(
+            (i) => i['id']?.toString() == impressoraSelecionadaId,
+            orElse: () => {'potenciaWatts': 150},
+          );
+          final watts = (impSel['potenciaWatts'] as num?)?.toInt() ?? 150;
+          final custoEstMaterial = gramasDigitadas * custoGrama;
+          final custoEstEnergia = minutosDigitados > 0
+              ? (watts / 1000.0) * (minutosDigitados / 60.0) * custoKwh
+              : 0.0;
+          final custoEstimado = custoEstMaterial + custoEstEnergia;
+          final bottomInset = MediaQuery.of(sheetCtx).viewInsets.bottom;
+
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(20, 16, 20, 16 + bottomInset),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: MediaQuery.of(sheetCtx).size.height * 0.86),
+                child: SingleChildScrollView(
+                  key: const Key('dialog_calibracao_filamento'),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          FilamentColorDot(hex: filamento['corHex']?.toString(), size: 22),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Ficha Técnica & Calibração',
+                                  style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800),
+                                ),
+                                Text(
+                                  '${filamento['marca'] ?? ''} • ${filamento['corNome'] ?? ''} (${filamento['material'] ?? ''})',
+                                  style: TextStyle(fontSize: 12, color: sheetCtx.appTextSecondary),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            icon: const Icon(Icons.close_rounded),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: calibrado
+                              ? sheetCtx.appTint(AppColors.success, lightAlpha: 0.09, darkAlpha: 0.16)
+                              : sheetCtx.appSurfaceAlt,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: calibrado ? sheetCtx.appTintBorder(AppColors.success) : sheetCtx.appBorder,
+                          ),
+                        ),
+                        child: Material(
+                          type: MaterialType.transparency,
+                          child: SwitchListTile(
+                            key: const Key('switch_filamento_calibrado'),
+                            value: calibrado,
+                            onChanged: (v) => setSheetState(() => calibrado = v),
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            activeThumbColor: AppColors.success,
+                            title: Text(
+                              calibrado ? 'Filamento Calibrado ✓' : 'Ainda não calibrado',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13.5,
+                                color: calibrado ? AppColors.successDark : sheetCtx.appTextPrimary,
+                              ),
+                            ),
+                            subtitle: Text(
+                              fichaAtual.totalGramasCalibracao > 0
+                                  ? 'Histórico de calibração: ${fichaAtual.totalGramasCalibracao.toStringAsFixed(1)}g (${_currencyFormat.format(fichaAtual.totalCustoCalibracao)})'
+                                  : 'Salve os parâmetros ideais encontrados no Bambu Studio',
+                              style: TextStyle(fontSize: 11.5, color: sheetCtx.appTextSecondary),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextFormField(
+                              key: const Key('input_cal_fator_k'),
+                              controller: fatorKCtrl,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: const InputDecoration(
+                                labelText: 'Fator K (Fluxo)',
+                                hintText: 'Ex: 0.024',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: TextFormField(
+                              key: const Key('input_cal_vazao'),
+                              controller: vazaoCtrl,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: const InputDecoration(
+                                labelText: 'Vazão (Flow Ratio)',
+                                hintText: 'Ex: 0.98',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextFormField(
+                              key: const Key('input_cal_temp_bico'),
+                              controller: tempBicoCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(
+                                labelText: 'Bico (°C)',
+                                hintText: 'Ex: 215',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: TextFormField(
+                              key: const Key('input_cal_temp_mesa'),
+                              controller: tempMesaCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(
+                                labelText: 'Mesa (°C)',
+                                hintText: 'Ex: 60',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: TextFormField(
+                              key: const Key('input_cal_vel_vol'),
+                              controller: velVolCtrl,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: const InputDecoration(
+                                labelText: 'Max mm³/s',
+                                hintText: 'Ex: 18',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      TextFormField(
+                        key: const Key('input_cal_notas'),
+                        controller: notasCtrl,
+                        textCapitalization: TextCapitalization.sentences,
+                        decoration: const InputDecoration(
+                          labelText: 'Retração / Ventoinha / Observações',
+                          hintText: 'Ex: Retração 0.8mm • Secar 4h a 50°C • Sem stringing',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      const Text(
+                        'Testes Realizados',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: FilamentCalibrationData.defaultTests.map((teste) {
+                          final sel = testesSelecionados.contains(teste);
+                          return FilterChip(
+                            label: Text(teste, style: const TextStyle(fontSize: 11.5)),
+                            selected: sel,
+                            selectedColor: AppColors.primary.withValues(alpha: 0.18),
+                            checkmarkColor: AppColors.primary,
+                            onSelected: (v) {
+                              setSheetState(() {
+                                if (v) {
+                                  testesSelecionados.add(teste);
+                                } else {
+                                  testesSelecionados.remove(teste);
+                                }
+                              });
+                            },
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        key: const Key('btn_salvar_ficha_calibracao'),
+                        onPressed: () async {
+                          await FilamentCalibrationService.salvarFicha(
+                            filamento: filamento,
+                            ficha: montarFicha(),
+                          );
+                          if (!ctx.mounted) return;
+                          Navigator.pop(ctx);
+                          await _carregarDados();
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Ficha técnica de calibração salva!'),
+                                backgroundColor: AppColors.success,
+                              ),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.save_outlined, size: 18),
+                        label: const Text('Salvar Apenas a Ficha Técnica'),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                      ),
+                      const Divider(height: 24),
+                      // SEÇÃO 2: CONSUMO DA CALIBRAÇÃO
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: sheetCtx.appTint(AppColors.info, lightAlpha: 0.06, darkAlpha: 0.14),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: sheetCtx.appTintBorder(AppColors.info)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const Row(
+                              children: [
+                                Icon(Icons.science_outlined, size: 18, color: AppColors.info),
+                                SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Registrar Consumo da Calibração',
+                                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Abate o filamento usado nos testes (Benchy, fluxo, vazão), soma as horas na impressora e lança em Calibração (Caixinha de Manutenção & Calibração — sem entrar em Avarias).',
+                              style: TextStyle(fontSize: 11.5, color: sheetCtx.appTextSecondary),
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextFormField(
+                                    key: const Key('input_cal_gramas'),
+                                    controller: gramasTesteCtrl,
+                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                    decoration: const InputDecoration(
+                                      labelText: 'Gramas usadas (g)',
+                                      hintText: 'Ex: 18.5',
+                                      border: OutlineInputBorder(),
+                                      isDense: true,
+                                    ),
+                                    onChanged: (_) => setSheetState(() {}),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: TextFormField(
+                                    key: const Key('input_cal_minutos'),
+                                    controller: tempoTesteCtrl,
+                                    keyboardType: TextInputType.number,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Tempo (min, opc.)',
+                                      hintText: 'Ex: 35',
+                                      border: OutlineInputBorder(),
+                                      isDense: true,
+                                    ),
+                                    onChanged: (_) => setSheetState(() {}),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (_impressoras.isNotEmpty) ...[
+                              const SizedBox(height: 10),
+                              DropdownButtonFormField<String>(
+                                value: impressoraSelecionadaId,
+                                isExpanded: true,
+                                decoration: const InputDecoration(
+                                  labelText: 'Impressora utilizada',
+                                  border: OutlineInputBorder(),
+                                  isDense: true,
+                                ),
+                                items: _impressoras
+                                    .map(
+                                      (imp) => DropdownMenuItem<String>(
+                                        value: imp['id']?.toString(),
+                                        child: Text(
+                                          (imp['nome'] ?? 'Impressora').toString(),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    )
+                                    .toList(),
+                                onChanged: (v) => setSheetState(() => impressoraSelecionadaId = v),
+                              ),
+                            ],
+                            Material(
+                              type: MaterialType.transparency,
+                              child: Column(
+                                children: [
+                                  CheckboxListTile(
+                                    value: darBaixaCarretel,
+                                    onChanged: (v) => setSheetState(() => darBaixaCarretel = v ?? true),
+                                    contentPadding: EdgeInsets.zero,
+                                    dense: true,
+                                    controlAffinity: ListTileControlAffinity.leading,
+                                    title: const Text(
+                                      'Descontar gramas deste carretel',
+                                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                  CheckboxListTile(
+                                    value: lancarFinanceiro,
+                                    onChanged: (v) => setSheetState(() => lancarFinanceiro = v ?? true),
+                                    contentPadding: EdgeInsets.zero,
+                                    dense: true,
+                                    controlAffinity: ListTileControlAffinity.leading,
+                                    title: Text(
+                                      'Lançar custo (~${_currencyFormat.format(custoEstimado)}) na Caixinha de Manutenção & Calibração',
+                                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            ElevatedButton.icon(
+                              key: const Key('btn_registrar_consumo_calibracao'),
+                              onPressed: gramasDigitadas <= 0
+                                  ? null
+                                  : () async {
+                                      final res = await FilamentCalibrationService.registrarConsumo(
+                                        filamento: filamento,
+                                        fichaBase: montarFicha(),
+                                        gramasGastas: gramasDigitadas,
+                                        tempoMinutos: minutosDigitados,
+                                        impressoraId: impressoraSelecionadaId,
+                                        darBaixaNoCarretel: darBaixaCarretel,
+                                        lancarNoFinanceiro: lancarFinanceiro,
+                                        marcarComoCalibrado: true,
+                                        custoKwh: custoKwh,
+                                        potenciaWatts: watts,
+                                      );
+                                      if (!ctx.mounted) return;
+                                      Navigator.pop(ctx);
+                                      await _carregarDados();
+                                      if (mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              'Calibração registrada (-${gramasDigitadas.toStringAsFixed(1)}g • ${_currencyFormat.format(res.custoRegistrado)})!',
+                                            ),
+                                            backgroundColor: AppColors.success,
+                                          ),
+                                        );
+                                      }
+                                    },
+                              icon: const Icon(Icons.check_circle_outline, size: 18),
+                              label: Text(
+                                gramasDigitadas > 0
+                                    ? 'Salvar Ficha + Registrar (-${gramasDigitadas.toStringAsFixed(1)}g)'
+                                    : 'Informe as gramas gastas para registrar',
+                              ),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppColors.info,
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Future<void> _excluirFilamento(Map<String, dynamic> fil) async {
     final nome = '${fil['marca'] ?? ''} ${fil['corNome'] ?? ''} (${fil['material'] ?? ''})'.trim();
     final confirm = await showConfirmDeleteDialog(
@@ -1448,6 +1932,8 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                     final isBaixo = pesoAtual <= alertaMin;
                     final custoGrama = pesoInicial > 0 ? (preco / pesoInicial) : 0.10;
                     final spoolColor = FilamentColorUtils.parseHex(f['corHex']?.toString());
+                    final calibracao = FilamentCalibrationData.decode(f['calibracaoJson']);
+                    final resumoCal = calibracao.resumoCurto();
                     final barColor = isBaixo
                         ? AppColors.danger
                         : (spoolColor.computeLuminance() > 0.85 || spoolColor.computeLuminance() < 0.05)
@@ -1481,6 +1967,17 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                                     style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15.5),
                                   ),
                                 ),
+                                if (calibracao.calibrado)
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 4),
+                                    child: AppStatusBadge(
+                                      key: Key('badge_calibrado_${f['id']}'),
+                                      label: 'Calibrado',
+                                      color: AppColors.successDark,
+                                      icon: Icons.verified_rounded,
+                                      compact: true,
+                                    ),
+                                  ),
                                 if (isBaixo)
                                   const Padding(
                                     padding: EdgeInsets.only(right: 4),
@@ -1490,6 +1987,16 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                                       compact: true,
                                     ),
                                   ),
+                                IconButton(
+                                  key: Key('btn_calibracao_filamento_${f['id']}'),
+                                  tooltip: 'Ficha Técnica & Calibração',
+                                  icon: Icon(
+                                    Icons.tune_rounded,
+                                    size: 20,
+                                    color: calibracao.calibrado ? AppColors.successDark : AppColors.info,
+                                  ),
+                                  onPressed: () => _abrirFichaCalibracao(f),
+                                ),
                                 IconButton(
                                   tooltip: 'Editar filamento',
                                   icon: Icon(Icons.edit_outlined, size: 20, color: context.appPrimary),
@@ -1508,6 +2015,54 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                               '${(f['codigoBarrasEan'] ?? '').toString().isNotEmpty ? ' | Cód: ${f['codigoBarrasEan']}' : ''}',
                               style: TextStyle(color: context.appTextSecondary, fontSize: 12.5),
                             ),
+                            if (resumoCal.isNotEmpty || calibracao.totalGramasCalibracao > 0) ...[
+                              const SizedBox(height: 8),
+                              InkWell(
+                                onTap: () => _abrirFichaCalibracao(f),
+                                borderRadius: BorderRadius.circular(10),
+                                child: Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                  decoration: BoxDecoration(
+                                    color: context.appTint(
+                                      calibracao.calibrado ? AppColors.success : AppColors.info,
+                                      lightAlpha: 0.07,
+                                      darkAlpha: 0.14,
+                                    ),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: context.appTintBorder(
+                                        calibracao.calibrado ? AppColors.success : AppColors.info,
+                                      ),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.tune_rounded,
+                                        size: 14,
+                                        color: calibracao.calibrado ? AppColors.successDark : AppColors.info,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          resumoCal.isNotEmpty
+                                              ? '$resumoCal${calibracao.totalGramasCalibracao > 0 ? ' • Testes: ${calibracao.totalGramasCalibracao.toStringAsFixed(0)}g' : ''}'
+                                              : 'Calibração acumulada: ${calibracao.totalGramasCalibracao.toStringAsFixed(1)}g (${_currencyFormat.format(calibracao.totalCustoCalibracao)})',
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: context.appTextPrimary,
+                                          ),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
                             const SizedBox(height: 12),
                             ClipRRect(
                               borderRadius: BorderRadius.circular(6),

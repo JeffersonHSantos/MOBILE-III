@@ -229,7 +229,7 @@ class DbHelper {
     final path = join(await getDatabasesPath(), 'app_faculdade_v3.db');
     _authDb = await openDatabase(
       path,
-      version: 10,
+      version: 11,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -255,7 +255,7 @@ class DbHelper {
 
     _db = await openDatabase(
       path,
-      version: 10,
+      version: 11,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -300,7 +300,8 @@ class DbHelper {
         custoManutencaoHora REAL,
         fornecedorOndeComprou TEXT,
         linkCompra TEXT,
-        observacoes TEXT
+        observacoes TEXT,
+        calibracaoJson TEXT
       )
     ''');
 
@@ -319,7 +320,8 @@ class DbHelper {
         alertaEstoqueMinimoGramas REAL,
         fornecedorOndeComprou TEXT,
         linkCompra TEXT,
-        observacoes TEXT
+        observacoes TEXT,
+        calibracaoJson TEXT
       )
     ''');
 
@@ -335,7 +337,8 @@ class DbHelper {
         codigoBarrasEan TEXT,
         fornecedorOndeComprou TEXT,
         linkCompra TEXT,
-        observacoes TEXT
+        observacoes TEXT,
+        calibracaoJson TEXT
       )
     ''');
 
@@ -477,7 +480,11 @@ class DbHelper {
         quantidadeProduzida INTEGER,
         status TEXT,
         custoTotalProducao REAL,
-        observacoes TEXT
+        observacoes TEXT,
+        tempoImpressaoMinutos INTEGER DEFAULT 0,
+        tipoOrdem TEXT DEFAULT 'VENDA',
+        filamentosJson TEXT,
+        insumosJson TEXT
       )
     ''');
 
@@ -578,6 +585,27 @@ class DbHelper {
     if (oldVersion < 10) {
       try {
         await db.execute('ALTER TABLE vendas ADD COLUMN composicaoCustosJson TEXT');
+      } catch (_) {}
+    }
+    if (oldVersion < 11) {
+      try {
+        await db.execute('ALTER TABLE filamentos ADD COLUMN calibracaoJson TEXT');
+      } catch (_) {}
+      try {
+        await db.execute(
+          'ALTER TABLE historico_producao ADD COLUMN tempoImpressaoMinutos INTEGER DEFAULT 0',
+        );
+      } catch (_) {}
+      try {
+        await db.execute(
+          "ALTER TABLE historico_producao ADD COLUMN tipoOrdem TEXT DEFAULT 'VENDA'",
+        );
+      } catch (_) {}
+      try {
+        await db.execute('ALTER TABLE historico_producao ADD COLUMN filamentosJson TEXT');
+      } catch (_) {}
+      try {
+        await db.execute('ALTER TABLE historico_producao ADD COLUMN insumosJson TEXT');
       } catch (_) {}
     }
   }
