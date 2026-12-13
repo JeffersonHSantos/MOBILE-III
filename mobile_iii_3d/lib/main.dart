@@ -7,9 +7,11 @@ import 'database/db_helper.dart';
 import 'features/auth/screens/login_screen.dart';
 import 'features/quotes/screens/public_quote_screen.dart';
 import 'firebase_options.dart';
+import 'services/app_update_service.dart';
 import 'services/cloud_sync_service.dart';
 import 'services/theme_service.dart';
 import 'widgets/app_ui.dart';
+import 'widgets/app_update_banner.dart';
 
 /// Chave PÚBLICA (Site Key) do Google Cloud Fraud Defense (reCAPTCHA Enterprise)
 /// usada pelo Firebase App Check na Web.
@@ -45,6 +47,7 @@ void main() async {
   await initFirebaseAppCheckSafe();
   await DbHelper.init();
   await ThemeService.init();
+  AppUpdateService.init();
 
   runApp(const MyApp());
 }
@@ -158,7 +161,9 @@ class MyApp extends StatelessWidget {
           theme: ThemeService.lightTheme,
           darkTheme: ThemeService.darkTheme,
           builder: (context, child) => AppScaffoldMessenger(
-            child: child ?? const SizedBox.shrink(),
+            child: AppUpdateBannerHost(
+              child: child ?? const SizedBox.shrink(),
+            ),
           ),
           initialRoute: initialRouteOverride,
           onGenerateRoute: generateRoute,
