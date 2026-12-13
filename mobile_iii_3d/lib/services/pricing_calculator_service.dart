@@ -53,9 +53,12 @@ class PricingCalculationResult {
   final double custoTotalFilamentos;
   final double custoInsumos;
   final double custoEnergia;
+  final double custoDepreciacao;
+  final double custoManutencao;
   final double custoDepreciacaoManutencao;
   final double custoMaoDeObra;
   final double custoBaseTotal;
+  final double custoReservaFalha;
   final double custoComMargemFalha;
   final double precoVendaDiretaSugerido;
   final double precoMarketplaceSugerido;
@@ -71,9 +74,12 @@ class PricingCalculationResult {
     required this.custoTotalFilamentos,
     required this.custoInsumos,
     required this.custoEnergia,
+    this.custoDepreciacao = 0.0,
+    this.custoManutencao = 0.0,
     required this.custoDepreciacaoManutencao,
     required this.custoMaoDeObra,
     required this.custoBaseTotal,
+    this.custoReservaFalha = 0.0,
     required this.custoComMargemFalha,
     required this.precoVendaDiretaSugerido,
     required this.precoMarketplaceSugerido,
@@ -176,9 +182,11 @@ class PricingCalculatorService {
     final horasEfetivas = tempoTotalEfetivoMinutos / 60.0;
     final custoEnergia = (potenciaWatts / 1000.0) * horasEfetivas * valorKwh;
 
-    // 5. Custo de máquina (amortização + manutenção)
+    // 5. Custo de máquina (amortização/desgaste + manutenção separados e somados)
     final amortizacaoHora = vidaUtilHoras > 0 ? (valorAquisicaoImpressora / vidaUtilHoras) : 0.0;
-    final custoDepreciacaoManutencao = (amortizacaoHora + custoManutencaoHora) * horasEfetivas;
+    final custoDepreciacao = amortizacaoHora * horasEfetivas;
+    final custoManutencao = custoManutencaoHora * horasEfetivas;
+    final custoDepreciacaoManutencao = custoDepreciacao + custoManutencao;
 
     // 6. Custo de mão de obra
     final custoMaoDeObra = (tempoMaoDeObraMinutos / 60.0) * valorHoraMaoDeObra;
@@ -192,6 +200,7 @@ class PricingCalculatorService {
 
     // 8. Custo com Margem de Segurança / Falha
     final custoComMargemFalha = custoBaseTotal * (1.0 + (taxaFalhaPercentual / 100.0));
+    final custoReservaFalha = custoComMargemFalha - custoBaseTotal;
 
     // 9. Preço de Venda Direta (Pix / Balcão) com suporte a lucro mínimo por projeto
     final lucroPercentual = custoComMargemFalha * (margemLucroPercentual / 100.0);
@@ -218,9 +227,12 @@ class PricingCalculatorService {
       custoTotalFilamentos: custoTotalFilamentos,
       custoInsumos: custoInsumos,
       custoEnergia: custoEnergia,
+      custoDepreciacao: custoDepreciacao,
+      custoManutencao: custoManutencao,
       custoDepreciacaoManutencao: custoDepreciacaoManutencao,
       custoMaoDeObra: custoMaoDeObra,
       custoBaseTotal: custoBaseTotal,
+      custoReservaFalha: custoReservaFalha,
       custoComMargemFalha: custoComMargemFalha,
       precoVendaDiretaSugerido: precoVendaDiretaSugerido,
       precoMarketplaceSugerido: precoMarketplaceSugerido,

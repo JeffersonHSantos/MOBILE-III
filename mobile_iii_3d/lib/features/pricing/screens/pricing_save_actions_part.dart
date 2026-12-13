@@ -481,6 +481,11 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
           '${_insumosAdicionados.isNotEmpty ? " | Insumos: ${_insumosAdicionados.map((i) => "${i.quantidade}x ${i.nome}").join(", ")}" : ""}',
       'filamentosJson': jsonEncode(filamentosPayload),
       'insumosJson': jsonEncode(insumosPayload),
+      'composicaoCustosJson': FinanceAnalyticsService.encodeFromPricingResult(
+        calc,
+        impressoraId: _impressoraSelecionadaId,
+        valorVendaEfetivo: precoMesa,
+      ),
       if (ImagePasteService.encodeBase64IfValid(_thumbnailBytes) != null)
         'thumbnailBase64': ImagePasteService.encodeBase64IfValid(_thumbnailBytes),
     });
@@ -660,6 +665,11 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
                           '${_insumosAdicionados.isNotEmpty ? " | Insumos: ${_insumosAdicionados.map((i) => "${i.quantidade}x ${i.nome}").join(", ")}" : ""}',
                       'filamentosJson': jsonEncode(filamentosPayload),
                       'insumosJson': jsonEncode(insumosPayload),
+                      'composicaoCustosJson': FinanceAnalyticsService.encodeFromPricingResult(
+                        calc,
+                        impressoraId: _impressoraSelecionadaId,
+                        valorVendaEfetivo: valorFinal,
+                      ),
                       if (ImagePasteService.encodeBase64IfValid(_thumbnailBytes) != null)
                         'thumbnailBase64': ImagePasteService.encodeBase64IfValid(_thumbnailBytes),
                     });

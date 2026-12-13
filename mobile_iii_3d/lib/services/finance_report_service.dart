@@ -6,6 +6,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import 'company_settings_service.dart';
+import 'finance_analytics_service.dart';
 import 'pdf_share_service.dart';
 
 /// Serviço de geração de Relatórios Financeiros (PDF executivo + CSV) para fechamento mensal/MEI.
@@ -47,6 +48,7 @@ class FinanceReportService {
     required double totalEntradas,
     required double totalSaidas,
     required double totalAvarias,
+    FinanceProvisionsSummary? provisions,
   }) {
     final buf = StringBuffer();
     buf.writeln('Relatorio Financeiro;${sanitizeCsvCell(periodoLabel)}');
@@ -56,6 +58,29 @@ class FinanceReportService {
       'Avarias: ${totalAvarias.toStringAsFixed(2).replaceAll('.', ',')};'
       'Lucro Liquido: ${(totalEntradas - totalSaidas).toStringAsFixed(2).replaceAll('.', ',')}',
     );
+    if (provisions != null && provisions.vendasPagasContabilizadas > 0) {
+      String fmt(double v) => v.toStringAsFixed(2).replaceAll('.', ',');
+      buf.writeln('');
+      buf.writeln('Caixinhas e Provisoes Arrecadadas;Arrecadado;Descontado/Gasto;Saldo');
+      buf.writeln(
+        'Fundo de Falhas (Risco);${fmt(provisions.reservaFalhaArrecadada)};${fmt(provisions.avariasReaisTotal)};${fmt(provisions.saldoFundoFalha)}',
+      );
+      buf.writeln(
+        'Fundo de Manutencao;${fmt(provisions.reservaManutencaoArrecadada)};${fmt(provisions.gastosManutencaoReais)};${fmt(provisions.saldoFundoManutencao)}',
+      );
+      buf.writeln(
+        'Desgaste / Depreciacao Maquinas;${fmt(provisions.reservaDepreciacaoArrecadada)};0,00;${fmt(provisions.reservaDepreciacaoArrecadada)}',
+      );
+      buf.writeln(
+        'Energia Eletrica (kWh);${fmt(provisions.energiaArrecadada)};${fmt(provisions.gastosEnergiaReais)};${fmt(provisions.saldoFundoEnergia)}',
+      );
+      buf.writeln(
+        'Mao de Obra;${fmt(provisions.maoDeObraArrecadada)};0,00;${fmt(provisions.maoDeObraArrecadada)}',
+      );
+      buf.writeln(
+        'Horas de Maquina Faturadas;${provisions.horasMaquinaFaturadas.toStringAsFixed(1).replaceAll('.', ',')}h;Vendas Pagas: ${provisions.vendasPagasContabilizadas};Lucro Liquido Vendas: ${fmt(provisions.lucroLiquidoAcumulado)}',
+      );
+    }
     buf.writeln('');
     buf.writeln('Data;Tipo;Categoria;Descricao;Status;Valor');
     for (final m in movimentacoes) {
@@ -79,6 +104,7 @@ class FinanceReportService {
     required double totalSaidas,
     required double investimentoMaquinas,
     required double totalEntradasHistorico,
+    FinanceProvisionsSummary? provisions,
     CompanySettings? companyOverride,
   }) async {
     final company = companyOverride ?? await CompanySettingsService.load();
@@ -259,6 +285,67 @@ class FinanceReportService {
             ),
             pw.SizedBox(height: 14),
           ],
+          if (provisions != null && provisions.vendasPagasContabilizadas > 0) ...[
+            pw.Text(
+              _pdfSafe(
+                'Reservas e Caixinhas Arrecadadas (${provisions.vendasPagasContabilizadas} venda(s) paga(s) - ${provisions.horasMaquinaFaturadas.toStringAsFixed(1)}h de maquina)',
+              ),
+              style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold, color: navy),
+            ),
+            pw.SizedBox(height: 6),
+            pw.TableHelper.fromTextArray(
+              border: pw.TableBorder.all(color: border, width: 0.5),
+              headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8.5, color: PdfColors.white),
+              headerDecoration: pw.BoxDecoration(color: accent),
+              cellStyle: const pw.TextStyle(fontSize: 8.5),
+              cellAlignments: {
+                0: pw.Alignment.centerLeft,
+                1: pw.Alignment.centerRight,
+                2: pw.Alignment.centerRight,
+                3: pw.Alignment.centerRight,
+              },
+              headers: const ['Caixinha / Reserva', 'Arrecadado', 'Descontado', 'Saldo Atual'],
+              data: [
+                [
+                  'Fundo de Falhas (Risco)',
+                  _pdfSafe(_currency.format(provisions.reservaFalhaArrecadada)),
+                  _pdfSafe(_currency.format(provisions.avariasReaisTotal)),
+                  _pdfSafe(_currency.format(provisions.saldoFundoFalha)),
+                ],
+                [
+                  'Fundo de Manutencao (Maquinas)',
+                  _pdfSafe(_currency.format(provisions.reservaManutencaoArrecadada)),
+                  _pdfSafe(_currency.format(provisions.gastosManutencaoReais)),
+                  _pdfSafe(_currency.format(provisions.saldoFundoManutencao)),
+                ],
+                [
+                  'Desgaste / Depreciacao (Reposicao)',
+                  _pdfSafe(_currency.format(provisions.reservaDepreciacaoArrecadada)),
+                  _pdfSafe(_currency.format(0.0)),
+                  _pdfSafe(_currency.format(provisions.reservaDepreciacaoArrecadada)),
+                ],
+                [
+                  'Energia Eletrica (kWh)',
+                  _pdfSafe(_currency.format(provisions.energiaArrecadada)),
+                  _pdfSafe(_currency.format(provisions.gastosEnergiaReais)),
+                  _pdfSafe(_currency.format(provisions.saldoFundoEnergia)),
+                ],
+                [
+                  'Mao de Obra Arrecadada',
+                  _pdfSafe(_currency.format(provisions.maoDeObraArrecadada)),
+                  '-',
+                  _pdfSafe(_currency.format(provisions.maoDeObraArrecadada)),
+                ],
+                [
+                  'Lucro Liquido Acumulado (Vendas)',
+                  _pdfSafe(_currency.format(provisions.lucroLiquidoAcumulado)),
+                  '-',
+                  _pdfSafe(_currency.format(provisions.lucroLiquidoAcumulado)),
+                ],
+              ],
+            ),
+            pw.SizedBox(height: 14),
+          ],
           pw.Text(
             _pdfSafe('Extrato de Lancamentos (${movimentacoes.length})'),
             style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold, color: navy),
@@ -315,6 +402,7 @@ class FinanceReportService {
     required double totalSaidas,
     required double investimentoMaquinas,
     required double totalEntradasHistorico,
+    FinanceProvisionsSummary? provisions,
   }) async {
     final bytes = await buildMonthlyPdfBytes(
       periodoLabel: periodoLabel,
@@ -324,6 +412,7 @@ class FinanceReportService {
       totalSaidas: totalSaidas,
       investimentoMaquinas: investimentoMaquinas,
       totalEntradasHistorico: totalEntradasHistorico,
+      provisions: provisions,
     );
     final stamp = DateFormat('yyyy-MM').format(DateTime.now());
     final fileName = 'relatorio_financeiro_3d_$stamp.pdf';

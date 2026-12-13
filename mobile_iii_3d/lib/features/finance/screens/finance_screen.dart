@@ -9,12 +9,14 @@ import '../../../services/cloud_sync_service.dart';
 import '../../../services/commercial_tools_service.dart';
 import '../../../services/company_settings_service.dart';
 import '../../../services/delivery_label_service.dart';
+import '../../../services/finance_analytics_service.dart';
 import '../../../services/finance_report_service.dart';
 import '../../../services/image_paste_service.dart';
 import '../../../services/order_workflow_service.dart';
 import '../../../services/quote_export_service.dart';
 import '../../../widgets/app_ui.dart';
 import '../../../widgets/finance_charts.dart';
+import '../../damages/screens/damages_screen.dart';
 
 class FinanceScreen extends StatefulWidget {
   const FinanceScreen({super.key});
@@ -36,7 +38,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
   List<Map<String, dynamic>> _canaisVenda = [];
   List<Map<String, dynamic>> _formasPagamento = [];
   bool _isLoading = true;
-  int _selectedSection = 0; // 0 = Caixa & Extrato, 1 = Payback Completo
+  int _selectedSection = 0; // 0 = Caixa & Gráficos, 1 = Caixinhas (Reservas), 2 = Payback Real
   String _periodoFiltro = 'TUDO'; // '7D', '30D', 'MES', 'TUDO'
   String _paybackFilter = 'TODOS'; // TODOS, IMPRESSORA, FILAMENTO, INSUMO
 
@@ -174,7 +176,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
 
   Future<void> _editarMovimentacao(Map<String, dynamic> mov) async {
     const tiposValidos = ['ENTRADA', 'SAIDA_ESTOQUE', 'SAIDA_INVESTIMENTO', 'SAIDA_DESPESA'];
-    const categoriasValidas = ['VENDA', 'FILAMENTO', 'INSUMO', 'IMPRESSORA', 'MANUTENCAO', 'AVARIA', 'OUTROS'];
+    const categoriasValidas = ['VENDA', 'FILAMENTO', 'INSUMO', 'IMPRESSORA', 'MANUTENCAO', 'ENERGIA', 'AVARIA', 'OUTROS'];
     const statusValidos = ['PAGO', 'PENDENTE'];
 
     final rawTipo = (mov['tipo'] ?? 'ENTRADA').toString();
@@ -219,6 +221,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
                     DropdownMenuItem(value: 'INSUMO', child: Text('Insumo')),
                     DropdownMenuItem(value: 'IMPRESSORA', child: Text('Impressora')),
                     DropdownMenuItem(value: 'MANUTENCAO', child: Text('Manutenção')),
+                    DropdownMenuItem(value: 'ENERGIA', child: Text('Energia elétrica')),
                     DropdownMenuItem(value: 'AVARIA', child: Text('Avaria / Perda')),
                     DropdownMenuItem(value: 'OUTROS', child: Text('Outros')),
                   ],
@@ -788,6 +791,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
     required double totalSaidas,
     required double investimentoMaquinas,
     required double totalEntradasHistorico,
+    FinanceProvisionsSummary? provisions,
   }) async {
     try {
       await FinanceReportService.shareMonthlyPdf(
@@ -799,6 +803,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
         totalSaidas: totalSaidas,
         investimentoMaquinas: investimentoMaquinas,
         totalEntradasHistorico: totalEntradasHistorico,
+        provisions: provisions,
       );
     } catch (e) {
       if (mounted) {
@@ -816,6 +821,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
     List<Map<String, dynamic>> lista, {
     required double totalEntradas,
     required double totalSaidas,
+    FinanceProvisionsSummary? provisions,
   }) async {
     if (lista.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -837,6 +843,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
       totalEntradas: totalEntradas,
       totalSaidas: totalSaidas,
       totalAvarias: totalAvarias,
+      provisions: provisions,
     );
     await Clipboard.setData(ClipboardData(text: csvContent));
 
@@ -883,17 +890,22 @@ class _FinanceScreenState extends State<FinanceScreen> {
     }
   }
 
-  Future<void> _novaMovimentacao() async {
-    String tipo = 'ENTRADA';
-    String categoria = 'OUTROS';
-    final descCtrl = TextEditingController();
+  Future<void> _novaMovimentacao({
+    String initialTipo = 'ENTRADA',
+    String initialCategoria = 'OUTROS',
+    String initialDescricao = '',
+    String dialogTitle = 'Novo Lançamento no Caixa',
+  }) async {
+    String tipo = initialTipo;
+    String categoria = initialCategoria;
+    final descCtrl = TextEditingController(text: initialDescricao);
     final valorCtrl = TextEditingController();
 
     await showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDlgState) => AlertDialog(
-          title: const Text('Novo Lançamento no Caixa'),
+          title: Text(dialogTitle),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -919,6 +931,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
                     DropdownMenuItem(value: 'INSUMO', child: Text('Insumo')),
                     DropdownMenuItem(value: 'IMPRESSORA', child: Text('Impressora')),
                     DropdownMenuItem(value: 'MANUTENCAO', child: Text('Manutenção')),
+                    DropdownMenuItem(value: 'ENERGIA', child: Text('Energia elétrica')),
                     DropdownMenuItem(value: 'OUTROS', child: Text('Outros')),
                   ],
                   onChanged: (v) => setDlgState(() => categoria = v ?? 'OUTROS'),
@@ -968,21 +981,19 @@ class _FinanceScreenState extends State<FinanceScreen> {
     );
   }
 
-  List<_PaybackItem> _buildPaybackItems(double totalEntradas) {
+  List<_PaybackItem> _buildPaybackItems(RealPaybackReport realPayback) {
     final items = <_PaybackItem>[];
 
-    final totalImpInvestido = _impressoras.fold<double>(
-      0.0,
-      (sum, imp) => sum + ((imp['valorAquisicao'] as num?)?.toDouble() ?? 0.0),
-    );
     for (final imp in _impressoras) {
-      final inv = (imp['valorAquisicao'] as num?)?.toDouble() ?? 0.0;
-      final peso = totalImpInvestido > 0 ? inv / totalImpInvestido : 0.0;
-      final recuperado = totalEntradas * peso;
+      final id = (imp['id'] ?? '').toString();
+      final pb = realPayback.impressoras[id];
+      final inv = pb?.investido ?? ((imp['valorAquisicao'] as num?)?.toDouble() ?? 0.0);
+      final recuperado = pb?.retornoLiquido ?? 0.0;
       items.add(_PaybackItem(
         categoria: 'IMPRESSORA',
         titulo: (imp['nome'] ?? 'Impressora').toString(),
-        subtitulo: '${imp['potenciaWatts'] ?? 0}W • Vida útil ${imp['vidaUtilHoras'] ?? 0}h',
+        subtitulo:
+            '${imp['potenciaWatts'] ?? 0}W • Vida útil ${imp['vidaUtilHoras'] ?? 0}h • Retorno operacional líquido',
         investido: inv,
         recuperado: recuperado,
         color: AppColors.primary,
@@ -991,16 +1002,22 @@ class _FinanceScreenState extends State<FinanceScreen> {
     }
 
     for (final fil in _filamentos) {
-      final preco = (fil['precoPago'] as num?)?.toDouble() ?? 0.0;
+      final id = (fil['id'] ?? '').toString();
+      final pb = realPayback.filamentos[id];
+      final preco = pb?.investido ?? ((fil['precoPago'] as num?)?.toDouble() ?? 0.0);
       final inicial = (fil['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0;
       final atual = (fil['pesoAtualGramas'] as num?)?.toDouble() ?? inicial;
       final consumido = (inicial - atual).clamp(0.0, inicial);
-      final proporcaoUso = inicial > 0 ? consumido / inicial : 0.0;
-      final recuperado = preco * proporcaoUso;
+      final vendasCount = pb?.vendasVinculadas ?? 0;
+      final perdas = pb?.perdasAvarias ?? 0.0;
+      final recuperado = pb?.retornoLiquido ?? 0.0;
+
+      final perdaTxt = perdas > 0 ? ' • Avarias: -${_currencyFormat.format(perdas)}' : '';
       items.add(_PaybackItem(
         categoria: 'FILAMENTO',
         titulo: '${fil['marca'] ?? ''} • ${fil['corNome'] ?? ''}'.trim(),
-        subtitulo: '${fil['material'] ?? 'PLA'} • Consumido ${consumido.toStringAsFixed(0)}g de ${inicial.toStringAsFixed(0)}g',
+        subtitulo:
+            '${fil['material'] ?? 'PLA'} • $vendasCount venda(s) paga(s) • Uso ${consumido.toStringAsFixed(0)}g/${inicial.toStringAsFixed(0)}g$perdaTxt',
         investido: preco,
         recuperado: recuperado,
         color: AppColors.successDark,
@@ -1009,16 +1026,22 @@ class _FinanceScreenState extends State<FinanceScreen> {
     }
 
     for (final ins in _insumos) {
-      final preco = (ins['precoPacotePago'] as num?)?.toDouble() ?? 0.0;
+      final id = (ins['id'] ?? '').toString();
+      final pb = realPayback.insumos[id];
+      final preco = pb?.investido ?? ((ins['precoPacotePago'] as num?)?.toDouble() ?? 0.0);
       final comprada = (ins['quantidadeComprada'] as num?)?.toInt() ?? 0;
       final atual = (ins['quantidadeAtual'] as num?)?.toInt() ?? comprada;
       final consumida = (comprada - atual).clamp(0, comprada);
-      final proporcaoUso = comprada > 0 ? consumida / comprada : 0.0;
-      final recuperado = preco * proporcaoUso;
+      final vendasCount = pb?.vendasVinculadas ?? 0;
+      final perdas = pb?.perdasAvarias ?? 0.0;
+      final recuperado = pb?.retornoLiquido ?? 0.0;
+
+      final perdaTxt = perdas > 0 ? ' • Avarias: -${_currencyFormat.format(perdas)}' : '';
       items.add(_PaybackItem(
         categoria: 'INSUMO',
         titulo: (ins['nome'] ?? 'Insumo').toString(),
-        subtitulo: '${ins['categoria'] ?? 'ACESSORIO'} • Usado $consumida de $comprada un',
+        subtitulo:
+            '${ins['categoria'] ?? 'ACESSORIO'} • $vendasCount venda(s) paga(s) • Uso $consumida/$comprada un$perdaTxt',
         investido: preco,
         recuperado: recuperado,
         color: AppColors.warningDark,
@@ -1032,6 +1055,21 @@ class _FinanceScreenState extends State<FinanceScreen> {
   @override
   Widget build(BuildContext context) {
     final movsFiltradas = _filtrarPorPeriodo(_movimentacoes);
+    final allVendas = _vendasPorId.values.toList();
+    final provisions = FinanceAnalyticsService.computeProvisions(
+      vendas: allVendas,
+      movimentacoes: _movimentacoes,
+      avarias: _avarias,
+      impressoras: _impressoras,
+    );
+    final realPayback = FinanceAnalyticsService.computeRealPayback(
+      vendas: allVendas,
+      movimentacoes: _movimentacoes,
+      avarias: _avarias,
+      filamentos: _filamentos,
+      insumos: _insumos,
+      impressoras: _impressoras,
+    );
 
     double totalEntradasPeriodo = 0.0;
     double totalSaidasPeriodo = 0.0;
@@ -1044,15 +1082,8 @@ class _FinanceScreenState extends State<FinanceScreen> {
       }
     }
 
-    double totalEntradasHistorico = 0.0;
-    for (final m in _movimentacoes) {
-      if (m['tipo'] == 'ENTRADA') {
-        totalEntradasHistorico += (m['valor'] as num?)?.toDouble() ?? 0.0;
-      }
-    }
-
     final saldoPeriodo = totalEntradasPeriodo - totalSaidasPeriodo;
-    final allPaybacks = _buildPaybackItems(totalEntradasHistorico);
+    final allPaybacks = _buildPaybackItems(realPayback);
     final filteredPaybacks = _paybackFilter == 'TODOS'
         ? allPaybacks
         : allPaybacks.where((p) => p.categoria == _paybackFilter).toList();
@@ -1068,7 +1099,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
       investimentoMaquinas += (imp['valorAquisicao'] as num?)?.toDouble() ?? 0.0;
     }
     final paybackMaquinasPercent = investimentoMaquinas > 0
-        ? ((totalEntradasHistorico / investimentoMaquinas) * 100).clamp(0.0, 100.0)
+        ? ((realPayback.resultadoOperacionalLiquido / investimentoMaquinas) * 100).clamp(0.0, 100.0)
         : 0.0;
 
     return Scaffold(
@@ -1084,7 +1115,8 @@ class _FinanceScreenState extends State<FinanceScreen> {
               totalEntradas: totalEntradasPeriodo,
               totalSaidas: totalSaidasPeriodo,
               investimentoMaquinas: investimentoMaquinas,
-              totalEntradasHistorico: totalEntradasHistorico,
+              totalEntradasHistorico: realPayback.resultadoOperacionalLiquido,
+              provisions: provisions,
             ),
           ),
           IconButton(
@@ -1095,6 +1127,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
               movsFiltradas,
               totalEntradas: totalEntradasPeriodo,
               totalSaidas: totalSaidasPeriodo,
+              provisions: provisions,
             ),
           ),
           IconButton(
@@ -1105,7 +1138,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: _novaMovimentacao,
+        onPressed: () => _novaMovimentacao(),
         icon: const Icon(Icons.add),
         label: const Text('Lançamento'),
       ),
@@ -1120,19 +1153,30 @@ class _FinanceScreenState extends State<FinanceScreen> {
                     children: [
                       Expanded(
                         child: _SectionTabChip(
-                          label: 'Caixa & Gráficos',
+                          label: 'Caixa',
                           icon: Icons.account_balance_wallet_outlined,
                           selected: _selectedSection == 0,
                           onTap: () => setState(() => _selectedSection = 0),
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: _SectionTabChip(
-                          label: 'Payback (${allPaybacks.length})',
-                          icon: Icons.trending_up_rounded,
+                          key: const Key('tab_finance_caixinhas'),
+                          label: 'Caixinhas',
+                          icon: Icons.savings_outlined,
                           selected: _selectedSection == 1,
                           onTap: () => setState(() => _selectedSection = 1),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _SectionTabChip(
+                          key: const Key('tab_finance_payback'),
+                          label: 'Payback (${allPaybacks.length})',
+                          icon: Icons.trending_up_rounded,
+                          selected: _selectedSection == 2,
+                          onTap: () => setState(() => _selectedSection = 2),
                         ),
                       ),
                     ],
@@ -1145,16 +1189,18 @@ class _FinanceScreenState extends State<FinanceScreen> {
                           totalEntradas: totalEntradasPeriodo,
                           totalSaidas: totalSaidasPeriodo,
                           saldo: saldoPeriodo,
-                          totalEntradasHistorico: totalEntradasHistorico,
+                          totalEntradasHistorico: realPayback.resultadoOperacionalLiquido,
                           investimentoMaquinas: investimentoMaquinas,
                           paybackMaquinasPercent: paybackMaquinasPercent,
                         )
-                      : _buildPaybackView(
-                          filteredPaybacks: filteredPaybacks,
-                          investimentoTotal: investimentoTotalGeral,
-                          recuperadoTotal: recuperadoTotalGeral,
-                          paybackGeralPercent: paybackGeralPercent,
-                        ),
+                      : _selectedSection == 1
+                          ? _buildCaixinhasView(provisions)
+                          : _buildPaybackView(
+                              filteredPaybacks: filteredPaybacks,
+                              investimentoTotal: investimentoTotalGeral,
+                              recuperadoTotal: recuperadoTotalGeral,
+                              paybackGeralPercent: paybackGeralPercent,
+                            ),
                 ),
               ],
             ),
@@ -1244,7 +1290,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
 
             // Banner Payback / ROI das Impressoras
             InkWell(
-              onTap: () => setState(() => _selectedSection = 1),
+              onTap: () => setState(() => _selectedSection = 2),
               borderRadius: BorderRadius.circular(14),
               child: Container(
                 padding: const EdgeInsets.all(14),
@@ -1288,7 +1334,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
                       children: [
                         Expanded(
                           child: Text(
-                            'Receita bruta ${_currencyFormat.format(totalEntradasHistorico)} vs Investimento ${_currencyFormat.format(investimentoMaquinas)}',
+                            'Retorno operacional ${_currencyFormat.format(totalEntradasHistorico)} vs Investimento ${_currencyFormat.format(investimentoMaquinas)}',
                             style: TextStyle(fontSize: 12, color: context.appTextSecondary),
                           ),
                         ),
@@ -1555,6 +1601,243 @@ class _FinanceScreenState extends State<FinanceScreen> {
     );
   }
 
+  Widget _buildCaixinhasView(FinanceProvisionsSummary p) {
+    Widget buildReserveCard({
+      required Key cardKey,
+      required IconData icon,
+      required Color color,
+      required String title,
+      required String subtitle,
+      required double arrecadado,
+      double? descontado,
+      String descontadoLabel = 'Descontado',
+      required double saldo,
+      String? actionLabel,
+      Key? actionKey,
+      VoidCallback? onAction,
+    }) {
+      final negativo = saldo < -0.009;
+      final statusColor = negativo ? AppColors.danger : AppColors.successDark;
+      return Card(
+        key: cardKey,
+        margin: const EdgeInsets.only(bottom: 12),
+        child: Padding(
+          padding: const EdgeInsets.all(15),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 19,
+                    backgroundColor: context.appTint(color),
+                    child: Icon(icon, color: color, size: 20),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+                        ),
+                        Text(
+                          subtitle,
+                          style: TextStyle(fontSize: 12, color: context.appTextSecondary),
+                        ),
+                      ],
+                    ),
+                  ),
+                  AppStatusBadge(
+                    label: '${negativo ? "" : "+"}${_currencyFormat.format(saldo)}',
+                    color: statusColor,
+                    compact: true,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: _ReserveStatTile(
+                      label: 'Arrecadado nas vendas',
+                      value: _currencyFormat.format(arrecadado),
+                      color: context.appTextPrimary,
+                    ),
+                  ),
+                  if (descontado != null) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _ReserveStatTile(
+                        label: descontadoLabel,
+                        value: '- ${_currencyFormat.format(descontado)}',
+                        color: descontado > 0 ? AppColors.danger : context.appTextSecondary,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _ReserveStatTile(
+                      label: 'Saldo na caixinha',
+                      value: _currencyFormat.format(saldo),
+                      color: statusColor,
+                    ),
+                  ),
+                ],
+              ),
+              if (actionLabel != null && onAction != null) ...[
+                const SizedBox(height: 10),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: OutlinedButton.icon(
+                    key: actionKey,
+                    onPressed: onAction,
+                    icon: const Icon(Icons.remove_circle_outline_rounded, size: 16),
+                    label: Text(actionLabel),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 88),
+      children: [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            gradient: AppColors.brandGradient,
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'CAIXINHAS & RESERVAS DAS VENDAS PAGAS',
+                style: TextStyle(
+                  color: Color(0xFF38BDF8),
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.9,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '${p.horasMaquinaFaturadas.toStringAsFixed(1)}h de máquina faturadas',
+                style: tabularStyle(
+                  const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w900),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '${p.vendasPagasContabilizadas} venda(s) paga(s) contabilizada(s)'
+                '${p.vendasEstimadasLegado > 0 ? " (${p.vendasEstimadasLegado} antiga(s) estimada(s) pelo tempo)" : ""}',
+                style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 12),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  AppStatusBadge(
+                    label: 'Lucro líquido: ${_currencyFormat.format(p.lucroLiquidoAcumulado)}',
+                    color: AppColors.success,
+                    compact: true,
+                  ),
+                  AppStatusBadge(
+                    label: 'Mão de obra: ${_currencyFormat.format(p.maoDeObraArrecadada)}',
+                    color: AppColors.cyanBright,
+                    compact: true,
+                  ),
+                  AppStatusBadge(
+                    label: 'Materiais: ${_currencyFormat.format(p.custoFilamentosVendas + p.custoInsumosVendas)}',
+                    color: AppColors.warning,
+                    compact: true,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        buildReserveCard(
+          cardKey: const Key('card_caixinha_falhas'),
+          icon: Icons.shield_outlined,
+          color: AppColors.warningDark,
+          title: 'Caixinha de Falhas (Risco %)',
+          subtitle: 'Soma a margem de falha das vendas pagas e desconta automaticamente as Avarias',
+          arrecadado: p.reservaFalhaArrecadada,
+          descontado: p.avariasReaisTotal,
+          descontadoLabel: 'Avarias registradas',
+          saldo: p.saldoFundoFalha,
+          actionLabel: 'Registrar Avaria',
+          actionKey: const Key('btn_caixinha_avaria'),
+          onAction: () async {
+            await Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const DamagesScreen()),
+            );
+            if (mounted) _carregar();
+          },
+        ),
+        buildReserveCard(
+          cardKey: const Key('card_caixinha_manutencao'),
+          icon: Icons.build_circle_outlined,
+          color: AppColors.primary,
+          title: 'Caixinha de Manutenção (Máquinas)',
+          subtitle: 'Acumula o custo/hora de manutenção e desconta saídas da categoria Manutenção',
+          arrecadado: p.reservaManutencaoArrecadada,
+          descontado: p.gastosManutencaoReais,
+          descontadoLabel: 'Gastos Manutenção',
+          saldo: p.saldoFundoManutencao,
+          actionLabel: 'Lançar Manutenção',
+          actionKey: const Key('btn_caixinha_manutencao'),
+          onAction: () => _novaMovimentacao(
+            initialTipo: 'SAIDA_DESPESA',
+            initialCategoria: 'MANUTENCAO',
+            initialDescricao: 'Troca de bico / manutenção preventiva',
+            dialogTitle: 'Lançar Gasto de Manutenção',
+          ),
+        ),
+        buildReserveCard(
+          cardKey: const Key('card_caixinha_desgaste'),
+          icon: Icons.precision_manufacturing_outlined,
+          color: AppColors.purple,
+          title: 'Caixinha de Desgaste / Depreciação',
+          subtitle: 'Fundo proporcional às horas trabalhadas para amortizar e renovar suas impressoras',
+          arrecadado: p.reservaDepreciacaoArrecadada,
+          saldo: p.reservaDepreciacaoArrecadada,
+        ),
+        buildReserveCard(
+          cardKey: const Key('card_caixinha_energia'),
+          icon: Icons.bolt_rounded,
+          color: AppColors.info,
+          title: 'Caixinha de Energia Elétrica (kWh)',
+          subtitle: 'Soma o consumo elétrico cobrado nas peças e desconta saídas da categoria Energia',
+          arrecadado: p.energiaArrecadada,
+          descontado: p.gastosEnergiaReais,
+          descontadoLabel: 'Contas de Energia',
+          saldo: p.saldoFundoEnergia,
+          actionLabel: 'Lançar Energia',
+          actionKey: const Key('btn_caixinha_energia'),
+          onAction: () => _novaMovimentacao(
+            initialTipo: 'SAIDA_DESPESA',
+            initialCategoria: 'ENERGIA',
+            initialDescricao: 'Conta de energia elétrica (estúdio 3D)',
+            dialogTitle: 'Lançar Conta de Energia',
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildPaybackView({
     required List<_PaybackItem> filteredPaybacks,
     required double investimentoTotal,
@@ -1692,7 +1975,11 @@ class _FinanceScreenState extends State<FinanceScreen> {
                                   ),
                                 ),
                                 AppStatusBadge(
-                                  label: pago ? 'PAGO' : '${pct.toStringAsFixed(0)}%',
+                                  label: pago
+                                      ? (item.recuperado > item.investido + 0.01
+                                          ? 'PAGO (+${_currencyFormat.format(item.recuperado - item.investido)})'
+                                          : 'PAGO')
+                                      : '${pct.toStringAsFixed(0)}%',
                                   color: pago ? AppColors.successDark : item.color,
                                   compact: true,
                                 ),
@@ -1767,6 +2054,7 @@ class _SectionTabChip extends StatelessWidget {
   final VoidCallback onTap;
 
   const _SectionTabChip({
+    super.key,
     required this.label,
     required this.icon,
     required this.selected,
@@ -1805,6 +2093,51 @@ class _SectionTabChip extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _ReserveStatTile extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color color;
+
+  const _ReserveStatTile({
+    required this.label,
+    required this.value,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: context.appSurfaceAlt,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: context.appBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(fontSize: 10.5, color: context.appTextSecondary),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 2),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              style: tabularStyle(
+                TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: color),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

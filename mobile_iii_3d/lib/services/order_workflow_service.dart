@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import '../database/db_helper.dart';
 import 'bundle_service.dart';
 import 'cloud_sync_service.dart';
+import 'finance_analytics_service.dart';
 import 'image_paste_service.dart';
 import 'public_quote_service.dart';
 
@@ -309,6 +310,23 @@ class OrderWorkflowService {
       produto,
       quantidade: quantidadePecas,
     );
+    final tables = await Future.wait([
+      DbHelper.getAll('filamentos'),
+      DbHelper.getAll('insumos'),
+      DbHelper.getAll('impressoras'),
+      DbHelper.getAll('configuracoes_gerais'),
+    ]);
+    final composicaoJson = FinanceAnalyticsService.buildCatalogSaleCompositionJson(
+      produto: produto,
+      recipeFilamentos: recipe.filamentos,
+      recipeInsumos: recipe.insumos,
+      allFilamentos: tables[0],
+      allInsumos: tables[1],
+      allImpressoras: tables[2],
+      configGeral: tables[3].isNotEmpty ? tables[3].first : null,
+      valorTotal: valorTotal,
+      quantidadePecas: quantidadePecas,
+    );
     final stamp = DateTime.now().millisecondsSinceEpoch.toString();
     final vendaId = 'venda_$stamp';
     final codigo = 'ORC-${stamp.substring(stamp.length - 6)}';
@@ -331,6 +349,7 @@ class OrderWorkflowService {
       'observacoes': observacoes,
       'filamentosJson': jsonEncode(recipe.filamentos),
       'insumosJson': jsonEncode(recipe.insumos),
+      'composicaoCustosJson': composicaoJson,
       'produtoId': produto['id']?.toString(),
       'quantidadePecas': quantidadePecas.clamp(1, 9999),
       'thumbnailBase64': ?encodedThumb,

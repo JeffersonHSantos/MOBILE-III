@@ -85,6 +85,8 @@ void main() {
 
     final menuKebab = find.byKey(const Key('menu_mov_mov_antiga_1'));
     await tester.scrollUntilVisible(menuKebab, 200, scrollable: verticalScroll);
+    await tester.drag(verticalScroll, const Offset(0, -180));
+    await tester.pumpAndSettle();
     await tester.tap(menuKebab);
     await tester.pumpAndSettle();
 

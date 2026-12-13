@@ -376,6 +376,9 @@ void main() {
       await tester.pumpWidget(const MaterialApp(home: FilamentsScreen()));
       await _pumpUntilLoaded(tester);
 
+      expect(find.textContaining('Valor pago:'), findsOneWidget);
+      expect(find.textContaining('130,00'), findsOneWidget);
+
       final btn = find.byKey(const Key('btn_lista_compras_estoque'));
       expect(btn, findsOneWidget);
       await tester.tap(btn);

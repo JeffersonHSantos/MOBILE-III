@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/cloud_sync_service.dart';
+import '../../../services/finance_analytics_service.dart';
 import '../../../services/image_paste_service.dart';
 import '../../../services/pricing_calculator_service.dart';
 import '../../../services/quote_export_service.dart';

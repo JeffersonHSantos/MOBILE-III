@@ -1504,7 +1504,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                               ],
                             ),
                             Text(
-                              '${f['marca']} | ${FilamentColorUtils.toHex(spoolColor)} | Custo: ${_currencyFormat.format(custoGrama)} / grama'
+                              '${f['marca']} | ${FilamentColorUtils.toHex(spoolColor)} | Valor pago: ${_currencyFormat.format(preco)} | Custo: ${_currencyFormat.format(custoGrama)} / g'
                               '${(f['codigoBarrasEan'] ?? '').toString().isNotEmpty ? ' | Cód: ${f['codigoBarrasEan']}' : ''}',
                               style: TextStyle(color: context.appTextSecondary, fontSize: 12.5),
                             ),
@@ -1608,7 +1608,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                   ],
                 ),
                 Text(
-                  '${ins['categoria']} | Custo: ${_currencyFormat.format(custoUnit)} / un'
+                  '${ins['categoria']} | Valor pago: ${_currencyFormat.format(preco)} | Custo: ${_currencyFormat.format(custoUnit)} / un'
                   '${(ins['codigoBarrasEan'] ?? '').toString().isNotEmpty ? ' | Cód: ${ins['codigoBarrasEan']}' : ''}',
                   style: TextStyle(color: context.appTextSecondary, fontSize: 12.5),
                 ),
