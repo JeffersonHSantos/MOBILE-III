@@ -231,7 +231,7 @@ class DbHelper {
     final path = join(await getDatabasesPath(), 'app_faculdade_v3.db');
     _authDb = await openDatabase(
       path,
-      version: 13,
+      version: 14,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -257,7 +257,7 @@ class DbHelper {
 
     _db = await openDatabase(
       path,
-      version: 13,
+      version: 14,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -304,7 +304,9 @@ class DbHelper {
         linkCompra TEXT,
         observacoes TEXT,
         calibracaoJson TEXT,
-        fotoBase64 TEXT
+        fotoBase64 TEXT,
+        dataCompra TEXT,
+        parcelas INTEGER DEFAULT 1
       )
     ''');
 
@@ -325,7 +327,9 @@ class DbHelper {
         linkCompra TEXT,
         observacoes TEXT,
         calibracaoJson TEXT,
-        fotoBase64 TEXT
+        fotoBase64 TEXT,
+        dataCompra TEXT,
+        parcelas INTEGER DEFAULT 1
       )
     ''');
 
@@ -345,7 +349,9 @@ class DbHelper {
         linkCompra TEXT,
         observacoes TEXT,
         calibracaoJson TEXT,
-        fotoBase64 TEXT
+        fotoBase64 TEXT,
+        dataCompra TEXT,
+        parcelas INTEGER DEFAULT 1
       )
     ''');
 
@@ -666,6 +672,16 @@ class DbHelper {
         ''');
       } catch (_) {}
     }
+    if (oldVersion < 14) {
+      for (final tbl in const ['impressoras', 'filamentos', 'insumos']) {
+        try {
+          await db.execute('ALTER TABLE $tbl ADD COLUMN dataCompra TEXT');
+        } catch (_) {}
+        try {
+          await db.execute('ALTER TABLE $tbl ADD COLUMN parcelas INTEGER DEFAULT 1');
+        } catch (_) {}
+      }
+    }
   }
 
   static Future<void> _seedDefaults(Database db) async {
@@ -766,6 +782,8 @@ class DbHelper {
       debugPrint('Aviso ao salvar persistência Web: $e');
     }
   }
+
+  static String generateId() => _uuid.v4();
 
   // ==========================================
   // OPERAÇÕES GENÉRICAS CRUD

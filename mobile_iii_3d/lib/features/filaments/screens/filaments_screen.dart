@@ -10,6 +10,7 @@ import '../../../services/filament_calibration_service.dart';
 import '../../../services/filament_catalog_pdf_service.dart';
 import '../../../services/image_paste_service.dart';
 import '../../../services/insumo_catalog_service.dart';
+import '../../../services/stock_purchase_finance_service.dart';
 import '../../../utils/number_parser.dart';
 import '../../../widgets/app_ui.dart';
 import '../../../widgets/barcode_scanner_modal.dart';
@@ -173,6 +174,158 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     });
   }
 
+  Widget _buildPurchaseFinanceSection({
+    required BuildContext dialogCtx,
+    required double valorTotal,
+    required DateTime dataCompra,
+    required int parcelas,
+    required bool lancarNoFinanceiro,
+    required bool isEdicao,
+    required String categoriaLabel,
+    required ValueChanged<DateTime> onDataChanged,
+    required ValueChanged<int> onParcelasChanged,
+    required ValueChanged<bool> onLancarChanged,
+  }) {
+    final opcoes = List<int>.from(StockPurchaseFinanceService.parcelasPadrao);
+    if (!opcoes.contains(parcelas)) {
+      opcoes.add(parcelas);
+      opcoes.sort();
+    }
+    final previews = StockPurchaseFinanceService.buildInstallments(
+      valorTotal: valorTotal,
+      dataCompra: dataCompra,
+      parcelas: parcelas,
+    );
+    final pagasCount = previews.where((p) => p.isPaga).length;
+    final futurasCount = previews.where((p) => p.isFutura).length;
+    final valorParcela = parcelas > 0 ? (valorTotal / parcelas) : valorTotal;
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Material(
+        color: dialogCtx.appSurfaceAlt,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: dialogCtx.appBorder),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+          Row(
+            children: [
+              Icon(Icons.credit_card_rounded, size: 16, color: dialogCtx.appPrimary),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  'Pagamento & Lançamento no Financeiro',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                flex: 5,
+                child: OutlinedButton.icon(
+                  key: const Key('btn_data_compra_estoque'),
+                  onPressed: () async {
+                    final picked = await showDatePicker(
+                      context: dialogCtx,
+                      initialDate: dataCompra,
+                      firstDate: DateTime(2020),
+                      lastDate: DateTime.now().add(const Duration(days: 365)),
+                    );
+                    if (picked != null) {
+                      onDataChanged(DateTime(picked.year, picked.month, picked.day, 12));
+                    }
+                  },
+                  icon: const Icon(Icons.calendar_today_rounded, size: 14),
+                  label: Text(
+                    DateFormat('dd/MM/yyyy').format(dataCompra),
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 6,
+                child: DropdownButtonFormField<int>(
+                  key: const Key('dropdown_parcelas_estoque'),
+                  value: parcelas,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Parcelas',
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                  ),
+                  items: opcoes
+                      .map(
+                        (n) => DropdownMenuItem<int>(
+                          value: n,
+                          child: Text(
+                            n == 1 ? 'À vista (1x)' : '${n}x mensal',
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12.5),
+                          ),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) onParcelasChanged(v);
+                  },
+                ),
+              ),
+            ],
+          ),
+          if (valorTotal > 0.009) ...[
+            const SizedBox(height: 6),
+            Text(
+              parcelas == 1
+                  ? 'Pagamento único de ${_currencyFormat.format(valorTotal)} em ${DateFormat('dd/MM/yyyy').format(dataCompra)}'
+                  : '${parcelas}x de ${_currencyFormat.format(valorParcela)}/mês • $pagasCount paga(s) até hoje, $futurasCount futura(s) em A Pagar',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: dialogCtx.appPrimary,
+              ),
+            ),
+          ],
+          CheckboxListTile(
+            key: const Key('chk_lancar_compra_financeiro'),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            controlAffinity: ListTileControlAffinity.leading,
+            value: lancarNoFinanceiro,
+            activeColor: AppColors.primary,
+            title: Text(
+              isEdicao
+                  ? 'Atualizar lançamento em Financeiro ($categoriaLabel)'
+                  : 'Lançar compra em Financeiro ($categoriaLabel)',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            ),
+            subtitle: Text(
+              isEdicao
+                  ? 'Recria as parcelas sem duplicar no Caixa.'
+                  : 'Desmarque se for estoque antigo já contabilizado.',
+              style: TextStyle(fontSize: 11, color: dialogCtx.appTextSecondary),
+            ),
+            onChanged: (v) => onLancarChanged(v ?? false),
+          ),
+        ],
+      ),
+        ),
+      ),
+    );
+  }
+
   // ==========================================
   // MODAL CADASTRO: FILAMENTO
   // ==========================================
@@ -186,103 +339,140 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     String selectedCorHex = '#111827';
     String lastAutoCorNome = 'Preto';
     Uint8List? fotoBytes;
+    DateTime dataCompra = DateTime.now();
+    int parcelas = 1;
+    bool lancarNoFinanceiro = true;
 
     await showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setDlgState) => AlertDialog(
-          title: const Text('Cadastrar Novo Carretel'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextFormField(controller: marcaCtrl, decoration: const InputDecoration(labelText: 'Marca')),
-                const SizedBox(height: 8),
-                TextFormField(controller: matCtrl, decoration: const InputDecoration(labelText: 'Material (PLA, PETG, TPU...)')),
-                const SizedBox(height: 8),
-                TextFormField(controller: corCtrl, decoration: const InputDecoration(labelText: 'Nome da Cor')),
-                const SizedBox(height: 10),
-                FilamentColorField(
-                  selectedHex: selectedCorHex,
-                  onColorChanged: (hex) => setDlgState(() => selectedCorHex = hex),
-                  onSuggestedName: (suggested) {
-                    final current = corCtrl.text.trim();
-                    if (current.isEmpty || current == lastAutoCorNome) {
-                      corCtrl.text = suggested;
-                      lastAutoCorNome = suggested;
-                    }
-                  },
-                ),
-                const SizedBox(height: 8),
-                TextFormField(
-                  controller: pesoInicialCtrl,
-                  decoration: const InputDecoration(labelText: 'Peso Inicial (g)'),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                ),
-                const SizedBox(height: 8),
-                TextFormField(
-                  controller: precoCtrl,
-                  decoration: const InputDecoration(labelText: 'Preço Pago (R\$)'),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                ),
-                const SizedBox(height: 8),
-                TextFormField(
-                  controller: codigoBarrasCtrl,
-                  decoration: InputDecoration(
-                    labelText: 'Código de Barras / EAN (Opcional)',
-                    suffixIcon: IconButton(
-                      tooltip: 'Bipar código',
-                      icon: const Icon(Icons.qr_code_scanner_rounded),
-                      onPressed: () async {
-                        final code = await showBarcodeScannerModal(ctx);
-                        if (code != null && code.isNotEmpty) {
-                          codigoBarrasCtrl.text = code;
-                        }
-                      },
+        builder: (context, setDlgState) {
+          final precoPreview = NumberParser.parseDouble(precoCtrl.text, 0.0).clamp(0.0, 9999999.0);
+          return AlertDialog(
+            title: const Text('Cadastrar Novo Carretel'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextFormField(controller: marcaCtrl, decoration: const InputDecoration(labelText: 'Marca')),
+                  const SizedBox(height: 8),
+                  TextFormField(controller: matCtrl, decoration: const InputDecoration(labelText: 'Material (PLA, PETG, TPU...)')),
+                  const SizedBox(height: 8),
+                  TextFormField(controller: corCtrl, decoration: const InputDecoration(labelText: 'Nome da Cor')),
+                  const SizedBox(height: 10),
+                  FilamentColorField(
+                    selectedHex: selectedCorHex,
+                    onColorChanged: (hex) => setDlgState(() => selectedCorHex = hex),
+                    onSuggestedName: (suggested) {
+                      final current = corCtrl.text.trim();
+                      if (current.isEmpty || current == lastAutoCorNome) {
+                        corCtrl.text = suggested;
+                        lastAutoCorNome = suggested;
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    controller: pesoInicialCtrl,
+                    decoration: const InputDecoration(labelText: 'Peso Inicial (g)'),
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  ),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    controller: precoCtrl,
+                    decoration: const InputDecoration(labelText: 'Preço Pago (R\$)'),
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    onChanged: (_) => setDlgState(() {}),
+                  ),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    controller: codigoBarrasCtrl,
+                    decoration: InputDecoration(
+                      labelText: 'Código de Barras / EAN (Opcional)',
+                      suffixIcon: IconButton(
+                        tooltip: 'Bipar código',
+                        icon: const Icon(Icons.qr_code_scanner_rounded),
+                        onPressed: () async {
+                          final code = await showBarcodeScannerModal(ctx);
+                          if (code != null && code.isNotEmpty) {
+                            codigoBarrasCtrl.text = code;
+                          }
+                        },
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                ProjectPhotoPickerCard(
-                  key: const Key('picker_foto_filamento'),
-                  imageBytes: fotoBytes,
-                  compact: true,
-                  title: 'Foto da Cor / Filamento (Opcional)',
-                  subtitle: 'Aparece no Catálogo de Cores (.PDF) enviado aos clientes.',
-                  onChanged: (bytes) => setDlgState(() => fotoBytes = bytes),
-                ),
-              ],
+                  _buildPurchaseFinanceSection(
+                    dialogCtx: context,
+                    valorTotal: precoPreview,
+                    dataCompra: dataCompra,
+                    parcelas: parcelas,
+                    lancarNoFinanceiro: lancarNoFinanceiro,
+                    isEdicao: false,
+                    categoriaLabel: 'Filamentos',
+                    onDataChanged: (d) => setDlgState(() => dataCompra = d),
+                    onParcelasChanged: (p) => setDlgState(() => parcelas = p),
+                    onLancarChanged: (v) => setDlgState(() => lancarNoFinanceiro = v),
+                  ),
+                  const SizedBox(height: 12),
+                  ProjectPhotoPickerCard(
+                    key: const Key('picker_foto_filamento'),
+                    imageBytes: fotoBytes,
+                    compact: true,
+                    title: 'Foto da Cor / Filamento (Opcional)',
+                    subtitle: 'Aparece no Catálogo de Cores (.PDF) enviado aos clientes.',
+                    onChanged: (bytes) => setDlgState(() => fotoBytes = bytes),
+                  ),
+                ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-            ElevatedButton(
-              onPressed: () async {
-                final rawPeso = FilamentsScreen.parseGramasSeguro(pesoInicialCtrl.text, 1000.0);
-                final peso = rawPeso >= 1.0 ? rawPeso : 1.0;
-                final rawPreco = NumberParser.parseDouble(precoCtrl.text, 100.0);
-                final preco = rawPreco >= 0.0 ? rawPreco : 0.0;
-                await DbHelper.insert('filamentos', {
-                  'marca': marcaCtrl.text.trim(),
-                  'material': matCtrl.text.trim(),
-                  'corNome': corCtrl.text.trim(),
-                  'corHex': selectedCorHex,
-                  'pesoInicialGramas': peso,
-                  'pesoAtualGramas': peso,
-                  'precoPago': preco,
-                  'codigoBarrasEan': codigoBarrasCtrl.text.trim(),
-                  'alertaEstoqueMinimoGramas': 150.0,
-                  'fotoBase64': ImagePasteService.encodeBase64IfValid(fotoBytes) ?? '',
-                });
-                CloudSyncService.dataVersion.value++;
-                if (!ctx.mounted) return;
-                Navigator.pop(ctx);
-                await _carregarDados();
-              },
-              child: const Text('Salvar Carretel'),
-            ),
-          ],
-        ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+              ElevatedButton(
+                onPressed: () async {
+                  final rawPeso = FilamentsScreen.parseGramasSeguro(pesoInicialCtrl.text, 1000.0);
+                  final peso = rawPeso >= 1.0 ? rawPeso : 1.0;
+                  final rawPreco = NumberParser.parseDouble(precoCtrl.text, 100.0);
+                  final preco = rawPreco >= 0.0 ? rawPreco : 0.0;
+                  final newId = DbHelper.generateId();
+                  final marca = marcaCtrl.text.trim();
+                  final mat = matCtrl.text.trim();
+                  final cor = corCtrl.text.trim();
+
+                  await DbHelper.insert('filamentos', {
+                    'id': newId,
+                    'marca': marca,
+                    'material': mat,
+                    'corNome': cor,
+                    'corHex': selectedCorHex,
+                    'pesoInicialGramas': peso,
+                    'pesoAtualGramas': peso,
+                    'precoPago': preco,
+                    'codigoBarrasEan': codigoBarrasCtrl.text.trim(),
+                    'alertaEstoqueMinimoGramas': 150.0,
+                    'fotoBase64': ImagePasteService.encodeBase64IfValid(fotoBytes) ?? '',
+                    'dataCompra': dataCompra.toIso8601String(),
+                    'parcelas': parcelas,
+                  });
+                  if (lancarNoFinanceiro && preco > 0.009) {
+                    await StockPurchaseFinanceService.registrarCompraNoFinanceiro(
+                      itemTipo: 'FILAMENTO',
+                      itemId: newId,
+                      tituloItem: '$marca $cor ($mat)'.trim(),
+                      valorTotal: preco,
+                      dataCompra: dataCompra,
+                      parcelas: parcelas,
+                    );
+                  }
+                  CloudSyncService.dataVersion.value++;
+                  if (!ctx.mounted) return;
+                  Navigator.pop(ctx);
+                  await _carregarDados();
+                },
+                child: const Text('Salvar Carretel'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -297,6 +487,9 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     final precoCtrl = TextEditingController(text: '25.00');
     final codigoBarrasCtrl = TextEditingController();
     final precoVendaCtrl = TextEditingController();
+    DateTime dataCompra = DateTime.now();
+    int parcelas = 1;
+    bool lancarNoFinanceiro = true;
 
     await showDialog(
       context: context,
@@ -379,6 +572,18 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                       onChanged: (_) => setDlgState(() {}),
                     ),
                   ],
+                  _buildPurchaseFinanceSection(
+                    dialogCtx: context,
+                    valorTotal: precoCalc,
+                    dataCompra: dataCompra,
+                    parcelas: parcelas,
+                    lancarNoFinanceiro: lancarNoFinanceiro,
+                    isEdicao: false,
+                    categoriaLabel: 'Insumos',
+                    onDataChanged: (d) => setDlgState(() => dataCompra = d),
+                    onParcelasChanged: (p) => setDlgState(() => parcelas = p),
+                    onLancarChanged: (v) => setDlgState(() => lancarNoFinanceiro = v),
+                  ),
                 ],
               ),
             ),
@@ -390,19 +595,34 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                     : () async {
                         final qtd = NumberParser.parseInt(qtdCtrl.text, 50);
                         final preco = NumberParser.parseDouble(precoCtrl.text, 20.0);
+                        final newId = DbHelper.generateId();
+                        final nomeIns = nomeCtrl.text.trim();
                         final payload = <String, dynamic>{
-                          'nome': nomeCtrl.text.trim(),
+                          'id': newId,
+                          'nome': nomeIns,
                           'categoria': categoria,
                           'quantidadeComprada': qtd,
                           'quantidadeAtual': qtd,
                           'precoPacotePago': preco,
                           'codigoBarrasEan': codigoBarrasCtrl.text.trim(),
+                          'dataCompra': dataCompra.toIso8601String(),
+                          'parcelas': parcelas,
                         };
                         if (categoria == 'ACESSORIO' && precoVendaCtrl.text.trim().isNotEmpty) {
                           final rawP = NumberParser.parseDouble(precoVendaCtrl.text, 0.0);
                           payload['precoVendaAvulso'] = InsumoCatalogService.clampSellingPrice(rawP, payload);
                         }
                         await DbHelper.insert('insumos', payload);
+                        if (lancarNoFinanceiro && preco > 0.009) {
+                          await StockPurchaseFinanceService.registrarCompraNoFinanceiro(
+                            itemTipo: 'INSUMO',
+                            itemId: newId,
+                            tituloItem: '$nomeIns ($qtd un)',
+                            valorTotal: preco,
+                            dataCompra: dataCompra,
+                            parcelas: parcelas,
+                          );
+                        }
                         CloudSyncService.dataVersion.value++;
                         if (!ctx.mounted) return;
                         Navigator.pop(ctx);
@@ -443,126 +663,164 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
       FilamentColorUtils.parseHex(filamento['corHex']?.toString()),
     );
     Uint8List? fotoBytes = ImagePasteService.decodeBase64Safe(filamento['fotoBase64']);
+    DateTime dataCompra = DateTime.tryParse((filamento['dataCompra'] ?? '').toString()) ?? DateTime.now();
+    int parcelas = ((filamento['parcelas'] as num?)?.toInt() ?? 1).clamp(1, 60);
+    bool lancarNoFinanceiro = false;
 
     await showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setDlgState) => AlertDialog(
-          title: const Text('Editar Filamento'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextFormField(controller: marcaCtrl, decoration: const InputDecoration(labelText: 'Marca')),
-                const SizedBox(height: 8),
-                TextFormField(controller: matCtrl, decoration: const InputDecoration(labelText: 'Material (PLA, PETG, TPU...)')),
-                const SizedBox(height: 8),
-                TextFormField(controller: corCtrl, decoration: const InputDecoration(labelText: 'Nome da Cor')),
-                const SizedBox(height: 10),
-                FilamentColorField(
-                  selectedHex: selectedCorHex,
-                  onColorChanged: (hex) => setDlgState(() => selectedCorHex = hex),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextFormField(
-                        controller: pesoInicialCtrl,
-                        decoration: const InputDecoration(labelText: 'Peso Inicial (g)'),
-                        keyboardType: TextInputType.number,
+        builder: (context, setDlgState) {
+          final precoPreview = NumberParser.parseDouble(precoCtrl.text, 0.0).clamp(0.0, 9999999.0);
+          return AlertDialog(
+            title: const Text('Editar Filamento'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextFormField(controller: marcaCtrl, decoration: const InputDecoration(labelText: 'Marca')),
+                  const SizedBox(height: 8),
+                  TextFormField(controller: matCtrl, decoration: const InputDecoration(labelText: 'Material (PLA, PETG, TPU...)')),
+                  const SizedBox(height: 8),
+                  TextFormField(controller: corCtrl, decoration: const InputDecoration(labelText: 'Nome da Cor')),
+                  const SizedBox(height: 10),
+                  FilamentColorField(
+                    selectedHex: selectedCorHex,
+                    onColorChanged: (hex) => setDlgState(() => selectedCorHex = hex),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: pesoInicialCtrl,
+                          decoration: const InputDecoration(labelText: 'Peso Inicial (g)'),
+                          keyboardType: TextInputType.number,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextFormField(
-                        controller: pesoAtualCtrl,
-                        decoration: const InputDecoration(labelText: 'Saldo Atual (g)'),
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextFormField(
+                          controller: pesoAtualCtrl,
+                          decoration: const InputDecoration(labelText: 'Saldo Atual (g)'),
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextFormField(
-                        controller: precoCtrl,
-                        decoration: const InputDecoration(labelText: 'Preço Pago (R\$)'),
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: precoCtrl,
+                          decoration: const InputDecoration(labelText: 'Preço Pago (R\$)'),
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          onChanged: (_) => setDlgState(() {}),
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextFormField(
-                        controller: alertaCtrl,
-                        decoration: const InputDecoration(labelText: 'Alerta Mín. (g)'),
-                        keyboardType: TextInputType.number,
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextFormField(
+                          controller: alertaCtrl,
+                          decoration: const InputDecoration(labelText: 'Alerta Mín. (g)'),
+                          keyboardType: TextInputType.number,
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                TextFormField(
-                  controller: codigoBarrasCtrl,
-                  decoration: InputDecoration(
-                    labelText: 'Código de Barras / EAN (Opcional)',
-                    suffixIcon: IconButton(
-                      tooltip: 'Bipar código',
-                      icon: const Icon(Icons.qr_code_scanner_rounded),
-                      onPressed: () async {
-                        final code = await showBarcodeScannerModal(ctx);
-                        if (code != null && code.isNotEmpty) {
-                          codigoBarrasCtrl.text = code;
-                        }
-                      },
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    controller: codigoBarrasCtrl,
+                    decoration: InputDecoration(
+                      labelText: 'Código de Barras / EAN (Opcional)',
+                      suffixIcon: IconButton(
+                        tooltip: 'Bipar código',
+                        icon: const Icon(Icons.qr_code_scanner_rounded),
+                        onPressed: () async {
+                          final code = await showBarcodeScannerModal(ctx);
+                          if (code != null && code.isNotEmpty) {
+                            codigoBarrasCtrl.text = code;
+                          }
+                        },
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                ProjectPhotoPickerCard(
-                  key: const Key('picker_foto_filamento'),
-                  imageBytes: fotoBytes,
-                  compact: true,
-                  title: 'Foto da Cor / Filamento (Opcional)',
-                  subtitle: 'Aparece no card e no Catálogo de Cores (.PDF) para clientes.',
-                  onChanged: (bytes) => setDlgState(() => fotoBytes = bytes),
-                ),
-              ],
+                  _buildPurchaseFinanceSection(
+                    dialogCtx: context,
+                    valorTotal: precoPreview,
+                    dataCompra: dataCompra,
+                    parcelas: parcelas,
+                    lancarNoFinanceiro: lancarNoFinanceiro,
+                    isEdicao: true,
+                    categoriaLabel: 'Filamentos',
+                    onDataChanged: (d) => setDlgState(() {
+                      dataCompra = d;
+                      lancarNoFinanceiro = true;
+                    }),
+                    onParcelasChanged: (p) => setDlgState(() {
+                      parcelas = p;
+                      lancarNoFinanceiro = true;
+                    }),
+                    onLancarChanged: (v) => setDlgState(() => lancarNoFinanceiro = v),
+                  ),
+                  const SizedBox(height: 12),
+                  ProjectPhotoPickerCard(
+                    key: const Key('picker_foto_filamento'),
+                    imageBytes: fotoBytes,
+                    compact: true,
+                    title: 'Foto da Cor / Filamento (Opcional)',
+                    subtitle: 'Aparece no card e no Catálogo de Cores (.PDF) para clientes.',
+                    onChanged: (bytes) => setDlgState(() => fotoBytes = bytes),
+                  ),
+                ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-            ElevatedButton(
-              onPressed: () async {
-                final rawPesoInicial = FilamentsScreen.parseGramasSeguro(pesoInicialCtrl.text, 1000.0);
-                final rawPesoAtual = FilamentsScreen.parseGramasSeguro(pesoAtualCtrl.text, 0.0);
-                final rawPreco = NumberParser.parseDouble(precoCtrl.text, 100.0);
-                final rawAlerta = FilamentsScreen.parseGramasSeguro(alertaCtrl.text, 150.0);
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+              ElevatedButton(
+                onPressed: () async {
+                  final rawPesoInicial = FilamentsScreen.parseGramasSeguro(pesoInicialCtrl.text, 1000.0);
+                  final rawPesoAtual = FilamentsScreen.parseGramasSeguro(pesoAtualCtrl.text, 0.0);
+                  final rawPreco = NumberParser.parseDouble(precoCtrl.text, 100.0);
+                  final rawAlerta = FilamentsScreen.parseGramasSeguro(alertaCtrl.text, 150.0);
+                  final precoFinal = rawPreco >= 0.0 ? rawPreco : 0.0;
 
-                final updated = Map<String, dynamic>.from(filamento);
-                updated['marca'] = marcaCtrl.text.trim();
-                updated['material'] = matCtrl.text.trim();
-                updated['corNome'] = corCtrl.text.trim();
-                updated['corHex'] = selectedCorHex;
-                updated['pesoInicialGramas'] = rawPesoInicial >= 1.0 ? rawPesoInicial : 1.0;
-                updated['pesoAtualGramas'] = rawPesoAtual >= 0.0 ? rawPesoAtual : 0.0;
-                updated['precoPago'] = rawPreco >= 0.0 ? rawPreco : 0.0;
-                updated['alertaEstoqueMinimoGramas'] = rawAlerta >= 0.0 ? rawAlerta : 0.0;
-                updated['codigoBarrasEan'] = codigoBarrasCtrl.text.trim();
-                updated['fotoBase64'] = ImagePasteService.encodeBase64IfValid(fotoBytes) ?? '';
+                  final updated = Map<String, dynamic>.from(filamento);
+                  updated['marca'] = marcaCtrl.text.trim();
+                  updated['material'] = matCtrl.text.trim();
+                  updated['corNome'] = corCtrl.text.trim();
+                  updated['corHex'] = selectedCorHex;
+                  updated['pesoInicialGramas'] = rawPesoInicial >= 1.0 ? rawPesoInicial : 1.0;
+                  updated['pesoAtualGramas'] = rawPesoAtual >= 0.0 ? rawPesoAtual : 0.0;
+                  updated['precoPago'] = precoFinal;
+                  updated['alertaEstoqueMinimoGramas'] = rawAlerta >= 0.0 ? rawAlerta : 0.0;
+                  updated['codigoBarrasEan'] = codigoBarrasCtrl.text.trim();
+                  updated['fotoBase64'] = ImagePasteService.encodeBase64IfValid(fotoBytes) ?? '';
+                  updated['dataCompra'] = dataCompra.toIso8601String();
+                  updated['parcelas'] = parcelas;
 
-                await DbHelper.update('filamentos', updated, filamento['id']);
-                CloudSyncService.dataVersion.value++;
-                if (!ctx.mounted) return;
-                Navigator.pop(ctx);
-                await _carregarDados();
-              },
-              child: const Text('Salvar Alterações'),
-            ),
-          ],
-        ),
+                  await DbHelper.update('filamentos', updated, filamento['id']);
+                  if (lancarNoFinanceiro && precoFinal > 0.009) {
+                    await StockPurchaseFinanceService.registrarCompraNoFinanceiro(
+                      itemTipo: 'FILAMENTO',
+                      itemId: filamento['id'].toString(),
+                      tituloItem: '${updated['marca']} ${updated['corNome']} (${updated['material']})'.trim(),
+                      valorTotal: precoFinal,
+                      dataCompra: dataCompra,
+                      parcelas: parcelas,
+                    );
+                  }
+                  CloudSyncService.dataVersion.value++;
+                  if (!ctx.mounted) return;
+                  Navigator.pop(ctx);
+                  await _carregarDados();
+                },
+                child: const Text('Salvar Alterações'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -592,6 +850,9 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     final precoVendaCtrl = TextEditingController(
       text: savedAvulso != null ? savedAvulso.toStringAsFixed(2) : '',
     );
+    DateTime dataCompra = DateTime.tryParse((insumo['dataCompra'] ?? '').toString()) ?? DateTime.now();
+    int parcelas = ((insumo['parcelas'] as num?)?.toInt() ?? 1).clamp(1, 60);
+    bool lancarNoFinanceiro = false;
 
     await showDialog(
       context: context,
@@ -687,6 +948,24 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                       onChanged: (_) => setDlgState(() {}),
                     ),
                   ],
+                  _buildPurchaseFinanceSection(
+                    dialogCtx: context,
+                    valorTotal: precoCalc,
+                    dataCompra: dataCompra,
+                    parcelas: parcelas,
+                    lancarNoFinanceiro: lancarNoFinanceiro,
+                    isEdicao: true,
+                    categoriaLabel: 'Insumos',
+                    onDataChanged: (d) => setDlgState(() {
+                      dataCompra = d;
+                      lancarNoFinanceiro = true;
+                    }),
+                    onParcelasChanged: (p) => setDlgState(() {
+                      parcelas = p;
+                      lancarNoFinanceiro = true;
+                    }),
+                    onLancarChanged: (v) => setDlgState(() => lancarNoFinanceiro = v),
+                  ),
                 ],
               ),
             ),
@@ -696,14 +975,16 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                 onPressed: vendaAbaixoCusto
                     ? null
                     : () async {
+                        final precoFinal = NumberParser.parseDouble(precoCtrl.text, 0.0).clamp(0.0, 9999999.0);
                         final updated = Map<String, dynamic>.from(insumo);
                         updated['nome'] = nomeCtrl.text.trim();
                         updated['categoria'] = categoria;
                         updated['quantidadeComprada'] = NumberParser.parseInt(qtdCompCtrl.text, 1);
                         updated['quantidadeAtual'] = NumberParser.parseInt(qtdAtualCtrl.text, 0);
-                        updated['precoPacotePago'] =
-                            NumberParser.parseDouble(precoCtrl.text, 0.0);
+                        updated['precoPacotePago'] = precoFinal;
                         updated['codigoBarrasEan'] = codigoBarrasCtrl.text.trim();
+                        updated['dataCompra'] = dataCompra.toIso8601String();
+                        updated['parcelas'] = parcelas;
                         if (categoria == 'ACESSORIO') {
                           if (precoVendaCtrl.text.trim().isNotEmpty) {
                             final rawP = NumberParser.parseDouble(precoVendaCtrl.text, 0.0);
@@ -717,6 +998,16 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                         }
 
                         await DbHelper.update('insumos', updated, insumo['id']);
+                        if (lancarNoFinanceiro && precoFinal > 0.009) {
+                          await StockPurchaseFinanceService.registrarCompraNoFinanceiro(
+                            itemTipo: 'INSUMO',
+                            itemId: insumo['id'].toString(),
+                            tituloItem: '${updated['nome']} (${updated['quantidadeComprada']} un)',
+                            valorTotal: precoFinal,
+                            dataCompra: dataCompra,
+                            parcelas: parcelas,
+                          );
+                        }
                         CloudSyncService.dataVersion.value++;
                         if (!ctx.mounted) return;
                         Navigator.pop(ctx);
@@ -1090,165 +1381,210 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     final obsCtrl = TextEditingController(
       text: impressoraExistente?['observacoes'] ?? 'Equipada com AMS',
     );
+    DateTime dataCompra =
+        DateTime.tryParse((impressoraExistente?['dataCompra'] ?? '').toString()) ?? DateTime.now();
+    int parcelas = ((impressoraExistente?['parcelas'] as num?)?.toInt() ?? 1).clamp(1, 60);
+    bool lancarNoFinanceiro = !isEdicao;
 
     await showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(isEdicao ? 'Editar Impressora 3D' : 'Cadastrar Nova Impressora 3D'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextFormField(
-                controller: nomeCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Modelo / Nome da Impressora',
-                  hintText: 'Ex: Bambu Lab A1, Ender 3, K1 Max...',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.precision_manufacturing_rounded),
-                ),
-              ),
-              const SizedBox(height: 10),
-              Row(
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) {
+          final valorAqPreview = NumberParser.parseDouble(valorAquisicaoCtrl.text, 0.0).clamp(0.0, 9999999.0);
+          return AlertDialog(
+            title: Text(isEdicao ? 'Editar Impressora 3D' : 'Cadastrar Nova Impressora 3D'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Expanded(
-                    child: TextFormField(
-                      controller: potenciaCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Potência Média (W)',
-                        hintText: 'Ex: 150',
-                        border: OutlineInputBorder(),
-                        suffixText: 'W',
-                      ),
-                      keyboardType: TextInputType.number,
+                  TextFormField(
+                    controller: nomeCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Modelo / Nome da Impressora',
+                      hintText: 'Ex: Bambu Lab A1, Ender 3, K1 Max...',
+                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.precision_manufacturing_rounded),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: TextFormField(
-                      controller: valorAquisicaoCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Preço Pago (R\$)',
-                        hintText: 'Ex: 2500.00',
-                        border: OutlineInputBorder(),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: potenciaCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Potência Média (W)',
+                            hintText: 'Ex: 150',
+                            border: OutlineInputBorder(),
+                            suffixText: 'W',
+                          ),
+                          keyboardType: TextInputType.number,
+                        ),
                       ),
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextFormField(
+                          controller: valorAquisicaoCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Preço Pago (R\$)',
+                            hintText: 'Ex: 2500.00',
+                            border: OutlineInputBorder(),
+                          ),
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          onChanged: (_) => setDlgState(() {}),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: vidaUtilCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Vida Útil (Horas)',
+                            hintText: 'Ex: 4000',
+                            border: OutlineInputBorder(),
+                            suffixText: 'h',
+                          ),
+                          keyboardType: TextInputType.number,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextFormField(
+                          controller: manutencaoCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Manutenção/h (R\$)',
+                            hintText: 'Ex: 0.80',
+                            border: OutlineInputBorder(),
+                            prefixText: 'R\$ ',
+                          ),
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: fornecedorCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Fornecedor / Onde Comprou',
+                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.storefront_outlined),
                     ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: linkCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Link de Compra / Peças (Opcional)',
+                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.link_rounded),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: obsCtrl,
+                    maxLines: 2,
+                    decoration: const InputDecoration(
+                      labelText: 'Observações (AMS, Bico 0.4mm, etc.)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  _buildPurchaseFinanceSection(
+                    dialogCtx: context,
+                    valorTotal: valorAqPreview,
+                    dataCompra: dataCompra,
+                    parcelas: parcelas,
+                    lancarNoFinanceiro: lancarNoFinanceiro,
+                    isEdicao: isEdicao,
+                    categoriaLabel: 'Investimentos',
+                    onDataChanged: (d) => setDlgState(() {
+                      dataCompra = d;
+                      if (isEdicao) lancarNoFinanceiro = true;
+                    }),
+                    onParcelasChanged: (p) => setDlgState(() {
+                      parcelas = p;
+                      if (isEdicao) lancarNoFinanceiro = true;
+                    }),
+                    onLancarChanged: (v) => setDlgState(() => lancarNoFinanceiro = v),
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextFormField(
-                      controller: vidaUtilCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Vida Útil (Horas)',
-                        hintText: 'Ex: 4000',
-                        border: OutlineInputBorder(),
-                        suffixText: 'h',
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+              ElevatedButton.icon(
+                onPressed: () async {
+                  final potencia = NumberParser.parseInt(potenciaCtrl.text, 150);
+                  final valorAq = NumberParser.parseDouble(valorAquisicaoCtrl.text, 2500.0).clamp(0.0, 9999999.0);
+                  final vidaUtil = NumberParser.parseInt(vidaUtilCtrl.text, 3000);
+                  final manutencao = NumberParser.parseDouble(manutencaoCtrl.text, 0.80);
+                  final itemId = isEdicao
+                      ? impressoraExistente['id'].toString()
+                      : DbHelper.generateId();
+                  final nomeImp = nomeCtrl.text.trim().isEmpty ? 'Impressora 3D' : nomeCtrl.text.trim();
+
+                  final data = {
+                    'id': itemId,
+                    'nome': nomeImp,
+                    'potenciaWatts': potencia,
+                    'valorAquisicao': valorAq,
+                    'vidaUtilHoras': vidaUtil,
+                    'custoManutencaoHora': manutencao,
+                    'fornecedorOndeComprou': fornecedorCtrl.text.trim(),
+                    'linkCompra': linkCtrl.text.trim(),
+                    'observacoes': obsCtrl.text.trim(),
+                    'dataCompra': dataCompra.toIso8601String(),
+                    'parcelas': parcelas,
+                  };
+
+                  if (isEdicao) {
+                    await DbHelper.update('impressoras', data, itemId);
+                  } else {
+                    await DbHelper.insert('impressoras', data);
+                  }
+                  if (lancarNoFinanceiro && valorAq > 0.009) {
+                    await StockPurchaseFinanceService.registrarCompraNoFinanceiro(
+                      itemTipo: 'IMPRESSORA',
+                      itemId: itemId,
+                      tituloItem: nomeImp,
+                      valorTotal: valorAq,
+                      dataCompra: dataCompra,
+                      parcelas: parcelas,
+                    );
+                  }
+                  CloudSyncService.dataVersion.value++;
+
+                  if (!ctx.mounted) return;
+                  Navigator.pop(ctx);
+                  await _carregarDados();
+
+                  if (mounted) {
+                    ScaffoldMessenger.of(this.context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          isEdicao
+                              ? 'Impressora atualizada com sucesso!'
+                              : 'Impressora "${data['nome']}" cadastrada com sucesso!',
+                        ),
+                        backgroundColor: const Color(0xFF10B981),
                       ),
-                      keyboardType: TextInputType.number,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: TextFormField(
-                      controller: manutencaoCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Manutenção/h (R\$)',
-                        hintText: 'Ex: 0.80',
-                        border: OutlineInputBorder(),
-                        prefixText: 'R\$ ',
-                      ),
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              TextFormField(
-                controller: fornecedorCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Fornecedor / Onde Comprou',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.storefront_outlined),
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextFormField(
-                controller: linkCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Link de Compra / Peças (Opcional)',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.link_rounded),
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextFormField(
-                controller: obsCtrl,
-                maxLines: 2,
-                decoration: const InputDecoration(
-                  labelText: 'Observações (AMS, Bico 0.4mm, etc.)',
-                  border: OutlineInputBorder(),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.check_rounded),
+                label: Text(isEdicao ? 'Salvar Alterações' : 'Salvar Impressora'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF4F46E5),
+                  foregroundColor: Colors.white,
                 ),
               ),
             ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-          ElevatedButton.icon(
-            onPressed: () async {
-              final potencia = NumberParser.parseInt(potenciaCtrl.text, 150);
-              final valorAq = NumberParser.parseDouble(valorAquisicaoCtrl.text, 2500.0);
-              final vidaUtil = NumberParser.parseInt(vidaUtilCtrl.text, 3000);
-              final manutencao = NumberParser.parseDouble(manutencaoCtrl.text, 0.80);
-
-              final data = {
-                'nome': nomeCtrl.text.trim().isEmpty ? 'Impressora 3D' : nomeCtrl.text.trim(),
-                'potenciaWatts': potencia,
-                'valorAquisicao': valorAq,
-                'vidaUtilHoras': vidaUtil,
-                'custoManutencaoHora': manutencao,
-                'fornecedorOndeComprou': fornecedorCtrl.text.trim(),
-                'linkCompra': linkCtrl.text.trim(),
-                'observacoes': obsCtrl.text.trim(),
-              };
-
-              if (isEdicao) {
-                await DbHelper.update('impressoras', data, impressoraExistente['id']);
-              } else {
-                await DbHelper.insert('impressoras', data);
-              }
-              CloudSyncService.dataVersion.value++;
-
-              if (!ctx.mounted) return;
-              Navigator.pop(ctx);
-              await _carregarDados();
-
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      isEdicao
-                          ? 'Impressora atualizada com sucesso!'
-                          : 'Impressora "${data['nome']}" cadastrada com sucesso!',
-                    ),
-                    backgroundColor: const Color(0xFF10B981),
-                  ),
-                );
-              }
-            },
-            icon: const Icon(Icons.check_rounded),
-            label: Text(isEdicao ? 'Salvar Alterações' : 'Salvar Impressora'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF4F46E5),
-              foregroundColor: Colors.white,
-            ),
-          ),
-        ],
+          );
+        },
       ),
     );
   }
@@ -2646,7 +2982,9 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                               ],
                             ),
                             Text(
-                              '${f['marca']} | ${FilamentColorUtils.toHex(spoolColor)} | Valor pago: ${_currencyFormat.format(preco)} | Custo: ${_currencyFormat.format(custoGrama)} / g'
+                              '${f['marca']} | ${FilamentColorUtils.toHex(spoolColor)} | Valor pago: ${_currencyFormat.format(preco)}'
+                              '${(((f['parcelas'] as num?)?.toInt() ?? 1) > 1) ? ' (${(f['parcelas'] as num).toInt()}x de ${_currencyFormat.format(preco / (f['parcelas'] as num).toInt())})' : ''}'
+                              ' | Custo: ${_currencyFormat.format(custoGrama)} / g'
                               '${(f['codigoBarrasEan'] ?? '').toString().isNotEmpty ? ' | Cód: ${f['codigoBarrasEan']}' : ''}',
                               style: TextStyle(color: context.appTextSecondary, fontSize: 12.5),
                             ),
@@ -2809,7 +3147,9 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                   ],
                 ),
                 Text(
-                  '${ins['categoria']} | Valor pago: ${_currencyFormat.format(preco)} | Custo: ${_currencyFormat.format(custoUnit)} / un'
+                  '${ins['categoria']} | Valor pago: ${_currencyFormat.format(preco)}'
+                  '${(((ins['parcelas'] as num?)?.toInt() ?? 1) > 1) ? ' (${(ins['parcelas'] as num).toInt()}x de ${_currencyFormat.format(preco / (ins['parcelas'] as num).toInt())})' : ''}'
+                  ' | Custo: ${_currencyFormat.format(custoUnit)} / un'
                   '${precoAvulso != null ? ' | Venda: ${_currencyFormat.format(precoAvulso)} / un' : ''}'
                   '${(ins['codigoBarrasEan'] ?? '').toString().isNotEmpty ? ' | Cód: ${ins['codigoBarrasEan']}' : ''}',
                   style: TextStyle(color: context.appTextSecondary, fontSize: 12.5),
@@ -2996,10 +3336,16 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                     style: TextStyle(color: context.appTextSecondary, fontSize: 13),
                   ),
                 ],
-                if ((imp['fornecedorOndeComprou'] ?? '').toString().isNotEmpty) ...[
+                if ((imp['fornecedorOndeComprou'] ?? '').toString().isNotEmpty ||
+                    (((imp['parcelas'] as num?)?.toInt() ?? 1) > 1)) ...[
                   const SizedBox(height: 2),
                   Text(
-                    'Fornecedor: ${imp['fornecedorOndeComprou']}',
+                    [
+                      if ((imp['fornecedorOndeComprou'] ?? '').toString().isNotEmpty)
+                        'Fornecedor: ${imp['fornecedorOndeComprou']}',
+                      if ((((imp['parcelas'] as num?)?.toInt() ?? 1) > 1))
+                        'Parcelado em ${(imp['parcelas'] as num).toInt()}x de ${_currencyFormat.format(valorAq / (imp['parcelas'] as num).toInt())}/mês',
+                    ].join(' • '),
                     style: TextStyle(color: context.appTextSecondary, fontSize: 12),
                   ),
                 ],

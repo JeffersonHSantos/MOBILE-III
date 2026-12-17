@@ -24,6 +24,7 @@ import 'package:mobile_iii_3d/services/order_workflow_service.dart';
 import 'package:mobile_iii_3d/services/pix_service.dart';
 import 'package:mobile_iii_3d/services/pricing_calculator_service.dart';
 import 'package:mobile_iii_3d/services/slicer_parser_service.dart';
+import 'package:mobile_iii_3d/services/stock_purchase_finance_service.dart';
 import 'package:mobile_iii_3d/services/theme_service.dart';
 import 'package:mobile_iii_3d/utils/number_parser.dart';
 import 'package:mobile_iii_3d/utils/password_hasher.dart';
@@ -1782,6 +1783,381 @@ void main() {
       );
       expect(payback.resultadoOperacionalLiquido, closeTo(20.0, 0.01));
       expect(payback.insumos['ins_pend_1']?.vendasVinculadas, 0);
+    });
+  });
+
+  // ===========================================================================
+  // GRUPO 12: PARCELAMENTO DE COMPRAS NO ESTOQUE, GASTOS/INVESTIMENTOS E SYNC
+  // ===========================================================================
+  group('12. Novo Recurso — Parcelamento no Estoque, Gastos/Investimentos e Sync Financeiro', () {
+    test('StockPurchaseFinanceService calcula parcelas sem perda de centavos e ajusta fim de mês', () {
+      // 31/01 + 1 mês -> 28/02 (ano não bissexto) e 29/02 (ano bissexto 2028)
+      expect(
+        StockPurchaseFinanceService.addMonthsSafe(DateTime(2027, 1, 31), 1),
+        DateTime(2027, 2, 28),
+      );
+      expect(
+        StockPurchaseFinanceService.addMonthsSafe(DateTime(2028, 1, 31), 1),
+        DateTime(2028, 2, 29),
+      );
+
+      // R$ 100 em 3x -> 33.33 + 33.33 + 33.34 == 100.00
+      final refHoje = DateTime(2026, 6, 15, 12);
+      final parcelas = StockPurchaseFinanceService.buildInstallments(
+        valorTotal: 100.0,
+        dataCompra: DateTime(2026, 6, 15, 12),
+        parcelas: 3,
+        referenciaHoje: refHoje,
+      );
+      expect(parcelas, hasLength(3));
+      expect(parcelas[0].valor, closeTo(33.33, 0.001));
+      expect(parcelas[1].valor, closeTo(33.33, 0.001));
+      expect(parcelas[2].valor, closeTo(33.34, 0.001));
+      final soma = parcelas.fold<double>(0.0, (s, p) => s + p.valor);
+      expect(soma, closeTo(100.0, 0.001));
+
+      // Parcela 1 até hoje = PAGO; parcelas 2 e 3 (meses futuros) = PENDENTE
+      expect(parcelas[0].status, 'PAGO');
+      expect(parcelas[1].status, 'PENDENTE');
+      expect(parcelas[2].status, 'PENDENTE');
+    });
+
+    test('registrarCompraNoFinanceiro, findUnregisteredStockPurchases e summarizeExpensesAndInstallments', () async {
+      await DbHelper.limparTodosDados();
+      final hoje = DateTime(2026, 6, 15, 12);
+
+      await DbHelper.insert('filamentos', {
+        'id': 'fil_parc_1',
+        'marca': '3DLab',
+        'material': 'PLA',
+        'corNome': 'Azul Royal',
+        'pesoInicialGramas': 1000.0,
+        'pesoAtualGramas': 1000.0,
+        'precoPago': 150.0,
+        'dataCompra': hoje.toIso8601String(),
+        'parcelas': 3,
+      });
+      await DbHelper.insert('insumos', {
+        'id': 'ins_parc_1',
+        'nome': 'Ímãs Neodímio',
+        'categoria': 'ACESSORIO',
+        'quantidadeComprada': 100,
+        'quantidadeAtual': 100,
+        'precoPacotePago': 60.0,
+        'dataCompra': hoje.toIso8601String(),
+        'parcelas': 1,
+      });
+      await DbHelper.insert('impressoras', {
+        'id': 'imp_parc_1',
+        'nome': 'Bambu Lab A1',
+        'potenciaWatts': 160,
+        'valorAquisicao': 3000.0,
+        'vidaUtilHoras': 4000,
+        'custoManutencaoHora': 0.85,
+        'dataCompra': hoje.toIso8601String(),
+        'parcelas': 10,
+      });
+
+      // Antes de lançar, todos os 3 itens aparecem como não lançados
+      final antes = StockPurchaseFinanceService.findUnregisteredStockPurchases(
+        filamentos: await DbHelper.getAll('filamentos'),
+        insumos: await DbHelper.getAll('insumos'),
+        impressoras: await DbHelper.getAll('impressoras'),
+        movimentacoes: await DbHelper.getAll('movimentacoes_caixa'),
+      );
+      expect(antes, hasLength(3));
+
+      // Lança filamento (3x de 50), insumo (1x de 60) e impressora (10x de 300) + venda paga (R$ 500) + energia (R$ 40)
+      final resFil = await StockPurchaseFinanceService.registrarCompraNoFinanceiro(
+        itemTipo: 'FILAMENTO',
+        itemId: 'fil_parc_1',
+        tituloItem: '3DLab Azul Royal (PLA)',
+        valorTotal: 150.0,
+        dataCompra: hoje,
+        parcelas: 3,
+        referenciaHoje: hoje,
+      );
+      expect(resFil.totalParcelas, 3);
+      expect(resFil.pagasAgora, 1);
+      expect(resFil.futuras, 2);
+
+      // Re-registrar o mesmo filamento substitui sem duplicar
+      await StockPurchaseFinanceService.registrarCompraNoFinanceiro(
+        itemTipo: 'FILAMENTO',
+        itemId: 'fil_parc_1',
+        tituloItem: '3DLab Azul Royal (PLA)',
+        valorTotal: 150.0,
+        dataCompra: hoje,
+        parcelas: 3,
+        referenciaHoje: hoje,
+      );
+
+      await StockPurchaseFinanceService.registrarCompraNoFinanceiro(
+        itemTipo: 'INSUMO',
+        itemId: 'ins_parc_1',
+        tituloItem: 'Ímãs Neodímio (100 un)',
+        valorTotal: 60.0,
+        dataCompra: hoje,
+        parcelas: 1,
+        referenciaHoje: hoje,
+      );
+      await StockPurchaseFinanceService.registrarCompraNoFinanceiro(
+        itemTipo: 'IMPRESSORA',
+        itemId: 'imp_parc_1',
+        tituloItem: 'Bambu Lab A1',
+        valorTotal: 3000.0,
+        dataCompra: hoje,
+        parcelas: 10,
+        referenciaHoje: hoje,
+      );
+      await DbHelper.insert('movimentacoes_caixa', {
+        'id': 'mov_venda_ok',
+        'tipo': 'ENTRADA',
+        'categoria': 'VENDA',
+        'descricao': 'Venda Direta',
+        'valor': 500.0,
+        'dataMovimentacao': hoje.toIso8601String(),
+        'status': 'PAGO',
+      });
+      await DbHelper.insert('movimentacoes_caixa', {
+        'id': 'mov_energia_ok',
+        'tipo': 'SAIDA_DESPESA',
+        'categoria': 'ENERGIA',
+        'descricao': 'Conta de Luz',
+        'valor': 40.0,
+        'dataMovimentacao': hoje.toIso8601String(),
+        'status': 'PAGO',
+      });
+
+      final movs = await DbHelper.getAll('movimentacoes_caixa');
+      // 3 (filamento) + 1 (insumo) + 10 (impressora) + 2 (venda + energia) = 16 (zero duplicatas!)
+      expect(movs, hasLength(16));
+
+      // Agora nenhum item do estoque está sem lançamento
+      final depois = StockPurchaseFinanceService.findUnregisteredStockPurchases(
+        filamentos: await DbHelper.getAll('filamentos'),
+        insumos: await DbHelper.getAll('insumos'),
+        impressoras: await DbHelper.getAll('impressoras'),
+        movimentacoes: movs,
+      );
+      expect(depois, isEmpty);
+
+      // Resumo separa corretamente gastos de estoque, despesas operacionais, investimentos CAPEX e parcelas futuras
+      final breakdown = StockPurchaseFinanceService.summarizeExpensesAndInstallments(
+        movimentacoesPeriodo: movs,
+        todasMovimentacoes: movs,
+      );
+      expect(breakdown.entradas, closeTo(500.0, 0.01));
+      expect(breakdown.gastosFilamentos, closeTo(50.0, 0.01)); // 1ª parcela de 3x
+      expect(breakdown.gastosInsumos, closeTo(60.0, 0.01)); // à vista
+      expect(breakdown.despesasOperacionais, closeTo(40.0, 0.01)); // energia
+      expect(breakdown.investimentosMaquinas, closeTo(300.0, 0.01)); // 1ª parcela de 10x
+      // Resultado operacional (sem máquinas): 500 - (50 + 60 + 40) = 350
+      expect(breakdown.resultadoOperacional, closeTo(350.0, 0.01));
+      // Saldo geral do caixa (com máquinas): 500 - 450 = 50
+      expect(breakdown.saldoGeralCaixa, closeTo(50.0, 0.01));
+      // A pagar (futuras): 2*50 (filamento) + 9*300 (impressora) = 2800 em 11 parcelas ao longo de 9 meses
+      expect(breakdown.totalAPagar, closeTo(2800.0, 0.01));
+      expect(breakdown.quantidadeAPagar, 11);
+      expect(breakdown.compromissosPorMes, hasLength(9));
+      expect(breakdown.compromissosPorMes.first.label, 'Jul/2026');
+      expect(breakdown.compromissosPorMes.first.total, closeTo(350.0, 0.01)); // 50 filamento + 300 impressora
+
+      // Relatórios CSV e PDF incluem o detalhamento completo e parcelas futuras
+      final csv = FinanceReportService.buildMonthlyCsv(
+        movimentacoes: movs.where((m) => m['status'] != 'PENDENTE').toList(),
+        periodoLabel: 'Todo o Período',
+        totalEntradas: breakdown.entradas,
+        totalSaidas: breakdown.totalSaidasEfetivadas,
+        totalAvarias: 0.0,
+        breakdown: breakdown,
+      );
+      expect(csv, contains('Gastos com Filamentos'));
+      expect(csv, contains('Investimentos (Impressoras)'));
+      expect(csv, contains('Parcelas Futuras por Mes'));
+      expect(csv, contains('Jul/2026'));
+
+      final pdfBytes = await FinanceReportService.buildMonthlyPdfBytes(
+        periodoLabel: 'Todo o Período',
+        movimentacoes: movs.where((m) => m['status'] != 'PENDENTE').toList(),
+        avarias: const [],
+        totalEntradas: breakdown.entradas,
+        totalSaidas: breakdown.totalSaidasEfetivadas,
+        investimentoMaquinas: 3000.0,
+        totalEntradasHistorico: 350.0,
+        breakdown: breakdown,
+      );
+      expect(pdfBytes.length, greaterThan(500));
+      expect(String.fromCharCodes(pdfBytes.take(5)), '%PDF-');
+      final pdfText = _extractPdfText(pdfBytes);
+      expect(pdfText, contains('Detalhamento de Gastos'));
+      expect(pdfText, contains('Parcelas Futuras'));
+    });
+
+    testWidgets(
+        'E2E: cadastrar filamento parcelado em 3x lança 1ª parcela no Caixa e 2 futuras em Pendentes com Paguei Parcela',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.runAsync(() => DbHelper.limparTodosDados());
+
+      // 1) Abre FilamentsScreen e cadastra filamento de R$ 150 em 3x
+      await tester.pumpWidget(MaterialApp(theme: ThemeService.darkTheme, home: const FilamentsScreen()));
+      await _pumpUntilLoaded(tester);
+
+      await tester.tap(find.byType(FloatingActionButton));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextFormField).at(0), 'Bambu Lab');
+      await tester.enterText(find.byType(TextFormField).at(1), 'PLA Basic');
+      await tester.enterText(find.byType(TextFormField).at(2), 'Verde Esmeralda');
+      await tester.enterText(find.byType(TextFormField).at(3), '1000');
+      await tester.enterText(find.byType(TextFormField).at(4), '150');
+      await tester.pumpAndSettle();
+
+      // Seleciona 3x no dropdown de parcelamento
+      final dropParcelas = find.byKey(const Key('dropdown_parcelas_estoque'));
+      await tester.ensureVisible(dropParcelas);
+      await tester.tap(dropParcelas);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('3x mensal').last);
+      await tester.pumpAndSettle();
+
+      // Confirma que a prévia exibe 3x de R$ 50,00/mês
+      expect(find.textContaining('50,00'), findsWidgets);
+
+      await tester.tap(find.text('Salvar Carretel'));
+      await _waitDialogClose(tester);
+      await _pumpUntilLoaded(tester);
+
+      // Verifica SQLite: 1 filamento com parcelas=3 e 3 lançamentos no caixa (1 PAGO + 2 PENDENTE)
+      final fils = (await tester.runAsync(() => DbHelper.getAll('filamentos')))!;
+      expect(fils, hasLength(1));
+      expect(fils.first['parcelas'], 3);
+      expect(fils.first['dataCompra'], isNotNull);
+
+      final movs = (await tester.runAsync(() => DbHelper.getAll('movimentacoes_caixa')))!;
+      expect(movs, hasLength(3));
+      expect(movs.where((m) => m['status'] == 'PAGO'), hasLength(1));
+      expect(movs.where((m) => m['status'] == 'PENDENTE'), hasLength(2));
+
+      // 2) Abre FinanceScreen e verifica Detalhamento de Gastos, Parcelas Futuras e Paguei Parcela
+      await tester.pumpWidget(MaterialApp(theme: ThemeService.darkTheme, home: const FinanceScreen()));
+      await _pumpUntilLoaded(tester);
+
+      final vScroll = find.byType(Scrollable).first;
+
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('card_detalhamento_gastos')),
+        220,
+        scrollable: vScroll,
+      );
+      expect(find.byKey(const Key('card_detalhamento_gastos')), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('card_parcelas_futuras_mes')),
+        220,
+        scrollable: vScroll,
+      );
+      expect(find.byKey(const Key('card_parcelas_futuras_mes')), findsOneWidget);
+      // Nenhum item fora do financeiro
+      expect(find.byKey(const Key('card_sync_compras_estoque')), findsNothing);
+
+      // Vai para aba Pendentes do extrato e confirma pagamento da primeira parcela futura
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('chip_extrato_PENDENTES')),
+        220,
+        scrollable: vScroll,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('chip_extrato_PENDENTES')));
+      await tester.pumpAndSettle();
+
+      final parcelaPendente = movs.firstWhere((m) => m['status'] == 'PENDENTE');
+      final movId = parcelaPendente['id'].toString();
+      await tester.scrollUntilVisible(
+        find.byKey(Key('btn_pagar_mov_$movId')),
+        220,
+        scrollable: vScroll,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Paguei Parcela'), findsWidgets);
+      expect(find.text('Cliente Pagou'), findsNothing);
+
+      await tester.tap(find.byKey(Key('btn_pagar_mov_$movId')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Confirmar Pagamento'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('btn_confirmar_pagar_mov')));
+      await _waitDialogClose(tester);
+      await _pumpUntilLoaded(tester);
+
+      final movsApos = (await tester.runAsync(() => DbHelper.getAll('movimentacoes_caixa')))!;
+      expect(movsApos.where((m) => m['status'] == 'PAGO'), hasLength(2));
+      expect(movsApos.where((m) => m['status'] == 'PENDENTE'), hasLength(1));
+    });
+
+    testWidgets(
+        'E2E: FinanceScreen exibe banner para sincronizar compras antigas do Estoque e lança sem duplicar',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.runAsync(() async {
+        await DbHelper.limparTodosDados();
+        await DbHelper.insert('filamentos', {
+          'id': 'fil_antigo_1',
+          'marca': 'Voolt3D',
+          'material': 'PLA',
+          'corNome': 'Vermelho',
+          'pesoInicialGramas': 1000.0,
+          'pesoAtualGramas': 600.0,
+          'precoPago': 120.0,
+        });
+        await DbHelper.insert('impressoras', {
+          'id': 'imp_antiga_1',
+          'nome': 'Bambu A1 Mini',
+          'potenciaWatts': 150,
+          'valorAquisicao': 2400.0,
+          'vidaUtilHoras': 4000,
+          'custoManutencaoHora': 0.85,
+        });
+      });
+
+      await tester.pumpWidget(MaterialApp(theme: ThemeService.darkTheme, home: const FinanceScreen()));
+      await _pumpUntilLoaded(tester);
+
+      final vScroll = find.byType(Scrollable).first;
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('card_sync_compras_estoque')),
+        220,
+        scrollable: vScroll,
+      );
+      // Banner de sincronização aparece com os 2 itens não lançados
+      expect(find.byKey(const Key('card_sync_compras_estoque')), findsOneWidget);
+      expect(find.textContaining('2 compra(s) do Estoque fora do Financeiro'), findsOneWidget);
+
+      final btnAbrirSync = find.byKey(const Key('btn_abrir_sync_estoque_financeiro'));
+      await tester.ensureVisible(btnAbrirSync);
+      await tester.tap(btnAbrirSync);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('dialog_sync_estoque_financeiro')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('btn_confirmar_sync_estoque_financeiro')));
+      await _waitDialogClose(tester);
+      await _pumpUntilLoaded(tester);
+
+      // Banner desaparece e lançamentos entram corretamente no banco
+      expect(find.byKey(const Key('card_sync_compras_estoque')), findsNothing);
+      final movs = (await tester.runAsync(() => DbHelper.getAll('movimentacoes_caixa')))!;
+      expect(movs, hasLength(2));
+      expect(movs.any((m) => m['categoria'] == 'FILAMENTO' && m['tipo'] == 'SAIDA_ESTOQUE'), isTrue);
+      expect(movs.any((m) => m['categoria'] == 'IMPRESSORA' && m['tipo'] == 'SAIDA_INVESTIMENTO'), isTrue);
     });
   });
 }

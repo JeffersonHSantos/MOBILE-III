@@ -8,6 +8,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'company_settings_service.dart';
 import 'finance_analytics_service.dart';
 import 'pdf_share_service.dart';
+import 'stock_purchase_finance_service.dart';
 
 /// Serviço de geração de Relatórios Financeiros (PDF executivo + CSV) para fechamento mensal/MEI.
 class FinanceReportService {
@@ -49,6 +50,7 @@ class FinanceReportService {
     required double totalSaidas,
     required double totalAvarias,
     FinanceProvisionsSummary? provisions,
+    FinanceExpenseBreakdown? breakdown,
   }) {
     final buf = StringBuffer();
     buf.writeln('Relatorio Financeiro;${sanitizeCsvCell(periodoLabel)}');
@@ -58,6 +60,28 @@ class FinanceReportService {
       'Avarias: ${totalAvarias.toStringAsFixed(2).replaceAll('.', ',')};'
       'Lucro Liquido: ${(totalEntradas - totalSaidas).toStringAsFixed(2).replaceAll('.', ',')}',
     );
+    if (breakdown != null) {
+      String fmtB(double v) => v.toStringAsFixed(2).replaceAll('.', ',');
+      buf.writeln('');
+      buf.writeln('Detalhamento de Gastos e Investimentos;Valor');
+      buf.writeln('Gastos com Filamentos;${fmtB(breakdown.gastosFilamentos)}');
+      buf.writeln('Gastos com Insumos;${fmtB(breakdown.gastosInsumos)}');
+      buf.writeln('Despesas Operacionais;${fmtB(breakdown.despesasOperacionais)}');
+      buf.writeln('Investimentos (Impressoras);${fmtB(breakdown.investimentosMaquinas)}');
+      buf.writeln('Resultado Operacional (sem CAPEX);${fmtB(breakdown.resultadoOperacional)}');
+      buf.writeln('Saldo Geral do Caixa;${fmtB(breakdown.saldoGeralCaixa)}');
+      buf.writeln('Parcelas Futuras a Pagar;${fmtB(breakdown.totalAPagar)}');
+      if (breakdown.compromissosPorMes.isNotEmpty) {
+        buf.writeln('');
+        buf.writeln('Parcelas Futuras por Mes;Parcelas;Filamentos;Insumos;Impressoras;Outros;Total');
+        for (final c in breakdown.compromissosPorMes) {
+          buf.writeln(
+            '${sanitizeCsvCell(c.label)};${c.quantidadeParcelas};${fmtB(c.filamentos)};'
+            '${fmtB(c.insumos)};${fmtB(c.impressoras)};${fmtB(c.outros)};${fmtB(c.total)}',
+          );
+        }
+      }
+    }
     if (provisions != null && provisions.vendasPagasContabilizadas > 0) {
       String fmt(double v) => v.toStringAsFixed(2).replaceAll('.', ',');
       buf.writeln('');
@@ -105,6 +129,7 @@ class FinanceReportService {
     required double investimentoMaquinas,
     required double totalEntradasHistorico,
     FinanceProvisionsSummary? provisions,
+    FinanceExpenseBreakdown? breakdown,
     CompanySettings? companyOverride,
   }) async {
     final company = companyOverride ?? await CompanySettingsService.load();
@@ -263,6 +288,69 @@ class FinanceReportService {
             ),
             pw.SizedBox(height: 14),
           ],
+          if (breakdown != null) ...[
+            pw.Text(
+              'Detalhamento de Gastos e Investimentos',
+              style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold, color: navy),
+            ),
+            pw.SizedBox(height: 6),
+            pw.TableHelper.fromTextArray(
+              border: pw.TableBorder.all(color: border, width: 0.5),
+              headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: PdfColors.white),
+              headerDecoration: pw.BoxDecoration(color: navy),
+              cellStyle: const pw.TextStyle(fontSize: 9),
+              cellAlignments: {
+                0: pw.Alignment.centerLeft,
+                1: pw.Alignment.centerRight,
+              },
+              headers: const ['Grupo Financeiro', 'Total no Periodo'],
+              data: [
+                ['Entradas (Faturamento Recebido)', _pdfSafe(_currency.format(breakdown.entradas))],
+                ['Compras de Filamentos (Estoque)', _pdfSafe(_currency.format(breakdown.gastosFilamentos))],
+                ['Compras de Insumos (Estoque)', _pdfSafe(_currency.format(breakdown.gastosInsumos))],
+                ['Despesas Operacionais (Manut., Energia, Calibracao, Avarias...)', _pdfSafe(_currency.format(breakdown.despesasOperacionais))],
+                ['Investimentos em Maquinas (Impressoras 3D)', _pdfSafe(_currency.format(breakdown.investimentosMaquinas))],
+                ['Resultado Operacional (sem CAPEX de Maquinas)', _pdfSafe(_currency.format(breakdown.resultadoOperacional))],
+                ['Saldo Geral do Caixa (Entradas - Todas Saidas)', _pdfSafe(_currency.format(breakdown.saldoGeralCaixa))],
+                if (breakdown.totalAPagar > 0)
+                  ['Compromissos Futuros (Parcelas a Pagar)', _pdfSafe(_currency.format(breakdown.totalAPagar))],
+              ],
+            ),
+            pw.SizedBox(height: 14),
+            if (breakdown.compromissosPorMes.isNotEmpty) ...[
+              pw.Text(
+                _pdfSafe('Parcelas Futuras a Pagar por Mes (${breakdown.quantidadeAPagar} parcela(s))'),
+                style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold, color: navy),
+              ),
+              pw.SizedBox(height: 6),
+              pw.TableHelper.fromTextArray(
+                border: pw.TableBorder.all(color: border, width: 0.5),
+                headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8.5, color: PdfColors.white),
+                headerDecoration: pw.BoxDecoration(color: amber),
+                cellStyle: const pw.TextStyle(fontSize: 8.5),
+                cellAlignments: {
+                  0: pw.Alignment.centerLeft,
+                  1: pw.Alignment.center,
+                  2: pw.Alignment.centerRight,
+                  3: pw.Alignment.centerRight,
+                  4: pw.Alignment.centerRight,
+                  5: pw.Alignment.centerRight,
+                },
+                headers: const ['Mes', 'Qtd', 'Filamentos', 'Insumos', 'Impressoras', 'Total Mes'],
+                data: breakdown.compromissosPorMes.map((c) {
+                  return [
+                    _pdfSafe(c.label),
+                    '${c.quantidadeParcelas}',
+                    _pdfSafe(_currency.format(c.filamentos)),
+                    _pdfSafe(_currency.format(c.insumos)),
+                    _pdfSafe(_currency.format(c.impressoras)),
+                    _pdfSafe(_currency.format(c.total)),
+                  ];
+                }).toList(),
+              ),
+              pw.SizedBox(height: 14),
+            ],
+          ],
           if (categoriasOrdenadas.isNotEmpty) ...[
             pw.Text(
               'Resumo por Categoria',
@@ -403,6 +491,7 @@ class FinanceReportService {
     required double investimentoMaquinas,
     required double totalEntradasHistorico,
     FinanceProvisionsSummary? provisions,
+    FinanceExpenseBreakdown? breakdown,
   }) async {
     final bytes = await buildMonthlyPdfBytes(
       periodoLabel: periodoLabel,
@@ -413,6 +502,7 @@ class FinanceReportService {
       investimentoMaquinas: investimentoMaquinas,
       totalEntradasHistorico: totalEntradasHistorico,
       provisions: provisions,
+      breakdown: breakdown,
     );
     final stamp = DateFormat('yyyy-MM').format(DateTime.now());
     final fileName = 'relatorio_financeiro_3d_$stamp.pdf';

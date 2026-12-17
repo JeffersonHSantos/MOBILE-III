@@ -14,6 +14,7 @@ import '../../../services/finance_report_service.dart';
 import '../../../services/image_paste_service.dart';
 import '../../../services/order_workflow_service.dart';
 import '../../../services/quote_export_service.dart';
+import '../../../services/stock_purchase_finance_service.dart';
 import '../../../widgets/app_ui.dart';
 import '../../../widgets/finance_charts.dart';
 import '../../damages/screens/damages_screen.dart';
@@ -44,6 +45,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
   String _caixinhasPeriodo = 'TUDO'; // 'MES', '30D', 'TUDO'
   String _donutMode = 'TODOS'; // 'TODOS', 'SAIDAS', 'ENTRADAS'
   String _extratoFiltro = 'TODOS'; // 'TODOS', 'ENTRADAS', 'SAIDAS', 'PENDENTES', ou categoria
+  String _filtroPendentesTipo = 'TODOS'; // 'TODOS', 'RECEBER', 'PAGAR'
   String _buscaExtrato = '';
   bool _mostrarAReceber = true;
   String _paybackFilter = 'TODOS'; // TODOS, IMPRESSORA, FILAMENTO, INSUMO
@@ -485,22 +487,31 @@ class _FinanceScreenState extends State<FinanceScreen> {
   }
 
   Future<void> _confirmarPagamentoMovimentacao(Map<String, dynamic> mov) async {
+    final isEntrada = mov['tipo'] == 'ENTRADA';
     final val = (mov['valor'] as num?)?.toDouble() ?? 0.0;
     final desc = (mov['descricao'] ?? 'Lançamento').toString();
     final venda = _resolverVendaVinculada(mov);
-    final clienteNome = _extrairNomeClienteMov(mov, venda);
+    final clienteNome = isEntrada ? _extrairNomeClienteMov(mov, venda) : null;
     bool atualizarDataHoje = true;
+
+    final accentColor = isEntrada ? AppColors.success : AppColors.primary;
+    final valueColor = isEntrada ? AppColors.successDark : AppColors.danger;
 
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (dlgCtx, setDlgState) => AlertDialog(
           key: Key('dialog_confirmar_pagar_mov_${mov['id']}'),
-          title: const Row(
+          title: Row(
             children: [
-              Icon(Icons.check_circle_rounded, color: AppColors.success),
-              SizedBox(width: 8),
-              Expanded(child: Text('Confirmar Pagamento?')),
+              Icon(
+                isEntrada ? Icons.check_circle_rounded : Icons.payments_rounded,
+                color: accentColor,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(isEntrada ? 'Confirmar Pagamento?' : 'Confirmar Pagamento da Parcela?'),
+              ),
             ],
           ),
           content: Column(
@@ -522,24 +533,30 @@ class _FinanceScreenState extends State<FinanceScreen> {
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: dlgCtx.appTint(AppColors.success, lightAlpha: 0.08, darkAlpha: 0.16),
+                  color: dlgCtx.appTint(
+                    isEntrada ? AppColors.success : AppColors.danger,
+                    lightAlpha: 0.08,
+                    darkAlpha: 0.16,
+                  ),
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: dlgCtx.appTintBorder(AppColors.success)),
+                  border: Border.all(
+                    color: dlgCtx.appTintBorder(isEntrada ? AppColors.success : AppColors.danger),
+                  ),
                 ),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text(
-                      'Valor a entrar no Caixa:',
-                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                    Text(
+                      isEntrada ? 'Valor a entrar no Caixa:' : 'Valor a debitar do Caixa:',
+                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                     ),
                     Text(
                       _currencyFormat.format(val),
                       style: tabularStyle(
-                        const TextStyle(
+                        TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.w900,
-                          color: AppColors.successDark,
+                          color: valueColor,
                         ),
                       ),
                     ),
@@ -551,13 +568,17 @@ class _FinanceScreenState extends State<FinanceScreen> {
                 contentPadding: EdgeInsets.zero,
                 dense: true,
                 value: atualizarDataHoje,
-                activeColor: AppColors.success,
-                title: const Text(
-                  'Registrar data de entrada como hoje',
-                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                activeColor: accentColor,
+                title: Text(
+                  isEntrada
+                      ? 'Registrar data de entrada como hoje'
+                      : 'Registrar data do pagamento como hoje',
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                 ),
                 subtitle: Text(
-                  'Desmarque para manter a data original da baixa.',
+                  isEntrada
+                      ? 'Desmarque para manter a data original da baixa.'
+                      : 'Desmarque para manter o vencimento original da parcela.',
                   style: TextStyle(fontSize: 11.5, color: dlgCtx.appTextSecondary),
                 ),
                 onChanged: (v) => setDlgState(() => atualizarDataHoje = v ?? true),
@@ -573,9 +594,9 @@ class _FinanceScreenState extends State<FinanceScreen> {
               key: const Key('btn_confirmar_pagar_mov'),
               onPressed: () => Navigator.pop(ctx, true),
               icon: const Icon(Icons.check_rounded, size: 18),
-              label: const Text('Cliente Pagou'),
+              label: Text(isEntrada ? 'Cliente Pagou' : 'Confirmar Pagamento'),
               style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.success,
+                backgroundColor: accentColor,
                 foregroundColor: Colors.white,
               ),
             ),
@@ -596,8 +617,12 @@ class _FinanceScreenState extends State<FinanceScreen> {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Pagamento confirmado! ${_currencyFormat.format(val)} lançado no Caixa!'),
-          backgroundColor: AppColors.success,
+          content: Text(
+            isEntrada
+                ? 'Pagamento confirmado! ${_currencyFormat.format(val)} lançado no Caixa!'
+                : 'Parcela paga! ${_currencyFormat.format(val)} debitado do Caixa.',
+          ),
+          backgroundColor: accentColor,
         ),
       );
     }
@@ -765,8 +790,10 @@ class _FinanceScreenState extends State<FinanceScreen> {
                         ],
                         if (isPendente) ...[
                           const SizedBox(height: 8),
-                          const AppStatusBadge(
-                            label: 'PENDENTE DE PAGAMENTO (NÃO SOMADO NO CAIXA)',
+                          AppStatusBadge(
+                            label: isEntrada
+                                ? 'PENDENTE DE PAGAMENTO (NÃO SOMADO NO CAIXA)'
+                                : 'PARCELA / SAÍDA PENDENTE (NÃO DEBITADA DO CAIXA)',
                             color: AppColors.warningDark,
                             icon: Icons.hourglass_bottom_rounded,
                             compact: true,
@@ -783,23 +810,32 @@ class _FinanceScreenState extends State<FinanceScreen> {
                         Navigator.pop(ctx);
                         _confirmarPagamentoMovimentacao(mov);
                       },
-                      icon: const Icon(Icons.check_circle_rounded, size: 18),
-                      label: const Text('Cliente Pagou (Entrar no Caixa)'),
+                      icon: Icon(
+                        isEntrada ? Icons.check_circle_rounded : Icons.payments_rounded,
+                        size: 18,
+                      ),
+                      label: Text(
+                        isEntrada
+                            ? 'Cliente Pagou (Entrar no Caixa)'
+                            : 'Paguei Parcela (Debitar do Caixa)',
+                      ),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.success,
+                        backgroundColor: isEntrada ? AppColors.success : AppColors.primary,
                         foregroundColor: Colors.white,
                         padding: const EdgeInsets.symmetric(vertical: 12),
                       ),
                     ),
-                    const SizedBox(height: 8),
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        _cobrarMovimentacaoPendenteWhatsApp(mov);
-                      },
-                      icon: const Icon(Icons.chat_rounded, size: 17, color: AppColors.successDark),
-                      label: const Text('Cobrar no WhatsApp'),
-                    ),
+                    if (isEntrada) ...[
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _cobrarMovimentacaoPendenteWhatsApp(mov);
+                        },
+                        icon: const Icon(Icons.chat_rounded, size: 17, color: AppColors.successDark),
+                        label: const Text('Cobrar no WhatsApp'),
+                      ),
+                    ],
                   ],
                   if (venda != null) ...[
                     const SizedBox(height: 14),
@@ -1124,6 +1160,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
     required double investimentoMaquinas,
     required double totalEntradasHistorico,
     FinanceProvisionsSummary? provisions,
+    FinanceExpenseBreakdown? breakdown,
   }) async {
     try {
       await FinanceReportService.shareMonthlyPdf(
@@ -1136,6 +1173,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
         investimentoMaquinas: investimentoMaquinas,
         totalEntradasHistorico: totalEntradasHistorico,
         provisions: provisions,
+        breakdown: breakdown,
       );
     } catch (e) {
       if (mounted) {
@@ -1154,6 +1192,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
     required double totalEntradas,
     required double totalSaidas,
     FinanceProvisionsSummary? provisions,
+    FinanceExpenseBreakdown? breakdown,
   }) async {
     if (lista.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1176,6 +1215,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
       totalSaidas: totalSaidas,
       totalAvarias: totalAvarias,
       provisions: provisions,
+      breakdown: breakdown,
     );
     await Clipboard.setData(ClipboardData(text: csvContent));
 
@@ -1519,9 +1559,485 @@ class _FinanceScreenState extends State<FinanceScreen> {
     }
   }
 
+  Future<void> _abrirModalSincronizarComprasEstoque(
+    List<UnregisteredStockPurchase> itens,
+  ) async {
+    if (itens.isEmpty) return;
+
+    final selecionados = <String, bool>{
+      for (final it in itens) '${it.itemTipo}:${it.itemId}': true,
+    };
+    final datas = <String, DateTime>{
+      for (final it in itens) '${it.itemTipo}:${it.itemId}': it.dataCompra,
+    };
+    final parcelasPorItem = <String, int>{
+      for (final it in itens) '${it.itemTipo}:${it.itemId}': it.parcelas,
+    };
+    int? parcelasEmLote;
+    bool salvando = false;
+
+    String keyOf(UnregisteredStockPurchase it) => '${it.itemTipo}:${it.itemId}';
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (dlgCtx, setDlgState) {
+          final itensMarcados = itens.where((it) => selecionados[keyOf(it)] == true).toList();
+          final totalMarcado = itensMarcados.fold<double>(0.0, (s, it) => s + it.valorTotal);
+          final todosMarcados = itensMarcados.length == itens.length;
+
+          return AlertDialog(
+            key: const Key('dialog_sync_estoque_financeiro'),
+            title: const Row(
+              children: [
+                Icon(Icons.sync_alt_rounded, color: AppColors.primary),
+                SizedBox(width: 8),
+                Expanded(child: Text('Lançar Compras do Estoque no Financeiro')),
+              ],
+            ),
+            content: SizedBox(
+              width: 560,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(dlgCtx).size.height * 0.65,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Estes itens já estão no Estoque/Equipamentos, mas ainda não foram lançados como saída no Financeiro. '
+                      'Escolha a data e em quantas vezes pagou — parcelas até hoje entram no Caixa e as futuras vão para A Pagar.',
+                      style: TextStyle(fontSize: 12, color: dlgCtx.appTextSecondary),
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: dlgCtx.appSurfaceAlt,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: dlgCtx.appBorder),
+                      ),
+                      child: Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        alignment: WrapAlignment.spaceBetween,
+                        children: [
+                          TextButton.icon(
+                            onPressed: () {
+                              setDlgState(() {
+                                final target = !todosMarcados;
+                                for (final it in itens) {
+                                  selecionados[keyOf(it)] = target;
+                                }
+                              });
+                            },
+                            icon: Icon(
+                              todosMarcados ? Icons.deselect_rounded : Icons.select_all_rounded,
+                              size: 16,
+                            ),
+                            label: Text(todosMarcados ? 'Desmarcar todos' : 'Marcar todos'),
+                            style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                          ),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                'Parcelas (todos): ',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: dlgCtx.appTextSecondary,
+                                ),
+                              ),
+                              DropdownButton<int>(
+                                key: const Key('dropdown_sync_parcelas_lote'),
+                                value: parcelasEmLote,
+                                hint: const Text('Individual', style: TextStyle(fontSize: 12)),
+                                isDense: true,
+                                underline: const SizedBox.shrink(),
+                                items: StockPurchaseFinanceService.parcelasPadrao
+                                    .map(
+                                      (p) => DropdownMenuItem<int>(
+                                        value: p,
+                                        child: Text(p == 1 ? '1x (à vista)' : '${p}x'),
+                                      ),
+                                    )
+                                    .toList(),
+                                onChanged: (v) {
+                                  if (v == null) return;
+                                  setDlgState(() {
+                                    parcelasEmLote = v;
+                                    for (final it in itens) {
+                                      parcelasPorItem[keyOf(it)] = v;
+                                    }
+                                  });
+                                },
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Flexible(
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: itens.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        itemBuilder: (_, idx) {
+                          final it = itens[idx];
+                          final k = keyOf(it);
+                          final checked = selecionados[k] == true;
+                          final dt = datas[k] ?? it.dataCompra;
+                          final parc = parcelasPorItem[k] ?? it.parcelas;
+                          final parcelasOpts = <int>{
+                            ...StockPurchaseFinanceService.parcelasPadrao,
+                            parc,
+                          }.toList()
+                            ..sort();
+                          final valorMensal = parc > 0 ? it.valorTotal / parc : it.valorTotal;
+                          final catMeta = _metaCategoria(it.itemTipo);
+
+                          return Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: checked
+                                  ? dlgCtx.appTint(catMeta.$2, lightAlpha: 0.05, darkAlpha: 0.12)
+                                  : dlgCtx.appSurfaceAlt,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: checked ? dlgCtx.appTintBorder(catMeta.$2) : dlgCtx.appBorder,
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    SizedBox(
+                                      width: 24,
+                                      height: 24,
+                                      child: Checkbox(
+                                        value: checked,
+                                        activeColor: AppColors.primary,
+                                        onChanged: (v) => setDlgState(() => selecionados[k] = v ?? false),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            it.titulo,
+                                            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                          Text(
+                                            it.subtitulo,
+                                            style: TextStyle(fontSize: 11.5, color: dlgCtx.appTextSecondary),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      _currencyFormat.format(it.valorTotal),
+                                      style: tabularStyle(
+                                        TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 13,
+                                          color: catMeta.$2,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                if (checked) ...[
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      OutlinedButton.icon(
+                                        onPressed: () async {
+                                          final picked = await showDatePicker(
+                                            context: dlgCtx,
+                                            initialDate: dt,
+                                            firstDate: DateTime(2020),
+                                            lastDate: DateTime.now().add(const Duration(days: 365)),
+                                          );
+                                          if (picked != null) {
+                                            setDlgState(() {
+                                              datas[k] = DateTime(picked.year, picked.month, picked.day, 12);
+                                            });
+                                          }
+                                        },
+                                        icon: const Icon(Icons.calendar_today_rounded, size: 13),
+                                        label: Text(
+                                          DateFormat('dd/MM/yyyy').format(dt),
+                                          style: const TextStyle(fontSize: 11.5),
+                                        ),
+                                        style: OutlinedButton.styleFrom(
+                                          visualDensity: VisualDensity.compact,
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                        ),
+                                      ),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                                        decoration: BoxDecoration(
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(color: dlgCtx.appBorder),
+                                        ),
+                                        child: DropdownButton<int>(
+                                          value: parc,
+                                          isDense: true,
+                                          underline: const SizedBox.shrink(),
+                                          items: parcelasOpts
+                                              .map(
+                                                (p) => DropdownMenuItem<int>(
+                                                  value: p,
+                                                  child: Text(
+                                                    p == 1 ? '1x à vista' : '${p}x',
+                                                    style: const TextStyle(fontSize: 12),
+                                                  ),
+                                                ),
+                                              )
+                                              .toList(),
+                                          onChanged: (v) {
+                                            if (v == null) return;
+                                            setDlgState(() => parcelasPorItem[k] = v);
+                                          },
+                                        ),
+                                      ),
+                                      if (parc > 1)
+                                        Text(
+                                          '${parc}x de ${_currencyFormat.format(valorMensal)}/mês',
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: dlgCtx.appPrimary,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: dlgCtx.appTint(AppColors.primary, lightAlpha: 0.08, darkAlpha: 0.16),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            '${itensMarcados.length} item(ns) selecionado(s)',
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                          ),
+                          Text(
+                            _currencyFormat.format(totalMarcado),
+                            style: tabularStyle(
+                              TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w900,
+                                color: dlgCtx.appPrimary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: salvando ? null : () => Navigator.pop(ctx),
+                child: const Text('Cancelar'),
+              ),
+              ElevatedButton.icon(
+                key: const Key('btn_confirmar_sync_estoque_financeiro'),
+                onPressed: (salvando || itensMarcados.isEmpty)
+                    ? null
+                    : () async {
+                        setDlgState(() => salvando = true);
+                        int totalPagas = 0;
+                        int totalFuturas = 0;
+
+                        for (final it in itensMarcados) {
+                          final k = keyOf(it);
+                          final dt = datas[k] ?? it.dataCompra;
+                          final parc = parcelasPorItem[k] ?? it.parcelas;
+
+                          // Atualiza dataCompra e parcelas no cadastro original do estoque/equipamento
+                          if (it.itemTipo == 'FILAMENTO') {
+                            final orig = _filamentos.cast<Map<String, dynamic>?>().firstWhere(
+                                  (f) => f?['id']?.toString() == it.itemId,
+                                  orElse: () => null,
+                                );
+                            if (orig != null) {
+                              final up = Map<String, dynamic>.from(orig);
+                              up['dataCompra'] = dt.toIso8601String();
+                              up['parcelas'] = parc;
+                              await DbHelper.update('filamentos', up, it.itemId);
+                            }
+                          } else if (it.itemTipo == 'INSUMO') {
+                            final orig = _insumos.cast<Map<String, dynamic>?>().firstWhere(
+                                  (i) => i?['id']?.toString() == it.itemId,
+                                  orElse: () => null,
+                                );
+                            if (orig != null) {
+                              final up = Map<String, dynamic>.from(orig);
+                              up['dataCompra'] = dt.toIso8601String();
+                              up['parcelas'] = parc;
+                              await DbHelper.update('insumos', up, it.itemId);
+                            }
+                          } else if (it.itemTipo == 'IMPRESSORA') {
+                            final orig = _impressoras.cast<Map<String, dynamic>?>().firstWhere(
+                                  (m) => m?['id']?.toString() == it.itemId,
+                                  orElse: () => null,
+                                );
+                            if (orig != null) {
+                              final up = Map<String, dynamic>.from(orig);
+                              up['dataCompra'] = dt.toIso8601String();
+                              up['parcelas'] = parc;
+                              await DbHelper.update('impressoras', up, it.itemId);
+                            }
+                          }
+
+                          final res = await StockPurchaseFinanceService.registrarCompraNoFinanceiro(
+                            itemTipo: it.itemTipo,
+                            itemId: it.itemId,
+                            tituloItem: it.titulo,
+                            valorTotal: it.valorTotal,
+                            dataCompra: dt,
+                            parcelas: parc,
+                            substituirExistentes: true,
+                          );
+                          totalPagas += res.pagasAgora;
+                          totalFuturas += res.futuras;
+                        }
+
+                        _notifyOtherScreens();
+                        if (!ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        await _carregar(silent: true);
+                        if (mounted) {
+                          final msgFut = totalFuturas > 0
+                              ? ' e $totalFuturas parcela(s) futura(s) em A Pagar'
+                              : '';
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                '${itensMarcados.length} compra(s) sincronizada(s)! $totalPagas parcela(s) no Caixa$msgFut.',
+                              ),
+                              backgroundColor: AppColors.success,
+                            ),
+                          );
+                        }
+                      },
+                icon: const Icon(Icons.check_rounded, size: 18),
+                label: Text(salvando ? 'Lançando...' : 'Lançar no Financeiro'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildDetalhamentoGastoRow({
+    required IconData icon,
+    required Color color,
+    required String titulo,
+    required String subtitulo,
+    required double valor,
+    VoidCallback? onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+        child: Row(
+          children: [
+            Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: context.appTint(color, lightAlpha: 0.12, darkAlpha: 0.22),
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Icon(icon, size: 17, color: color),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    titulo,
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                  ),
+                  Text(
+                    subtitulo,
+                    style: TextStyle(fontSize: 11, color: context.appTextSecondary),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              _currencyFormat.format(valor),
+              style: tabularStyle(
+                TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 13.5,
+                  color: valor > 0 ? color : context.appTextSecondary,
+                ),
+              ),
+            ),
+            if (onTap != null) ...[
+              const SizedBox(width: 4),
+              Icon(Icons.chevron_right_rounded, size: 16, color: context.appTextSecondary),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final movsFiltradas = _filtrarPorPeriodo(_movimentacoes);
+    final breakdown = StockPurchaseFinanceService.summarizeExpensesAndInstallments(
+      movimentacoesPeriodo: movsFiltradas,
+      todasMovimentacoes: _movimentacoes,
+    );
+    final comprasNaoLancadas = StockPurchaseFinanceService.findUnregisteredStockPurchases(
+      filamentos: _filamentos,
+      insumos: _insumos,
+      impressoras: _impressoras,
+      movimentacoes: _movimentacoes,
+    );
     final allVendas = _vendasPorId.values.toList();
     final provisionsAll = FinanceAnalyticsService.computeProvisions(
       vendas: allVendas,
@@ -1600,6 +2116,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
               investimentoMaquinas: investimentoMaquinas,
               totalEntradasHistorico: realPayback.resultadoOperacionalLiquido,
               provisions: provisionsAll,
+              breakdown: breakdown,
             ),
           ),
           IconButton(
@@ -1611,6 +2128,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
               totalEntradas: totalEntradasPeriodo,
               totalSaidas: totalSaidasPeriodo,
               provisions: provisionsAll,
+              breakdown: breakdown,
             ),
           ),
           IconButton(
@@ -1690,6 +2208,8 @@ class _FinanceScreenState extends State<FinanceScreen> {
                           paybackMaquinasPercent: paybackMaquinasPercent,
                           provisions: provisionsAll,
                           receivables: receivables,
+                          breakdown: breakdown,
+                          comprasNaoLancadas: comprasNaoLancadas,
                         )
                       : _selectedSection == 1
                           ? _buildCaixinhasView(provisionsCaixinhas)
@@ -1723,13 +2243,15 @@ class _FinanceScreenState extends State<FinanceScreen> {
   List<Map<String, dynamic>> _filtrarExtrato(List<Map<String, dynamic>> base) {
     final q = _buscaExtrato.trim().toLowerCase();
     final source = _extratoFiltro == 'PENDENTES' ? _movimentacoes : base;
-    return source.where((m) {
+    final filtered = source.where((m) {
       final isEntrada = m['tipo'] == 'ENTRADA';
       final cat = (m['categoria'] ?? 'OUTROS').toString().toUpperCase();
       final isPendente = _isMovPendente(m);
 
       if (_extratoFiltro == 'PENDENTES') {
         if (!isPendente) return false;
+        if (_filtroPendentesTipo == 'RECEBER' && !isEntrada) return false;
+        if (_filtroPendentesTipo == 'PAGAR' && isEntrada) return false;
       } else {
         // Lançamentos pendentes ainda não entraram no caixa; ficam dedicados em Pendentes
         if (isPendente) return false;
@@ -1754,6 +2276,15 @@ class _FinanceScreenState extends State<FinanceScreen> {
       final catLabel = _metaCategoria(cat).$1.toLowerCase();
       return desc.contains(q) || item.contains(q) || clienteNome.contains(q) || catLabel.contains(q);
     }).toList();
+
+    if (_extratoFiltro == 'PENDENTES') {
+      filtered.sort((a, b) {
+        final da = DateTime.tryParse((a['dataMovimentacao'] ?? '').toString()) ?? DateTime(2099);
+        final db = DateTime.tryParse((b['dataMovimentacao'] ?? '').toString()) ?? DateTime(2099);
+        return da.compareTo(db);
+      });
+    }
+    return filtered;
   }
 
   Widget _buildCaixaView({
@@ -1766,6 +2297,8 @@ class _FinanceScreenState extends State<FinanceScreen> {
     required double paybackMaquinasPercent,
     required FinanceProvisionsSummary provisions,
     required ({double totalAReceber, List<Map<String, dynamic>> vendasEmAberto}) receivables,
+    required FinanceExpenseBreakdown breakdown,
+    required List<UnregisteredStockPurchase> comprasNaoLancadas,
   }) {
     const periodos = [
       ('7D', '7 dias'),
@@ -1779,9 +2312,11 @@ class _FinanceScreenState extends State<FinanceScreen> {
       ('ENTRADAS', 'Entradas'),
       ('SAIDAS', 'Saídas'),
       ('VENDA', 'Vendas'),
+      ('FILAMENTO', 'Filamentos'),
+      ('INSUMO', 'Insumos'),
+      ('IMPRESSORA', 'Impressoras'),
       ('MANUTENCAO', 'Manutenção'),
       ('CALIBRACAO', 'Calibração'),
-      ('FILAMENTO', 'Filamentos'),
       ('ENERGIA', 'Energia'),
       ('USO_PROPRIO', 'Uso Próprio'),
       ('PRESENTE', 'Presente'),
@@ -1921,14 +2456,20 @@ class _FinanceScreenState extends State<FinanceScreen> {
                         children: [
                           AppStatusBadge(label: catMeta.$1, color: catMeta.$2, compact: true),
                           if (isPendente)
-                            const AppStatusBadge(
-                              label: 'PENDENTE',
-                              color: AppColors.warningDark,
-                              icon: Icons.hourglass_bottom_rounded,
+                            AppStatusBadge(
+                              label: isEntrada ? 'PENDENTE' : 'A PAGAR',
+                              color: isEntrada ? AppColors.warningDark : AppColors.primary,
+                              icon: isEntrada
+                                  ? Icons.hourglass_bottom_rounded
+                                  : Icons.event_repeat_rounded,
                               compact: true,
                             ),
                           Text(
-                            '${isPendente ? "Aguardando pag." : (m['status'] ?? 'PAGO')}${dtStr.isNotEmpty ? " • $dtStr" : ""}',
+                            isPendente
+                                ? (isEntrada
+                                    ? 'Aguardando pag.${dtStr.isNotEmpty ? " • $dtStr" : ""}'
+                                    : 'Parcela / Venc.${dt != null ? " • ${DateFormat('dd/MM/yyyy').format(dt)}" : ""}')
+                                : '${m['status'] ?? 'PAGO'}${dtStr.isNotEmpty ? " • $dtStr" : ""}',
                             style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
                           ),
                         ],
@@ -1939,27 +2480,49 @@ class _FinanceScreenState extends State<FinanceScreen> {
                           spacing: 6,
                           runSpacing: 4,
                           children: [
-                            FilledButton.tonalIcon(
-                              key: Key('btn_pagar_mov_${m['id']}'),
-                              onPressed: () => _confirmarPagamentoMovimentacao(m),
-                              icon: const Icon(Icons.check_circle_outline_rounded, size: 15),
-                              label: const Text('Cliente Pagou', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
-                              style: FilledButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                backgroundColor: context.appTint(AppColors.success, lightAlpha: 0.16, darkAlpha: 0.25),
-                                foregroundColor: AppColors.successDark,
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            if (isEntrada) ...[
+                              FilledButton.tonalIcon(
+                                key: Key('btn_pagar_mov_${m['id']}'),
+                                onPressed: () => _confirmarPagamentoMovimentacao(m),
+                                icon: const Icon(Icons.check_circle_outline_rounded, size: 15),
+                                label: const Text(
+                                  'Cliente Pagou',
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                ),
+                                style: FilledButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  backgroundColor:
+                                      context.appTint(AppColors.success, lightAlpha: 0.16, darkAlpha: 0.25),
+                                  foregroundColor: AppColors.successDark,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                ),
                               ),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: () => _cobrarMovimentacaoPendenteWhatsApp(m),
-                              icon: const Icon(Icons.chat_outlined, size: 14, color: AppColors.successDark),
-                              label: const Text('Cobrar', style: TextStyle(fontSize: 11.5)),
-                              style: OutlinedButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              OutlinedButton.icon(
+                                onPressed: () => _cobrarMovimentacaoPendenteWhatsApp(m),
+                                icon: const Icon(Icons.chat_outlined, size: 14, color: AppColors.successDark),
+                                label: const Text('Cobrar', style: TextStyle(fontSize: 11.5)),
+                                style: OutlinedButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                ),
                               ),
-                            ),
+                            ] else
+                              FilledButton.tonalIcon(
+                                key: Key('btn_pagar_mov_${m['id']}'),
+                                onPressed: () => _confirmarPagamentoMovimentacao(m),
+                                icon: const Icon(Icons.payments_outlined, size: 15),
+                                label: const Text(
+                                  'Paguei Parcela',
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                ),
+                                style: FilledButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  backgroundColor:
+                                      context.appTint(AppColors.primary, lightAlpha: 0.14, darkAlpha: 0.25),
+                                  foregroundColor: context.appPrimary,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                ),
+                              ),
                           ],
                         ),
                       ],
@@ -2041,28 +2604,35 @@ class _FinanceScreenState extends State<FinanceScreen> {
                           PopupMenuItem(
                             key: Key('menu_pagar_mov_${m['id']}'),
                             value: 'pagar',
-                            child: const ListTile(
+                            child: ListTile(
                               dense: true,
                               contentPadding: EdgeInsets.zero,
-                              leading: Icon(Icons.check_circle_rounded, size: 20, color: AppColors.success),
+                              leading: Icon(
+                                isEntrada ? Icons.check_circle_rounded : Icons.payments_rounded,
+                                size: 20,
+                                color: isEntrada ? AppColors.success : AppColors.primary,
+                              ),
                               title: Text(
-                                'Cliente pagou (Confirmar)',
+                                isEntrada
+                                    ? 'Cliente pagou (Confirmar)'
+                                    : 'Confirmar pagamento (Paguei)',
                                 style: TextStyle(
-                                  color: AppColors.successDark,
+                                  color: isEntrada ? AppColors.successDark : AppColors.primary,
                                   fontWeight: FontWeight.w700,
                                 ),
                               ),
                             ),
                           ),
-                          const PopupMenuItem(
-                            value: 'cobrar_whatsapp',
-                            child: ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(Icons.chat_outlined, size: 20, color: AppColors.successDark),
-                              title: Text('Cobrar no WhatsApp'),
+                          if (isEntrada)
+                            const PopupMenuItem(
+                              value: 'cobrar_whatsapp',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.chat_outlined, size: 20, color: AppColors.successDark),
+                                title: Text('Cobrar no WhatsApp'),
+                              ),
                             ),
-                          ),
                           const PopupMenuDivider(),
                         ],
                         PopupMenuItem(
@@ -2228,6 +2798,16 @@ class _FinanceScreenState extends State<FinanceScreen> {
                     spacing: 8,
                     runSpacing: 8,
                     children: [
+                      if (breakdown.investimentosMaquinas > 0)
+                        AppStatusBadge(
+                          label:
+                              'Resultado operacional: ${_currencyFormat.format(breakdown.resultadoOperacional)}',
+                          color: breakdown.resultadoOperacional >= 0
+                              ? AppColors.success
+                              : AppColors.danger,
+                          icon: Icons.insights_rounded,
+                          compact: true,
+                        ),
                       if (provisions.ticketMedio > 0)
                         AppStatusBadge(
                           label: 'Ticket médio: ${_currencyFormat.format(provisions.ticketMedio)}',
@@ -2246,8 +2826,12 @@ class _FinanceScreenState extends State<FinanceScreen> {
                             if (receivables.vendasEmAberto.isNotEmpty) {
                               _mostrarAReceber = !_mostrarAReceber;
                             }
-                            if (pendentesTodas.isNotEmpty) {
+                            if (pendentesEntrada.isNotEmpty) {
                               _extratoFiltro = 'PENDENTES';
+                              _filtroPendentesTipo = 'RECEBER';
+                            } else if (pendentesTodas.isNotEmpty) {
+                              _extratoFiltro = 'PENDENTES';
+                              _filtroPendentesTipo = 'TODOS';
                             }
                           }),
                           borderRadius: BorderRadius.circular(999),
@@ -2256,6 +2840,21 @@ class _FinanceScreenState extends State<FinanceScreen> {
                                 'A receber: ${_currencyFormat.format(totalAReceberGeral)} ($qtdAReceberGeral)',
                             color: AppColors.warning,
                             icon: Icons.schedule_rounded,
+                            compact: true,
+                          ),
+                        ),
+                      if (breakdown.totalAPagar > 0)
+                        InkWell(
+                          onTap: () => setState(() {
+                            _extratoFiltro = 'PENDENTES';
+                            _filtroPendentesTipo = 'PAGAR';
+                          }),
+                          borderRadius: BorderRadius.circular(999),
+                          child: AppStatusBadge(
+                            label:
+                                'A pagar: ${_currencyFormat.format(breakdown.totalAPagar)} (${breakdown.quantidadeAPagar})',
+                            color: const Color(0xFF93C5FD),
+                            icon: Icons.event_repeat_rounded,
                             compact: true,
                           ),
                         ),
@@ -2298,8 +2897,12 @@ class _FinanceScreenState extends State<FinanceScreen> {
                               if (receivables.vendasEmAberto.isNotEmpty) {
                                 _mostrarAReceber = !_mostrarAReceber;
                               }
-                              if (pendentesTodas.isNotEmpty) {
+                              if (pendentesEntrada.isNotEmpty) {
                                 _extratoFiltro = 'PENDENTES';
+                                _filtroPendentesTipo = 'RECEBER';
+                              } else if (pendentesTodas.isNotEmpty) {
+                                _extratoFiltro = 'PENDENTES';
+                                _filtroPendentesTipo = 'TODOS';
                               }
                             })
                         : null,
@@ -2544,6 +3147,316 @@ class _FinanceScreenState extends State<FinanceScreen> {
                 );
               },
             ),
+            // DETALHAMENTO DE GASTOS & INVESTIMENTOS DO PERÍODO
+            if (totalEntradas > 0 || totalSaidas > 0 || breakdown.totalAPagar > 0) ...[
+              const SizedBox(height: 14),
+              Card(
+                key: const Key('card_detalhamento_gastos'),
+                margin: EdgeInsets.zero,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: BorderSide(color: context.appBorder),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.pie_chart_outline_rounded, size: 18, color: context.appPrimary),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Text(
+                              'Detalhamento de Gastos & Investimentos',
+                              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+                            ),
+                          ),
+                          Text(
+                            _labelPeriodoAtual(),
+                            style: TextStyle(fontSize: 11, color: context.appTextSecondary),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Toque em qualquer linha para filtrar o extrato abaixo. Compras parceladas entram só com a parcela de cada mês.',
+                        style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
+                      ),
+                      const SizedBox(height: 8),
+                      _buildDetalhamentoGastoRow(
+                        icon: Icons.palette_outlined,
+                        color: AppColors.primary,
+                        titulo: 'Filamentos (Estoque)',
+                        subtitulo: 'Compras e parcelas pagas de rolos/carretéis',
+                        valor: breakdown.gastosFilamentos,
+                        onTap: () => setState(() => _extratoFiltro = 'FILAMENTO'),
+                      ),
+                      _buildDetalhamentoGastoRow(
+                        icon: Icons.extension_outlined,
+                        color: AppColors.warningDark,
+                        titulo: 'Insumos (Estoque)',
+                        subtitulo: 'Chaveiros, ímãs, embalagens e acessórios',
+                        valor: breakdown.gastosInsumos,
+                        onTap: () => setState(() => _extratoFiltro = 'INSUMO'),
+                      ),
+                      _buildDetalhamentoGastoRow(
+                        icon: Icons.bolt_rounded,
+                        color: AppColors.danger,
+                        titulo: 'Despesas Operacionais',
+                        subtitulo: 'Energia, manutenção, calibração, avarias e outros',
+                        valor: breakdown.despesasOperacionais,
+                        onTap: () => setState(() => _extratoFiltro = 'SAIDAS'),
+                      ),
+                      _buildDetalhamentoGastoRow(
+                        icon: Icons.print_rounded,
+                        color: AppColors.purple,
+                        titulo: 'Investimentos (Impressoras / CAPEX)',
+                        subtitulo: 'Separado do operacional para não mascarar o lucro das vendas',
+                        valor: breakdown.investimentosMaquinas,
+                        onTap: () => setState(() => _extratoFiltro = 'IMPRESSORA'),
+                      ),
+                      Divider(height: 16, color: context.appBorder),
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.spaceBetween,
+                        children: [
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Resultado Operacional (sem máquinas)',
+                                style: TextStyle(fontSize: 11, color: context.appTextSecondary),
+                              ),
+                              Text(
+                                _currencyFormat.format(breakdown.resultadoOperacional),
+                                style: tabularStyle(
+                                  TextStyle(
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 14,
+                                    color: breakdown.resultadoOperacional >= 0
+                                        ? AppColors.successDark
+                                        : AppColors.danger,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Saldo Geral do Caixa (com máquinas)',
+                                style: TextStyle(fontSize: 11, color: context.appTextSecondary),
+                              ),
+                              Text(
+                                _currencyFormat.format(breakdown.saldoGeralCaixa),
+                                style: tabularStyle(
+                                  TextStyle(
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 14,
+                                    color: breakdown.saldoGeralCaixa >= 0
+                                        ? context.appTextPrimary
+                                        : AppColors.danger,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (breakdown.totalAPagar > 0)
+                            InkWell(
+                              onTap: () => setState(() {
+                                _extratoFiltro = 'PENDENTES';
+                                _filtroPendentesTipo = 'PAGAR';
+                              }),
+                              borderRadius: BorderRadius.circular(8),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'A Pagar (${breakdown.quantidadeAPagar} parcela(s))',
+                                    style: TextStyle(fontSize: 11, color: context.appPrimary),
+                                  ),
+                                  Text(
+                                    _currencyFormat.format(breakdown.totalAPagar),
+                                    style: tabularStyle(
+                                      TextStyle(
+                                        fontWeight: FontWeight.w900,
+                                        fontSize: 14,
+                                        color: context.appPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+
+            // BANNER: SINCRONIZAR COMPRAS JÁ CADASTRADAS NO ESTOQUE SEM LANÇAMENTO NO FINANCEIRO
+            if (comprasNaoLancadas.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Card(
+                key: const Key('card_sync_compras_estoque'),
+                margin: EdgeInsets.zero,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: BorderSide(color: context.appTintBorder(AppColors.info)),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      CircleAvatar(
+                        backgroundColor: context.appTint(AppColors.info),
+                        child: const Icon(Icons.sync_alt_rounded, color: AppColors.info, size: 20),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${comprasNaoLancadas.length} compra(s) do Estoque fora do Financeiro',
+                              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              'Total não lançado: ${_currencyFormat.format(comprasNaoLancadas.fold<double>(0.0, (s, c) => s + c.valorTotal))}. '
+                              'Você pode importar com data e parcelamento mensal (sem duplicar).',
+                              style: TextStyle(fontSize: 12, color: context.appTextSecondary),
+                            ),
+                            const SizedBox(height: 10),
+                            FilledButton.tonalIcon(
+                              key: const Key('btn_abrir_sync_estoque_financeiro'),
+                              onPressed: () => _abrirModalSincronizarComprasEstoque(comprasNaoLancadas),
+                              icon: const Icon(Icons.playlist_add_check_rounded, size: 17),
+                              label: const Text('Lançar no Financeiro'),
+                              style: FilledButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                backgroundColor:
+                                    context.appTint(AppColors.info, lightAlpha: 0.16, darkAlpha: 0.28),
+                                foregroundColor: AppColors.info,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+
+            // PARCELAS FUTURAS POR MÊS (A PAGAR)
+            if (breakdown.compromissosPorMes.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Card(
+                key: const Key('card_parcelas_futuras_mes'),
+                margin: EdgeInsets.zero,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: BorderSide(color: context.appTintBorder(AppColors.primary)),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.calendar_month_rounded, size: 18, color: context.appPrimary),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Parcelas Futuras por Mês (${breakdown.quantidadeAPagar})',
+                              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => setState(() {
+                              _extratoFiltro = 'PENDENTES';
+                              _filtroPendentesTipo = 'PAGAR';
+                            }),
+                            style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                            child: const Text('Ver parcelas →', style: TextStyle(fontSize: 12)),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        'Total comprometido nos próximos meses: ${_currencyFormat.format(breakdown.totalAPagar)} (não descontado do caixa de hoje).',
+                        style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
+                      ),
+                      const SizedBox(height: 8),
+                      ...breakdown.compromissosPorMes.map((m) {
+                        final partes = <String>[];
+                        if (m.filamentos > 0) {
+                          partes.add('Filamentos ${_currencyFormat.format(m.filamentos)}');
+                        }
+                        if (m.insumos > 0) {
+                          partes.add('Insumos ${_currencyFormat.format(m.insumos)}');
+                        }
+                        if (m.impressoras > 0) {
+                          partes.add('Impressoras ${_currencyFormat.format(m.impressoras)}');
+                        }
+                        if (m.outros > 0) {
+                          partes.add('Outros ${_currencyFormat.format(m.outros)}');
+                        }
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 5),
+                          child: Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: context.appTint(AppColors.primary, lightAlpha: 0.12, darkAlpha: 0.24),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  m.label,
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 12,
+                                    color: context.appPrimary,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  '${m.quantidadeParcelas} parcela(s)${partes.isNotEmpty ? " • ${partes.join(' • ')}" : ""}',
+                                  style: TextStyle(fontSize: 12, color: context.appTextSecondary),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                _currencyFormat.format(m.total),
+                                style: tabularStyle(
+                                  const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 13.5,
+                                    color: AppColors.danger,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 18),
 
             AppSectionHeader(
@@ -2593,7 +3506,12 @@ class _FinanceScreenState extends State<FinanceScreen> {
                     label: Text(chipLabel),
                     selected: sel,
                     visualDensity: VisualDensity.compact,
-                    onSelected: (_) => setState(() => _extratoFiltro = f.$1),
+                    onSelected: (_) => setState(() {
+                      _extratoFiltro = f.$1;
+                      if (f.$1 == 'PENDENTES') {
+                        _filtroPendentesTipo = 'TODOS';
+                      }
+                    }),
                     selectedColor: isPendChip ? AppColors.warningDark : AppColors.primary,
                     side: (isPendChip && pendentesTodas.isNotEmpty && !sel)
                         ? BorderSide(color: context.appTintBorder(AppColors.warningDark))
@@ -2611,7 +3529,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
                 },
               ),
             ),
-            if (_extratoFiltro == 'PENDENTES' && extratoLista.isNotEmpty) ...[
+            if (_extratoFiltro == 'PENDENTES' && pendentesTodas.isNotEmpty) ...[
               const SizedBox(height: 10),
               Container(
                 key: const Key('banner_pendentes_pagamento'),
@@ -2621,45 +3539,109 @@ class _FinanceScreenState extends State<FinanceScreen> {
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(color: context.appTintBorder(AppColors.warningDark)),
                 ),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(Icons.hourglass_bottom_rounded, size: 18, color: AppColors.warningDark),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Pendentes de Pagamento (${extratoLista.length})',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w800,
-                              fontSize: 13,
+                    Row(
+                      children: [
+                        const Icon(Icons.hourglass_bottom_rounded, size: 18, color: AppColors.warningDark),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Pendentes (${extratoLista.length})',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 13,
+                                  color: AppColors.warningDark,
+                                ),
+                              ),
+                              Text(
+                                'Ainda não entram no Saldo em Caixa. Confirme com "Cliente Pagou" (a receber) ou "Paguei Parcela" (a pagar).',
+                                style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          _currencyFormat.format(
+                            extratoLista.fold<double>(
+                              0.0,
+                              (s, m) => s + ((m['valor'] as num?)?.toDouble() ?? 0.0),
+                            ),
+                          ),
+                          style: tabularStyle(
+                            const TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 13.5,
                               color: AppColors.warningDark,
                             ),
                           ),
-                          Text(
-                            'Ainda não entram no Saldo em Caixa. Toque em "Cliente Pagou" ou no menu ⋮ quando receber.',
-                            style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
+                        ),
+                      ],
+                    ),
+                    if ((breakdown.quantidadeAReceberMovs > 0 && breakdown.quantidadeAPagar > 0) ||
+                        _filtroPendentesTipo != 'TODOS') ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          ChoiceChip(
+                            key: const Key('chip_pendentes_TODOS'),
+                            label: Text('Todos (${pendentesTodas.length})'),
+                            selected: _filtroPendentesTipo == 'TODOS',
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) => setState(() => _filtroPendentesTipo = 'TODOS'),
+                            selectedColor: AppColors.warningDark,
+                            labelStyle: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: _filtroPendentesTipo == 'TODOS'
+                                  ? Colors.white
+                                  : context.appTextPrimary,
+                            ),
+                          ),
+                          ChoiceChip(
+                            key: const Key('chip_pendentes_RECEBER'),
+                            label: Text(
+                              'A Receber (${breakdown.quantidadeAReceberMovs}) • ${_currencyFormat.format(breakdown.totalAReceberMovs)}',
+                            ),
+                            selected: _filtroPendentesTipo == 'RECEBER',
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) => setState(() => _filtroPendentesTipo = 'RECEBER'),
+                            selectedColor: AppColors.success,
+                            labelStyle: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: _filtroPendentesTipo == 'RECEBER'
+                                  ? Colors.white
+                                  : context.appTextPrimary,
+                            ),
+                          ),
+                          ChoiceChip(
+                            key: const Key('chip_pendentes_PAGAR'),
+                            label: Text(
+                              'A Pagar (${breakdown.quantidadeAPagar}) • ${_currencyFormat.format(breakdown.totalAPagar)}',
+                            ),
+                            selected: _filtroPendentesTipo == 'PAGAR',
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) => setState(() => _filtroPendentesTipo = 'PAGAR'),
+                            selectedColor: AppColors.primary,
+                            labelStyle: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: _filtroPendentesTipo == 'PAGAR'
+                                  ? Colors.white
+                                  : context.appTextPrimary,
+                            ),
                           ),
                         ],
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      _currencyFormat.format(
-                        extratoLista.fold<double>(
-                          0.0,
-                          (s, m) => s + ((m['valor'] as num?)?.toDouble() ?? 0.0),
-                        ),
-                      ),
-                      style: tabularStyle(
-                        const TextStyle(
-                          fontWeight: FontWeight.w900,
-                          fontSize: 13.5,
-                          color: AppColors.warningDark,
-                        ),
-                      ),
-                    ),
+                    ],
                   ],
                 ),
               ),
