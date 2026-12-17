@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
 import '../../../services/bundle_service.dart';
 import '../../../services/image_paste_service.dart';
+import '../../../services/insumo_catalog_service.dart';
 import '../../../services/order_workflow_service.dart';
 import '../../../services/pricing_calculator_service.dart';
 import '../../../services/public_quote_service.dart';
@@ -32,9 +33,11 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
   final _descontoCtrl = TextEditingController(text: '0');
 
   List<Map<String, dynamic>> _pecasDisponiveis = [];
+  List<Map<String, dynamic>> _insumosDisponiveis = [];
   final Map<String, BundleItemSelection> _selecionados = {};
   Uint8List? _fotoBytes;
   String _busca = '';
+  String _filtroOrigem = 'TODOS'; // 'TODOS' | 'PECAS' | 'INSUMOS'
   bool _somenteEmEstoque = false;
   String _modoDesconto = 'PCT'; // 'PCT' ou 'BRL'
   double _descontoPctSolicitado = 0.0;
@@ -60,11 +63,24 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
   Future<void> _carregarPecas() async {
     setState(() => _isLoading = true);
     final todos = await DbHelper.getAll('produtos');
+    final allInsumos = await DbHelper.getAll('insumos');
     final individuais = todos.where((p) => !BundleService.isKitProduct(p)).toList();
+    final acessorios = allInsumos.where(InsumoCatalogService.isCatalogAccessory).toList();
     // Itens em estoque (> 0) sempre aparecem primeiro na seleção
     individuais.sort((a, b) {
       final estA = (a['estoqueProntoUnidades'] as num?)?.toInt() ?? 0;
       final estB = (b['estoqueProntoUnidades'] as num?)?.toInt() ?? 0;
+      final temA = estA > 0 ? 1 : 0;
+      final temB = estB > 0 ? 1 : 0;
+      if (temA != temB) return temB.compareTo(temA);
+      if (estA != estB) return estB.compareTo(estA);
+      return (a['nome'] ?? '').toString().toLowerCase().compareTo(
+            (b['nome'] ?? '').toString().toLowerCase(),
+          );
+    });
+    acessorios.sort((a, b) {
+      final estA = (a['quantidadeAtual'] as num?)?.toInt() ?? 0;
+      final estB = (b['quantidadeAtual'] as num?)?.toInt() ?? 0;
       final temA = estA > 0 ? 1 : 0;
       final temB = estB > 0 ? 1 : 0;
       if (temA != temB) return temB.compareTo(temA);
@@ -89,6 +105,29 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
         for (final raw in rawItems) {
           if (raw is! Map) continue;
           final m = Map<String, dynamic>.from(raw);
+          final linkedInsId = BundleService.extractKitItemInsumoId(m);
+          if (linkedInsId != null) {
+            final keyId = InsumoCatalogService.catalogProductIdForInsumo(linkedInsId);
+            final matchIns = acessorios.where((i) => i['id']?.toString() == linkedInsId);
+            final estoque = matchIns.isNotEmpty
+                ? ((matchIns.first['quantidadeAtual'] as num?)?.toInt() ?? 0)
+                : 0;
+            final thumb = matchIns.isNotEmpty
+                ? InsumoCatalogService.decodeThumbnail(matchIns.first)
+                : null;
+            _selecionados[keyId] = BundleItemSelection(
+              produtoId: keyId,
+              nome: (m['nome'] ?? 'Acessório').toString(),
+              quantidade: ((m['quantidade'] as num?)?.toInt() ?? 1).clamp(1, 9999),
+              precoUnitario: (m['precoUnitario'] as num?)?.toDouble() ?? 0.0,
+              custoUnitario: (m['custoUnitario'] as num?)?.toDouble() ?? 0.0,
+              tempoUnitarioMinutos: 0,
+              estoqueProntoUnidades: estoque,
+              thumbnailBytes: thumb,
+              isInsumo: true,
+            );
+            continue;
+          }
           final prodId = (m['produtoId'] ?? '').toString();
           if (prodId.isEmpty) continue;
           final match = individuais.where((p) => p['id']?.toString() == prodId);
@@ -115,6 +154,7 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
     if (mounted) {
       setState(() {
         _pecasDisponiveis = individuais;
+        _insumosDisponiveis = acessorios;
         _isLoading = false;
       });
     }
@@ -228,6 +268,43 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
     });
   }
 
+  void _alterarQuantidadeInsumo(Map<String, dynamic> ins, int delta) {
+    final insId = (ins['id'] ?? '').toString();
+    if (insId.isEmpty) return;
+    final keyId = InsumoCatalogService.catalogProductIdForInsumo(insId);
+
+    setState(() {
+      final existing = _selecionados[keyId];
+      if (existing != null) {
+        final novaQtd = existing.quantidade + delta;
+        if (novaQtd <= 0) {
+          _selecionados.remove(keyId);
+        } else {
+          _selecionados[keyId] = existing.copyWith(quantidade: novaQtd);
+        }
+      } else if (delta > 0) {
+        final preco = InsumoCatalogService.effectiveSellingPrice(ins);
+        final custo = InsumoCatalogService.unitCost(ins);
+        final estoque = ((ins['quantidadeAtual'] as num?)?.toInt() ?? 0).clamp(0, 999999);
+        final thumb = InsumoCatalogService.decodeThumbnail(ins);
+
+        _selecionados[keyId] = BundleItemSelection(
+          produtoId: keyId,
+          nome: (ins['nome'] ?? 'Acessório').toString(),
+          quantidade: delta,
+          precoUnitario: preco,
+          custoUnitario: custo,
+          custoEstimado: false,
+          tempoUnitarioMinutos: 0,
+          estoqueProntoUnidades: estoque,
+          thumbnailBytes: thumb,
+          isInsumo: true,
+        );
+        _fotoBytes ??= thumb;
+      }
+    });
+  }
+
   Future<void> _editarCustoUnitario(BundleItemSelection item) async {
     final ctrl = TextEditingController(text: item.custoUnitario.toStringAsFixed(2));
     final novo = await showDialog<double>(
@@ -294,7 +371,7 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
     if (_selecionados.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Selecione pelo menos 1 peça do catálogo para montar o conjunto.'),
+          content: Text('Selecione pelo menos 1 peça ou insumo do catálogo para montar o conjunto.'),
           backgroundColor: AppColors.warningDark,
         ),
       );
@@ -376,17 +453,40 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
   @override
   Widget build(BuildContext context) {
     final calc = _calcular();
-    final totalEmEstoque = _pecasDisponiveis
+    final totalPecasEmEstoque = _pecasDisponiveis
         .where((p) => ((p['estoqueProntoUnidades'] as num?)?.toInt() ?? 0) > 0)
         .length;
-    final filtradas = _pecasDisponiveis.where((p) {
-      if (_somenteEmEstoque) {
-        final est = (p['estoqueProntoUnidades'] as num?)?.toInt() ?? 0;
-        if (est <= 0) return false;
-      }
-      if (_busca.trim().isEmpty) return true;
-      return (p['nome'] ?? '').toString().toLowerCase().contains(_busca.trim().toLowerCase());
-    }).toList();
+    final totalInsumosEmEstoque = _insumosDisponiveis
+        .where((i) => ((i['quantidadeAtual'] as num?)?.toInt() ?? 0) > 0)
+        .length;
+    final totalEmEstoque = totalPecasEmEstoque + totalInsumosEmEstoque;
+
+    final filtradasPecas = _filtroOrigem == 'INSUMOS'
+        ? const <Map<String, dynamic>>[]
+        : _pecasDisponiveis.where((p) {
+            if (_somenteEmEstoque) {
+              final est = (p['estoqueProntoUnidades'] as num?)?.toInt() ?? 0;
+              if (est <= 0) return false;
+            }
+            if (_busca.trim().isEmpty) return true;
+            return (p['nome'] ?? '').toString().toLowerCase().contains(_busca.trim().toLowerCase());
+          }).toList();
+
+    final filtradosInsumos = _filtroOrigem == 'PECAS'
+        ? const <Map<String, dynamic>>[]
+        : _insumosDisponiveis.where((ins) {
+            if (_somenteEmEstoque) {
+              final est = (ins['quantidadeAtual'] as num?)?.toInt() ?? 0;
+              if (est <= 0) return false;
+            }
+            if (_busca.trim().isEmpty) return true;
+            return (ins['nome'] ?? '').toString().toLowerCase().contains(_busca.trim().toLowerCase());
+          }).toList();
+
+    final itensVisiveis = <({bool isInsumo, Map<String, dynamic> data})>[
+      for (final p in filtradasPecas) (isInsumo: false, data: p),
+      for (final ins in filtradosInsumos) (isInsumo: true, data: ins),
+    ];
 
     final maxSliderPct = calc.descontoMaximoSeguroPercentual.clamp(0.0, 100.0);
     final currentSliderPct = (_modoDesconto == 'PCT'
@@ -450,14 +550,16 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
                         ),
                       ),
 
-                      // 2. ESCOLHER PEÇAS DO CATÁLOGO / ESTOQUE
+                      // 2. ESCOLHER PEÇAS E INSUMOS DO CATÁLOGO / ESTOQUE
                       AppSectionHeader(
                         icon: Icons.inventory_2_rounded,
                         iconColor: AppColors.cyan,
-                        title: '2. Selecionar Peças do Catálogo / Estoque',
+                        title: '2. Selecionar Peças e Insumos do Catálogo',
                         subtitle: _selecionados.isEmpty
-                            ? 'Toque no + para incluir peças neste conjunto'
-                            : '${_selecionados.length} modelo(s) • ${calc.totalPecasNoConjunto} peça(s) selecionadas',
+                            ? 'Combine peças 3D e/ou insumos acessórios tocando no +'
+                            : (_selecionados.values.any((i) => i.isInsumo)
+                                ? '${_selecionados.length} item(ns) • ${calc.totalPecasNoConjunto} unidade(s) selecionadas'
+                                : '${_selecionados.length} modelo(s) • ${calc.totalPecasNoConjunto} peça(s) selecionadas'),
                       ),
                       const SizedBox(height: 10),
                       Card(
@@ -470,7 +572,7 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
                               TextField(
                                 controller: _buscaCtrl,
                                 decoration: const InputDecoration(
-                                  hintText: 'Filtrar peças do catálogo...',
+                                  hintText: 'Filtrar peças ou insumos acessórios...',
                                   prefixIcon: Icon(Icons.search),
                                   isDense: true,
                                 ),
@@ -482,6 +584,25 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
                                 runSpacing: 8,
                                 crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
+                                  ChoiceChip(
+                                    key: const Key('chip_bundle_origem_todos'),
+                                    label: Text('Todos (${_pecasDisponiveis.length + _insumosDisponiveis.length})'),
+                                    selected: _filtroOrigem == 'TODOS',
+                                    onSelected: (_) => setState(() => _filtroOrigem = 'TODOS'),
+                                  ),
+                                  ChoiceChip(
+                                    key: const Key('chip_bundle_origem_pecas'),
+                                    label: Text('Peças (${_pecasDisponiveis.length})'),
+                                    selected: _filtroOrigem == 'PECAS',
+                                    onSelected: (_) => setState(() => _filtroOrigem = 'PECAS'),
+                                  ),
+                                  ChoiceChip(
+                                    key: const Key('chip_bundle_origem_insumos'),
+                                    avatar: const Icon(Icons.extension_outlined, size: 15),
+                                    label: Text('Insumos (${_insumosDisponiveis.length})'),
+                                    selected: _filtroOrigem == 'INSUMOS',
+                                    onSelected: (_) => setState(() => _filtroOrigem = 'INSUMOS'),
+                                  ),
                                   FilterChip(
                                     key: const Key('chip_bundle_somente_estoque'),
                                     avatar: Icon(
@@ -500,7 +621,7 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
                                     ),
                                     onSelected: (v) => setState(() => _somenteEmEstoque = v),
                                   ),
-                                  if (totalEmEstoque > 0)
+                                  if (totalPecasEmEstoque > 0)
                                     FilledButton.tonalIcon(
                                       key: const Key('btn_selecionar_tudo_estoque'),
                                       onPressed: () => _selecionarTudoEmEstoque(),
@@ -512,7 +633,7 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
                                         foregroundColor: context.appPrimary,
                                       ),
                                     ),
-                                  if (totalEmEstoque > 0 && _selecionados.isNotEmpty)
+                                  if (totalPecasEmEstoque > 0 && _selecionados.isNotEmpty)
                                     OutlinedButton.icon(
                                       key: const Key('btn_usar_qtd_total_estoque'),
                                       onPressed: () => _selecionarTudoEmEstoque(usarQuantidadeTotalEstoque: true),
@@ -533,22 +654,148 @@ class _BundleBuilderScreenState extends State<BundleBuilderScreen> {
                                 ],
                               ),
                               const SizedBox(height: 12),
-                              if (filtradas.isEmpty)
+                              if (itensVisiveis.isEmpty)
                                 const Padding(
                                   padding: EdgeInsets.symmetric(vertical: 18),
                                   child: AppEmptyState(
                                     icon: Icons.view_in_ar_outlined,
-                                    title: 'Nenhuma peça cadastrada no catálogo',
+                                    title: 'Nenhuma peça ou insumo encontrado',
                                     subtitle:
-                                        'Salve suas peças pela Calculadora de Precificação primeiro para poder juntá-las em conjuntos.',
+                                        'Salve peças pela Calculadora de Precificação ou cadastre insumos Acessórios no Estoque para montar conjuntos.',
                                   ),
                                 )
                               else
-                                for (int i = 0; i < filtradas.length; i++) ...[
+                                for (int i = 0; i < itensVisiveis.length; i++) ...[
                                   if (i > 0) Divider(height: 14, color: context.appBorder),
                                   Builder(
                                     builder: (context) {
-                                      final p = filtradas[i];
+                                      final entry = itensVisiveis[i];
+                                      if (entry.isInsumo) {
+                                        final ins = entry.data;
+                                        final insId = (ins['id'] ?? '').toString();
+                                        final keyId = InsumoCatalogService.catalogProductIdForInsumo(insId);
+                                        final sel = _selecionados[keyId];
+                                        final qtd = sel?.quantidade ?? 0;
+                                        final preco = InsumoCatalogService.effectiveSellingPrice(ins);
+                                        final custo = sel?.custoUnitario ?? InsumoCatalogService.unitCost(ins);
+                                        final estoque = ((ins['quantidadeAtual'] as num?)?.toInt() ?? 0).clamp(0, 999999);
+                                        final thumb = InsumoCatalogService.decodeThumbnail(ins);
+
+                                        return Row(
+                                          children: [
+                                            Container(
+                                              width: 46,
+                                              height: 46,
+                                              decoration: BoxDecoration(
+                                                color: context.appTint(AppColors.cyan, lightAlpha: 0.09, darkAlpha: 0.18),
+                                                borderRadius: BorderRadius.circular(10),
+                                                border: Border.all(
+                                                  color: qtd > 0 ? AppColors.cyan : context.appBorder,
+                                                  width: qtd > 0 ? 1.6 : 1,
+                                                ),
+                                              ),
+                                              clipBehavior: Clip.antiAlias,
+                                              child: thumb != null
+                                                  ? Image.memory(thumb, fit: BoxFit.cover)
+                                                  : const Icon(Icons.extension_outlined, color: AppColors.cyan, size: 22),
+                                            ),
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Row(
+                                                    children: [
+                                                      Expanded(
+                                                        child: Text(
+                                                          (ins['nome'] ?? 'Acessório').toString(),
+                                                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow.ellipsis,
+                                                        ),
+                                                      ),
+                                                      const SizedBox(width: 6),
+                                                      const AppStatusBadge(
+                                                        label: 'INSUMO',
+                                                        color: AppColors.cyan,
+                                                        compact: true,
+                                                      ),
+                                                    ],
+                                                  ),
+                                                  const SizedBox(height: 2),
+                                                  Wrap(
+                                                    spacing: 8,
+                                                    runSpacing: 2,
+                                                    children: [
+                                                      Text(
+                                                        'Venda: ${_currency.format(preco)}',
+                                                        style: TextStyle(
+                                                          fontSize: 11.5,
+                                                          fontWeight: FontWeight.w700,
+                                                          color: context.appPrimary,
+                                                        ),
+                                                      ),
+                                                      InkWell(
+                                                        onTap: sel != null ? () => _editarCustoUnitario(sel) : null,
+                                                        child: Text(
+                                                          'Custo: ${_currency.format(custo)}${sel != null ? " ✎" : ""}',
+                                                          style: TextStyle(
+                                                            fontSize: 11.5,
+                                                            color: context.appTextSecondary,
+                                                            decoration: sel != null ? TextDecoration.underline : null,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                      Text(
+                                                        'Estoque: $estoque un',
+                                                        style: TextStyle(
+                                                          fontSize: 11.5,
+                                                          color: estoque > 0 ? AppColors.success : AppColors.warningDark,
+                                                          fontWeight: FontWeight.w600,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                IconButton(
+                                                  key: Key('btn_kit_rem_insumo_$insId'),
+                                                  visualDensity: VisualDensity.compact,
+                                                  onPressed: qtd > 0 ? () => _alterarQuantidadeInsumo(ins, -1) : null,
+                                                  icon: const Icon(Icons.remove_circle_outline_rounded),
+                                                ),
+                                                SizedBox(
+                                                  width: 24,
+                                                  child: Text(
+                                                    '$qtd',
+                                                    textAlign: TextAlign.center,
+                                                    style: tabularStyle(
+                                                      TextStyle(
+                                                        fontWeight: FontWeight.w800,
+                                                        fontSize: 14,
+                                                        color: qtd > 0 ? AppColors.cyan : context.appTextSecondary,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                                IconButton(
+                                                  key: Key('btn_kit_add_insumo_$insId'),
+                                                  visualDensity: VisualDensity.compact,
+                                                  onPressed: () => _alterarQuantidadeInsumo(ins, 1),
+                                                  icon: const Icon(Icons.add_circle_rounded, color: AppColors.cyan),
+                                                ),
+                                              ],
+                                            ),
+                                          ],
+                                        );
+                                      }
+
+                                      final p = entry.data;
                                       final pId = (p['id'] ?? '').toString();
                                       final sel = _selecionados[pId];
                                       final qtd = sel?.quantidade ?? 0;

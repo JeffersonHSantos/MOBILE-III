@@ -7,6 +7,7 @@ import '../../../database/db_helper.dart';
 import '../../../services/cloud_sync_service.dart';
 import '../../../services/finance_analytics_service.dart';
 import '../../../services/image_paste_service.dart';
+import '../../../services/insumo_catalog_service.dart';
 import '../../../services/pricing_calculator_service.dart';
 import '../../../services/quote_export_service.dart';
 import '../../../services/slicer_parser_service.dart';
@@ -495,7 +496,7 @@ class _PricingCalculatorScreenState extends State<PricingCalculatorScreen> {
                       ),
                     ),
                     IconButton(
-                      tooltip: 'Exportar WhatsApp / PDF / Link',
+                      tooltip: 'Exportar Orçamento Completo / WhatsApp / PDF / Link',
                       onPressed: () => _abrirMenuExportacaoCliente(calc),
                       icon: Icon(Icons.share_rounded, color: context.appPrimary),
                     ),

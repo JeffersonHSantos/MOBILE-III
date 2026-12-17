@@ -594,6 +594,31 @@ class BambuHistoryImportService {
         if (f['id'] != null) f['id'].toString(): f,
     };
 
+    final canaisCadastrados = await DbHelper.getAll('canais_venda');
+    final formasCadastradas = await DbHelper.getAll('formas_pagamento');
+    String canalDiretoId = 'canal_1';
+    if (canaisCadastrados.isNotEmpty) {
+      final matchCanal = canaisCadastrados.where(
+        (c) =>
+            c['id']?.toString() == 'canal_1' ||
+            ((c['comissaoPercentual'] as num?)?.toDouble() ?? 0.0) == 0.0,
+      );
+      canalDiretoId = (matchCanal.isNotEmpty ? matchCanal.first['id'] : canaisCadastrados.first['id'])
+              ?.toString() ??
+          'canal_1';
+    }
+    String formaPixId = 'fp_1';
+    if (formasCadastradas.isNotEmpty) {
+      final matchFp = formasCadastradas.where(
+        (f) =>
+            f['id']?.toString() == 'fp_1' ||
+            (f['nome'] ?? '').toString().toLowerCase().contains('pix'),
+      );
+      formaPixId = (matchFp.isNotEmpty ? matchFp.first['id'] : formasCadastradas.first['id'])
+              ?.toString() ??
+          'fp_1';
+    }
+
     int importados = 0;
     double totalMinutos = 0.0;
     double totalGramasBaixadas = 0.0;
@@ -653,8 +678,8 @@ class BambuHistoryImportService {
           'id': vendaId,
           'codigoOrcamento': codigo,
           'clienteId': null,
-          'canalVendaId': 'canal_direto',
-          'formaPagamentoId': 'pag_pix',
+          'canalVendaId': canalDiretoId,
+          'formaPagamentoId': formaPixId,
           'dataCriacao': isoDate,
           'dataValidade': isoDate,
           'dataPagamento': isoDate,

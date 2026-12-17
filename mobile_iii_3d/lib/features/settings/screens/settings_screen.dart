@@ -12,6 +12,7 @@ import '../../backup/screens/backup_screen.dart';
 import '../../manual/screens/manual_screen.dart';
 import '../../pricing/screens/pricing_calculator_screen.dart';
 import '../../team/screens/team_workspace_screen.dart';
+import 'bug_report_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   final VoidCallback? onOpenCalculator;
@@ -40,6 +41,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final Map<String, TextEditingController> _socialCtrls = {};
   List<Map<String, dynamic>> _canais = [];
   List<Map<String, dynamic>> _formas = [];
+  int _bugsAbertosCount = 0;
   String _configId = 'config_default';
   bool _isLoading = true;
 
@@ -71,7 +73,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   void _onCloudSync() {
-    if (mounted) _carregar();
+    if (!mounted) return;
+    final isCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+    if (isCurrent) _carregar();
   }
 
   Future<void> _carregar() async {
@@ -79,6 +83,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final configs = await DbHelper.getAll('configuracoes_gerais');
     final canais = await DbHelper.getAll('canais_venda');
     final formas = await DbHelper.getAll('formas_pagamento');
+    final bugs = await DbHelper.getAll('bug_reports');
+    final bugsAbertos = bugs.where((b) => (b['status'] ?? 'ABERTO') != 'RESOLVIDO').length;
     final company = await CompanySettingsService.load();
 
     _empresaNomeCtrl.text = company.empresaNome;
@@ -109,6 +115,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       setState(() {
         _canais = canais;
         _formas = formas;
+        _bugsAbertosCount = bugsAbertos;
         _isLoading = false;
       });
     }
@@ -564,6 +571,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     ),
                                   ),
                                 );
+                              },
+                            ),
+                            Divider(height: 1, color: context.appBorder),
+                            ListTile(
+                              key: const Key('btn_config_relatar_bug'),
+                              leading: CircleAvatar(
+                                backgroundColor: context.appTint(AppColors.danger),
+                                child: const Icon(Icons.bug_report_rounded, color: AppColors.danger),
+                              ),
+                              title: Row(
+                                children: [
+                                  const Expanded(
+                                    child: Text(
+                                      'Relatar Bugs & Diário de Testes',
+                                      style: TextStyle(fontWeight: FontWeight.w700),
+                                    ),
+                                  ),
+                                  if (_bugsAbertosCount > 0)
+                                    AppStatusBadge(
+                                      label: '$_bugsAbertosCount aberto(s)',
+                                      color: AppColors.danger,
+                                      compact: true,
+                                    ),
+                                ],
+                              ),
+                              subtitle: Text(
+                                'Anote erros encontrados durante o uso com print e exporte para os próximos testes',
+                                style: TextStyle(fontSize: 12, color: context.appTextSecondary),
+                              ),
+                              trailing: const Icon(Icons.chevron_right_rounded),
+                              onTap: () async {
+                                await Navigator.push(
+                                  context,
+                                  MaterialPageRoute(builder: (_) => const BugReportScreen()),
+                                );
+                                await _carregar();
                               },
                             ),
                           ],

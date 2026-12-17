@@ -34,37 +34,47 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
     final hasLinkedInsumos = _insumosAdicionados.any(
       (i) => i.insumoId != null && i.quantidade > 0,
     );
+    final insumosSnapshot = _insumosAdicionados.where((i) => i.quantidade > 0).map((i) {
+      final match = _insumosEstoque.where((e) => e['id']?.toString() == i.insumoId);
+      final categoria = match.isNotEmpty
+          ? (match.first['categoria'] ?? 'ACESSORIO').toString().trim().toUpperCase()
+          : 'ACESSORIO';
+      return <String, dynamic>{
+        'insumoId': i.insumoId,
+        'nome': i.nome,
+        'quantidade': i.quantidade,
+        'custoUnitario': i.custoUnitario,
+        'categoria': categoria,
+      };
+    }).toList();
+    final hasAccessoryInsumos = insumosSnapshot.any(InsumoCatalogService.isCatalogAccessory);
     bool darBaixaEstoque = hasLinkedFilaments || hasLinkedInsumos;
+    bool permitirCascata = true;
+    bool isSaving = false;
 
     Map<String, double> calcularBaixaFilamentos(int qtdEstoque) {
-      final fator = qtdEstoque > 0 ? (qtdEstoque / calc.quantidadePecasNaMesa) : 1.0;
-      final Map<String, double> mapa = {};
-      bool purgaAplicada = false;
-      for (final f in _filamentosSlots) {
-        if (f.filamentoId != null && !f.filamentoId!.startsWith('manual_')) {
-          double pesoSlot = f.pesoGramas;
-          if (!purgaAplicada && pesoPurgaMesa > 0) {
-            pesoSlot += pesoPurgaMesa;
-            purgaAplicada = true;
-          }
-          final desconto = pesoSlot * fator;
-          if (desconto > 0) {
-            mapa[f.filamentoId!] = (mapa[f.filamentoId!] ?? 0.0) + desconto;
-          }
-        }
-      }
-      return mapa;
+      if (qtdEstoque <= 0) return {};
+      final fator = qtdEstoque / calc.quantidadePecasNaMesa;
+      final slotsVinculados = _filamentosSlots
+          .where((f) => f.filamentoId != null && !f.filamentoId!.startsWith('manual_'))
+          .map((f) => (filamentoId: f.filamentoId!, pesoMesa: f.pesoGramas))
+          .toList();
+      return DbHelper.distribuirBaixaFilamentosComPurga(
+        slotsVinculados: slotsVinculados,
+        pesoPurgaMesa: pesoPurgaMesa,
+        fatorMultiplicador: fator,
+      );
     }
 
     Map<String, int> calcularBaixaInsumos(int qtdEstoque) {
-      final fator = qtdEstoque > 0 ? (qtdEstoque / calc.quantidadePecasNaMesa) : 1.0;
+      if (qtdEstoque <= 0) return {};
+      final fator = qtdEstoque / calc.quantidadePecasNaMesa;
       final Map<String, int> mapa = {};
       for (final ins in _insumosAdicionados) {
         if (ins.insumoId != null && ins.quantidade > 0) {
-          final qtdIns = (ins.quantidade * fator).round();
-          if (qtdIns > 0) {
-            mapa[ins.insumoId!] = (mapa[ins.insumoId!] ?? 0) + qtdIns;
-          }
+          final rounded = (ins.quantidade * fator).round();
+          final qtdIns = rounded > 0 ? rounded : 1;
+          mapa[ins.insumoId!] = (mapa[ins.insumoId!] ?? 0) + qtdIns;
         }
       }
       return mapa;
@@ -74,10 +84,16 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDlgState) {
-          final qtdDigitada = (int.tryParse(estoqueProntoCtrl.text.trim()) ?? 0).clamp(0, 999999);
+          final qtdDigitada = NumberParser.parseInt(estoqueProntoCtrl.text, 0).clamp(0, 999999);
           final baixaFils = calcularBaixaFilamentos(qtdDigitada);
           final baixaIns = calcularBaixaInsumos(qtdDigitada);
           final totalGramasBaixa = baixaFils.values.fold<double>(0.0, (s, g) => s + g);
+          final planFils = DbHelper.planFilamentDeduction(
+            demandaPorFilamentoId: baixaFils,
+            filamentosEstoque: _filamentosEstoque,
+            permitirCascataMesmaCor: permitirCascata,
+          );
+          final usaCascata = planFils.lancamentos.any((l) => l.isCascata);
 
           return AlertDialog(
             title: const Text('Salvar no Catálogo de Produtos'),
@@ -101,6 +117,46 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
                         ? 'Preço Unitário Sugerido (${calc.quantidadePecasNaMesa} na mesa): ${_currencyFormat.format(precoEfetivo)}'
                         : 'Preço Sugerido: ${_currencyFormat.format(precoEfetivo)}',
                     style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    key: const Key('badge_destino_categoria_catalogo'),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: context.appTint(
+                        hasAccessoryInsumos ? AppColors.purple : AppColors.primary,
+                        lightAlpha: 0.09,
+                        darkAlpha: 0.20,
+                      ),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: context.appTintBorder(
+                          hasAccessoryInsumos ? AppColors.purple : AppColors.primary,
+                        ),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          hasAccessoryInsumos ? Icons.workspaces_rounded : Icons.view_in_ar_outlined,
+                          size: 16,
+                          color: hasAccessoryInsumos ? AppColors.purple : context.appPrimary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            hasAccessoryInsumos
+                                ? 'Será salvo em Conjuntos (peça + insumo acessório)'
+                                : 'Será salvo em Peças',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: context.appTextPrimary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                   const SizedBox(height: 12),
                   TextFormField(
@@ -156,36 +212,91 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
                                 style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                               ),
                               subtitle: Text(
-                                darBaixaEstoque
-                                    ? (totalGramasBaixa > 0
-                                        ? 'Total a abater: -${totalGramasBaixa.toStringAsFixed(2)}g'
-                                        : 'Será descontado do saldo em estoque')
-                                    : 'Nenhum material será descontado do estoque agora.',
+                                qtdDigitada <= 0
+                                    ? 'Com estoque pronto em 0 un, nenhum material será descontado agora.'
+                                    : (darBaixaEstoque
+                                        ? (totalGramasBaixa > 0
+                                            ? 'Total a abater: -${totalGramasBaixa.toStringAsFixed(2)}g'
+                                            : 'Será descontado do saldo em estoque')
+                                        : 'Nenhum material será descontado do estoque agora.'),
                                 style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
                               ),
                             ),
                           ),
                           if (darBaixaEstoque && baixaFils.isNotEmpty) ...[
                             const SizedBox(height: 4),
-                            for (final entry in baixaFils.entries)
-                              Builder(
-                                builder: (_) {
-                                  final match = _filamentosEstoque.where((f) => f['id'] == entry.key);
-                                  final fil = match.isNotEmpty ? match.first : null;
-                                  final nomeFil = fil != null
-                                      ? '${fil['marca']} - ${fil['corNome']}'
-                                      : 'Filamento';
-                                  final saldoAtual = (fil?['pesoAtualGramas'] as num?)?.toDouble() ?? 0.0;
-                                  final saldoDepois = (saldoAtual - entry.value).clamp(0.0, 999999.0);
-                                  return Padding(
-                                    padding: const EdgeInsets.only(left: 10, top: 2),
-                                    child: Text(
-                                      '• $nomeFil: -${entry.value.toStringAsFixed(2)}g (restará ${saldoDepois.toStringAsFixed(2)}g)',
-                                      style: TextStyle(fontSize: 11.5, color: context.appTextPrimary),
-                                    ),
-                                  );
-                                },
+                            for (final item in planFils.lancamentos)
+                              Padding(
+                                padding: const EdgeInsets.only(left: 10, top: 2),
+                                child: Text(
+                                  '• ${item.label}${item.isCascata ? ' [2º carretel]' : ''}: '
+                                  '-${item.descontar.toStringAsFixed(2)}g '
+                                  '(restará ${item.saldoDepois.toStringAsFixed(2)}g)',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: item.isCascata ? AppColors.info : context.appTextPrimary,
+                                    fontWeight: item.isCascata ? FontWeight.w700 : FontWeight.normal,
+                                  ),
+                                ),
                               ),
+                            if (usaCascata || planFils.insuficientes.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Material(
+                                type: MaterialType.transparency,
+                                child: CheckboxListTile(
+                                  key: const Key('chk_cascata_filamento_catalogo'),
+                                  value: permitirCascata,
+                                  onChanged: (v) => setDlgState(() => permitirCascata = v ?? true),
+                                  contentPadding: const EdgeInsets.only(left: 6),
+                                  dense: true,
+                                  controlAffinity: ListTileControlAffinity.leading,
+                                  title: const Text(
+                                    'Usar outros carretéis iguais (cascata) se o principal acabar',
+                                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (planFils.insuficientes.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Container(
+                                key: const Key('banner_alerta_saldo_filamento_catalogo'),
+                                padding: const EdgeInsets.all(9),
+                                decoration: BoxDecoration(
+                                  color: context.appTint(AppColors.danger, lightAlpha: 0.10, darkAlpha: 0.22),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: context.appTintBorder(AppColors.danger)),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Row(
+                                      children: [
+                                        Icon(Icons.warning_amber_rounded, size: 15, color: AppColors.danger),
+                                        SizedBox(width: 6),
+                                        Expanded(
+                                          child: Text(
+                                            'Saldo de filamento insuficiente!',
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: AppColors.danger,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 3),
+                                    for (final inf in planFils.insuficientes)
+                                      Text(
+                                        '• ${inf.label}: faltam ${inf.faltante.toStringAsFixed(2)}g '
+                                        '(disp.: ${inf.disponivel.toStringAsFixed(2)}g de ${inf.solicitado.toStringAsFixed(2)}g)',
+                                        style: TextStyle(fontSize: 11, color: context.appTextPrimary),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ],
                           if (darBaixaEstoque && baixaIns.isNotEmpty) ...[
                             const SizedBox(height: 4),
@@ -223,17 +334,21 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
               TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
               ElevatedButton(
                 key: const Key('btn_confirmar_salvar_catalogo'),
-                onPressed: () async {
-                  final nomeFinal = nomeProdCtrl.text.trim().isEmpty
-                      ? (_nomeItemController.text.trim().isEmpty
-                          ? 'Produto 3D'
-                          : _nomeItemController.text.trim())
-                      : nomeProdCtrl.text.trim();
-                  if (nomeFinal != _nomeItemController.text.trim()) {
-                    _nomeItemController.text = nomeFinal;
-                  }
-                  final estoqueSalvo =
-                      (int.tryParse(estoqueProntoCtrl.text.trim()) ?? 0).clamp(0, 999999);
+                onPressed: isSaving
+                    ? null
+                    : () async {
+                        setDlgState(() => isSaving = true);
+                        try {
+                          final nomeFinal = nomeProdCtrl.text.trim().isEmpty
+                              ? (_nomeItemController.text.trim().isEmpty
+                                  ? 'Produto 3D'
+                                  : _nomeItemController.text.trim())
+                              : nomeProdCtrl.text.trim();
+                          if (nomeFinal != _nomeItemController.text.trim()) {
+                            _nomeItemController.text = nomeFinal;
+                          }
+                          final estoqueSalvo =
+                              NumberParser.parseInt(estoqueProntoCtrl.text, 0).clamp(0, 999999);
 
                   final canal = _canaisVenda.firstWhere(
                     (c) => c['id'] == _canalVendaSelecionadoId,
@@ -254,8 +369,11 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
                     'custoBaseUnitario': calc.custoUnitarioComFalha,
                     'custoBaseTotal': calc.custoComMargemFalha,
                     'margemLucro': _margemLucro,
+                    'margemLucroInsumos': _margemLucroInsumos,
                     'taxaFalha': _taxaFalha,
                     'modoArredondamento': _modoArredondamento.name,
+                    'hasAccessoryInsumo': hasAccessoryInsumos,
+                    if (insumosSnapshot.isNotEmpty) 'insumosSnapshot': insumosSnapshot,
                     'filamentosSnapshot': _filamentosSlots
                         .map((f) => {
                               'filamentoId': f.filamentoId,
@@ -307,15 +425,17 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
                   }
 
                   double totalBaixadoGramas = 0.0;
+                  double totalFaltanteGramas = 0.0;
                   int totalBaixadoInsumos = 0;
                   if (darBaixaEstoque) {
                     final mapaFils = calcularBaixaFilamentos(estoqueSalvo);
-                    for (final entry in mapaFils.entries) {
-                      await DbHelper.darBaixaEstoqueFilamento(
-                        filamentoId: entry.key,
-                        pesoGramas: entry.value,
+                    if (mapaFils.isNotEmpty) {
+                      final resFils = await DbHelper.darBaixaEstoqueFilamentosComCascata(
+                        demandaPorFilamentoId: mapaFils,
+                        permitirCascataMesmaCor: permitirCascata,
                       );
-                      totalBaixadoGramas += entry.value;
+                      totalBaixadoGramas = resFils.totalDescontado;
+                      totalFaltanteGramas = resFils.totalFaltante;
                     }
                     final mapaIns = calcularBaixaInsumos(estoqueSalvo);
                     for (final entry in mapaIns.entries) {
@@ -348,13 +468,23 @@ extension _PricingSaveAndExportActions on _PricingCalculatorScreenState {
                             : totalBaixadoInsumos > 0
                                 ? ' (-$totalBaixadoInsumos insumo(s) baixados do estoque)'
                                 : '';
+                    final avisoFalta = totalFaltanteGramas > 0.009
+                        ? ' Atenção: faltaram ${totalFaltanteGramas.toStringAsFixed(2)}g no estoque.'
+                        : '';
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
-                        content: Text('Produto "$nomeFinal" salvo no Catálogo$detalheBaixa!'),
-                        backgroundColor: const Color(0xFF10B981),
+                        content: Text(
+                          '${hasAccessoryInsumos ? 'Conjunto "$nomeFinal" salvo em Conjuntos no Catálogo' : 'Produto "$nomeFinal" salvo no Catálogo'}$detalheBaixa!$avisoFalta',
+                        ),
+                        backgroundColor: totalFaltanteGramas > 0.009
+                            ? AppColors.warningDark
+                            : const Color(0xFF10B981),
                       ),
                     );
                   }
+                        } finally {
+                          if (ctx.mounted) setDlgState(() => isSaving = false);
+                        }
                 },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF4F46E5),

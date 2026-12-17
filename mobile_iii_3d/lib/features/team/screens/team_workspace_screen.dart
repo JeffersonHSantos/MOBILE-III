@@ -358,7 +358,7 @@ class _TeamWorkspaceScreenState extends State<TeamWorkspaceScreen> {
                                         const SizedBox(width: 10),
                                         Expanded(
                                           child: Text(
-                                            'Você está em uma conta local/offline. Entre com E-mail/Senha, Google ou GitHub para sincronizar na nuvem e compartilhar seu estúdio em tempo real.',
+                                            'Você está em uma conta local/offline. Entre com E-mail/Senha ou Google para sincronizar na nuvem e compartilhar seu estúdio em tempo real.',
                                             style: TextStyle(
                                               fontSize: 12.5,
                                               color: context.appTextPrimary,

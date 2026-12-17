@@ -14,7 +14,7 @@ void main() {
     expect(find.text('Bem-vindo de volta'), findsOneWidget);
     expect(find.text('Entrar'), findsOneWidget);
     expect(find.text('Google'), findsOneWidget);
-    expect(find.text('Apple'), findsOneWidget);
-    expect(find.text('GitHub'), findsOneWidget);
+    expect(find.text('Apple'), findsNothing);
+    expect(find.text('GitHub'), findsNothing);
   });
 }

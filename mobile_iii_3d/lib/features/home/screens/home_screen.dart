@@ -656,9 +656,14 @@ class _DashboardViewState extends State<_DashboardView> {
     }
 
     double entradas = 0.0;
+    int movsPendentesEntrada = 0;
     for (final m in movs) {
-      if ((m['tipo'] ?? '').toString() == 'ENTRADA') {
+      final isEntrada = (m['tipo'] ?? '').toString() == 'ENTRADA';
+      final isPendente = (m['status'] ?? 'PAGO').toString().toUpperCase() == 'PENDENTE';
+      if (isEntrada && !isPendente) {
         entradas += (m['valor'] as num?)?.toDouble() ?? 0.0;
+      } else if (isEntrada && isPendente) {
+        movsPendentesEntrada++;
       }
     }
 
@@ -678,10 +683,11 @@ class _DashboardViewState extends State<_DashboardView> {
         _orcamentosVencendoEmBreve = CommercialToolsService.expiringSoonQuotes(vendas, withinDays: 2).length;
         _aprovadosAguardandoAcao = vendas.where(OrderWorkflowService.isAguardandoEncaminhamento).length;
         _pagamentosPendentes = vendas
-            .where((v) =>
-                OrderWorkflowService.statusOrcamento(v) == 'APROVADO' &&
-                OrderWorkflowService.statusPagamento(v) != 'PAGO')
-            .length;
+                .where((v) =>
+                    OrderWorkflowService.statusOrcamento(v) == 'APROVADO' &&
+                    OrderWorkflowService.statusPagamento(v) != 'PAGO')
+                .length +
+            movsPendentesEntrada;
         _filaProducao = prod
             .where((p) => p['status'] == 'AGUARDANDO_IMPRESSAO' || p['status'] == 'IMPRIMINDO')
             .length;

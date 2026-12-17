@@ -10,15 +10,26 @@ import '../../../database/db_helper.dart';
 import '../../../services/bundle_service.dart';
 import '../../../services/cloud_sync_service.dart';
 import '../../../services/image_paste_service.dart';
+import '../../../services/insumo_catalog_service.dart';
 import '../../../services/order_workflow_service.dart';
 import '../../../services/public_quote_service.dart';
 import '../../../services/quote_export_service.dart';
 import '../../../services/slicer_parser_service.dart';
+import '../../../utils/number_parser.dart';
 import '../../../widgets/app_ui.dart';
 import '../../../widgets/barcode_scanner_modal.dart';
 import '../../../widgets/project_photo_picker.dart';
 import '../../pricing/screens/pricing_calculator_screen.dart';
 import 'bundle_builder_screen.dart';
+
+part 'products_insumo_part.dart';
+
+class _CatalogEntry {
+  final bool isInsumo;
+  final Map<String, dynamic> data;
+
+  const _CatalogEntry({required this.isInsumo, required this.data});
+}
 
 class ProductsScreen extends StatefulWidget {
   const ProductsScreen({super.key});
@@ -31,13 +42,19 @@ class _ProductsScreenState extends State<ProductsScreen> {
   final _currencyFormat = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
   final _buscaCtrl = TextEditingController();
   List<Map<String, dynamic>> _produtos = [];
+  List<Map<String, dynamic>> _todosInsumos = [];
+  List<Map<String, dynamic>> _insumosAcessorios = [];
+  List<Map<String, dynamic>> _produtoFilamentos = [];
+  List<Map<String, dynamic>> _produtoInsumos = [];
   List<Map<String, dynamic>> _vendas = [];
+  List<Map<String, dynamic>> _clientes = [];
   String _busca = '';
-  String _filtroTipo = 'TODOS'; // TODOS | PECAS | CONJUNTOS
+  String _filtroTipo = 'TODOS'; // TODOS | PECAS | CONJUNTOS | INSUMOS
   String _filtroEstoque = 'TODOS'; // TODOS | EM_ESTOQUE | SEM_ESTOQUE | COM_3MF | COM_PEDIDO
   String _ordenacao = 'ESTOQUE_PRIMEIRO'; // ESTOQUE_PRIMEIRO | MENOR_PRECO | MAIOR_PRECO | NOME_AZ
   int _validadePadraoDias = 15;
   bool _isLoading = true;
+  bool _ignorarProximoCloudSync = false;
 
   @override
   void initState() {
@@ -54,22 +71,58 @@ class _ProductsScreenState extends State<ProductsScreen> {
   }
 
   void _onCloudSync() {
+    if (_ignorarProximoCloudSync) return;
     if (mounted) _carregarProdutos(silent: true);
+  }
+
+  void _notificarMudancaGlobal() {
+    _ignorarProximoCloudSync = true;
+    try {
+      CloudSyncService.dataVersion.value++;
+    } finally {
+      _ignorarProximoCloudSync = false;
+    }
   }
 
   Future<void> _carregarProdutos({bool silent = false}) async {
     if (!silent) setState(() => _isLoading = true);
     final validadeDias = await DbHelper.getValidadeOrcamentoPadraoDias();
     final list = await DbHelper.getAll('produtos');
+    final allInsumos = await DbHelper.getAll('insumos');
+    final prodFilamentos = await DbHelper.getAll('produto_filamentos');
+    final prodInsumos = await DbHelper.getAll('produto_insumos');
     final vendas = await DbHelper.getAll('vendas');
+    final clientes = await DbHelper.getAll('clientes');
+    final acessorios = allInsumos.where(InsumoCatalogService.isCatalogAccessory).toList();
     if (mounted) {
       setState(() {
         _validadePadraoDias = validadeDias;
         _produtos = list;
+        _todosInsumos = allInsumos;
+        _insumosAcessorios = acessorios;
+        _produtoFilamentos = prodFilamentos;
+        _produtoInsumos = prodInsumos;
         _vendas = vendas;
+        _clientes = clientes;
         _isLoading = false;
       });
     }
+  }
+
+  bool _isAssembledConjunto(Map<String, dynamic> produto) {
+    return BundleService.isAssembledWithAccessory(
+      produto,
+      allProdutoInsumos: _produtoInsumos,
+      allInsumos: _todosInsumos,
+    );
+  }
+
+  bool _isConjunto(Map<String, dynamic> produto) {
+    return BundleService.isConjuntoCatalogEntry(
+      produto,
+      allProdutoInsumos: _produtoInsumos,
+      allInsumos: _todosInsumos,
+    );
   }
 
   List<Map<String, dynamic>> _pedidosAprovadosAguardandoProduto(Map<String, dynamic> produto) {
@@ -88,7 +141,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
     Map<String, dynamic> produto,
     List<Map<String, dynamic>> pedidos,
   ) async {
-    final estoque = OrderWorkflowService.getAvailableStock(produto, _produtos);
+    final estoque = OrderWorkflowService.getAvailableStock(produto, _produtos, allInsumos: _todosInsumos);
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -341,25 +394,18 @@ class _ProductsScreenState extends State<ProductsScreen> {
 
     final hasReceita = receitaFilamentos.isNotEmpty || receitaInsumos.isNotEmpty;
     bool darBaixaFilamentos = hasReceita;
+    bool permitirCascata = true;
+    bool isSaving = false;
     final qtdCtrl = TextEditingController(text: pecasMesa > 1 ? pecasMesa.toString() : '1');
 
     Map<String, double> calcBaixaFils(int qtd) {
       if (qtd <= 0) return {};
       final fator = qtd / pecasMesa;
-      final Map<String, double> out = {};
-      bool purgaAplicada = false;
-      for (final r in receitaFilamentos) {
-        double pesoSlot = r.pesoMesa;
-        if (!purgaAplicada && pesoPurgaMesa > 0) {
-          pesoSlot += pesoPurgaMesa;
-          purgaAplicada = true;
-        }
-        final desconto = pesoSlot * fator;
-        if (desconto > 0) {
-          out[r.filamentoId] = (out[r.filamentoId] ?? 0.0) + desconto;
-        }
-      }
-      return out;
+      return DbHelper.distribuirBaixaFilamentosComPurga(
+        slotsVinculados: receitaFilamentos,
+        pesoPurgaMesa: pesoPurgaMesa,
+        fatorMultiplicador: fator,
+      );
     }
 
     Map<String, int> calcBaixaIns(int qtd) {
@@ -367,10 +413,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
       final fator = qtd / pecasMesa;
       final Map<String, int> out = {};
       for (final r in receitaInsumos) {
-        final q = (r.qtdMesa * fator).round();
-        if (q > 0) {
-          out[r.insumoId] = (out[r.insumoId] ?? 0) + q;
-        }
+        final rounded = (r.qtdMesa * fator).round();
+        final q = rounded > 0 ? rounded : 1;
+        out[r.insumoId] = (out[r.insumoId] ?? 0) + q;
       }
       return out;
     }
@@ -379,10 +424,16 @@ class _ProductsScreenState extends State<ProductsScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDlgState) {
-          final qtdAtual = int.tryParse(qtdCtrl.text.trim()) ?? 0;
+          final qtdAtual = NumberParser.parseInt(qtdCtrl.text, 0).clamp(0, 999999);
           final mapaFils = calcBaixaFils(qtdAtual);
           final mapaIns = calcBaixaIns(qtdAtual);
           final totalG = mapaFils.values.fold<double>(0.0, (s, g) => s + g);
+          final planFils = DbHelper.planFilamentDeduction(
+            demandaPorFilamentoId: mapaFils,
+            filamentosEstoque: allFils,
+            permitirCascataMesmaCor: permitirCascata,
+          );
+          final usaCascata = planFils.lancamentos.any((l) => l.isCascata);
 
           return AlertDialog(
             title: Text('Dar Entrada • ${produto['nome'] ?? 'Produto'}'),
@@ -444,9 +495,13 @@ class _ProductsScreenState extends State<ProductsScreen> {
                               contentPadding: EdgeInsets.zero,
                               dense: true,
                               controlAffinity: ListTileControlAffinity.leading,
-                              title: const Text(
-                                'Dar baixa proporcional nos filamentos do estoque',
-                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                              title: Text(
+                                receitaInsumos.isNotEmpty && receitaFilamentos.isNotEmpty
+                                    ? 'Dar baixa proporcional nos filamentos e insumos do estoque'
+                                    : receitaInsumos.isNotEmpty
+                                        ? 'Dar baixa proporcional nos insumos do estoque'
+                                        : 'Dar baixa proporcional nos filamentos do estoque',
+                                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                               ),
                               subtitle: Text(
                                 darBaixaFilamentos && totalG > 0
@@ -456,24 +511,80 @@ class _ProductsScreenState extends State<ProductsScreen> {
                               ),
                             ),
                           ),
-                          if (darBaixaFilamentos && mapaFils.isNotEmpty)
-                            for (final entry in mapaFils.entries)
-                              Builder(
-                                builder: (_) {
-                                  final m = allFils.where((f) => f['id'] == entry.key);
-                                  final f = m.isNotEmpty ? m.first : null;
-                                  final label = f != null
-                                      ? '${f['marca']} - ${f['corNome']}'
-                                      : 'Filamento';
-                                  return Padding(
-                                    padding: const EdgeInsets.only(left: 10, top: 2),
-                                    child: Text(
-                                      '• $label: -${entry.value.toStringAsFixed(2)}g',
-                                      style: const TextStyle(fontSize: 11.5),
-                                    ),
-                                  );
-                                },
+                          if (darBaixaFilamentos && mapaFils.isNotEmpty) ...[
+                            for (final item in planFils.lancamentos)
+                              Padding(
+                                padding: const EdgeInsets.only(left: 10, top: 2),
+                                child: Text(
+                                  '• ${item.label}${item.isCascata ? ' [2º carretel]' : ''}: '
+                                  '-${item.descontar.toStringAsFixed(2)}g '
+                                  '(restará ${item.saldoDepois.toStringAsFixed(2)}g)',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: item.isCascata ? AppColors.info : context.appTextPrimary,
+                                    fontWeight: item.isCascata ? FontWeight.w700 : FontWeight.normal,
+                                  ),
+                                ),
                               ),
+                            if (usaCascata || planFils.insuficientes.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Material(
+                                type: MaterialType.transparency,
+                                child: CheckboxListTile(
+                                  key: const Key('chk_cascata_filamento_entrada'),
+                                  value: permitirCascata,
+                                  onChanged: (v) => setDlgState(() => permitirCascata = v ?? true),
+                                  contentPadding: const EdgeInsets.only(left: 6),
+                                  dense: true,
+                                  controlAffinity: ListTileControlAffinity.leading,
+                                  title: const Text(
+                                    'Usar outros carretéis iguais (cascata) se o principal acabar',
+                                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (planFils.insuficientes.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Container(
+                                key: const Key('banner_alerta_saldo_filamento_entrada'),
+                                padding: const EdgeInsets.all(9),
+                                decoration: BoxDecoration(
+                                  color: context.appTint(AppColors.danger, lightAlpha: 0.10, darkAlpha: 0.22),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: context.appTintBorder(AppColors.danger)),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Row(
+                                      children: [
+                                        Icon(Icons.warning_amber_rounded, size: 15, color: AppColors.danger),
+                                        SizedBox(width: 6),
+                                        Expanded(
+                                          child: Text(
+                                            'Saldo de filamento insuficiente!',
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: AppColors.danger,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 3),
+                                    for (final inf in planFils.insuficientes)
+                                      Text(
+                                        '• ${inf.label}: faltam ${inf.faltante.toStringAsFixed(2)}g '
+                                        '(disp.: ${inf.disponivel.toStringAsFixed(2)}g de ${inf.solicitado.toStringAsFixed(2)}g)',
+                                        style: TextStyle(fontSize: 11, color: context.appTextPrimary),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ],
                           if (darBaixaFilamentos && mapaIns.isNotEmpty)
                             for (final entry in mapaIns.entries)
                               Builder(
@@ -503,42 +614,64 @@ class _ProductsScreenState extends State<ProductsScreen> {
               ),
               ElevatedButton.icon(
                 key: const Key('btn_confirmar_entrada_catalogo'),
-                onPressed: () async {
-                  final qtd = int.tryParse(qtdCtrl.text.trim()) ?? 0;
-                  if (qtd <= 0) return;
-                  await _ajustarEstoquePronto(produto, qtd);
-                  double totalBaixado = 0.0;
-                  if (darBaixaFilamentos) {
-                    for (final entry in calcBaixaFils(qtd).entries) {
-                      await DbHelper.darBaixaEstoqueFilamento(
-                        filamentoId: entry.key,
-                        pesoGramas: entry.value,
-                      );
-                      totalBaixado += entry.value;
-                    }
-                    for (final entry in calcBaixaIns(qtd).entries) {
-                      await DbHelper.darBaixaEstoqueInsumo(
-                        insumoId: entry.key,
-                        quantidade: entry.value,
-                      );
-                    }
-                    CloudSyncService.dataVersion.value++;
-                  }
-                  if (!ctx.mounted) return;
-                  Navigator.pop(ctx);
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          totalBaixado > 0
-                              ? '+$qtd un adicionadas a "${produto['nome']}" (-${totalBaixado.toStringAsFixed(2)}g de filamento)! '
-                              : '+$qtd un adicionadas ao estoque de "${produto['nome']}"!',
-                        ),
-                        backgroundColor: const Color(0xFF16A34A),
-                      ),
-                    );
-                  }
-                },
+                onPressed: isSaving
+                    ? null
+                    : () async {
+                        final qtd = NumberParser.parseInt(qtdCtrl.text, 0).clamp(0, 999999);
+                        if (qtd <= 0) return;
+                        setDlgState(() => isSaving = true);
+                        try {
+                          double totalBaixado = 0.0;
+                          double totalFaltante = 0.0;
+                          int totalInsumosBaixados = 0;
+                          if (darBaixaFilamentos) {
+                            final mapaFils = calcBaixaFils(qtd);
+                            if (mapaFils.isNotEmpty) {
+                              final resFils = await DbHelper.darBaixaEstoqueFilamentosComCascata(
+                                demandaPorFilamentoId: mapaFils,
+                                permitirCascataMesmaCor: permitirCascata,
+                              );
+                              totalBaixado = resFils.totalDescontado;
+                              totalFaltante = resFils.totalFaltante;
+                            }
+                            for (final entry in calcBaixaIns(qtd).entries) {
+                              await DbHelper.darBaixaEstoqueInsumo(
+                                insumoId: entry.key,
+                                quantidade: entry.value,
+                              );
+                              totalInsumosBaixados += entry.value;
+                            }
+                          }
+                          await _ajustarEstoquePronto(produto, qtd);
+                          CloudSyncService.dataVersion.value++;
+                          if (!ctx.mounted) return;
+                          Navigator.pop(ctx);
+                          if (mounted) {
+                            final detalheMat = totalBaixado > 0 && totalInsumosBaixados > 0
+                                ? ' (-${totalBaixado.toStringAsFixed(2)}g de filamento e -$totalInsumosBaixados insumo(s))'
+                                : totalBaixado > 0
+                                    ? ' (-${totalBaixado.toStringAsFixed(2)}g de filamento)'
+                                    : totalInsumosBaixados > 0
+                                        ? ' (-$totalInsumosBaixados insumo(s))'
+                                        : '';
+                            final avisoFalta = totalFaltante > 0.009
+                                ? ' Atenção: faltaram ${totalFaltante.toStringAsFixed(2)}g no estoque.'
+                                : '';
+                            ScaffoldMessenger.of(this.context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  '+$qtd un adicionadas ao estoque de "${produto['nome']}"$detalheMat!$avisoFalta',
+                                ),
+                                backgroundColor: totalFaltante > 0.009
+                                    ? AppColors.warningDark
+                                    : const Color(0xFF16A34A),
+                              ),
+                            );
+                          }
+                        } finally {
+                          if (ctx.mounted) setDlgState(() => isSaving = false);
+                        }
+                      },
                 icon: const Icon(Icons.add_box_rounded, size: 18),
                 label: const Text('Confirmar Entrada'),
                 style: ElevatedButton.styleFrom(
@@ -553,9 +686,208 @@ class _ProductsScreenState extends State<ProductsScreen> {
     );
   }
 
+  Widget _buildBaixaModeSelector({
+    required String selected,
+    required bool includeAvaria,
+    required ValueChanged<String> onSelected,
+  }) {
+    final opcoes = <(String, String, IconData, Color)>[
+      ('VENDA', 'Venda', Icons.point_of_sale_rounded, const Color(0xFF16A34A)),
+      ('USO_PROPRIO', 'Uso Próprio', Icons.person_outline_rounded, const Color(0xFF7C3AED)),
+      ('PRESENTE', 'Presente', Icons.card_giftcard_rounded, const Color(0xFFEC4899)),
+      if (includeAvaria) ('AVARIA', 'Avaria', Icons.warning_amber_rounded, AppColors.dangerDark),
+    ];
+
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final op in opcoes)
+          ChoiceChip(
+            key: Key('chip_baixa_${op.$1}'),
+            avatar: Icon(
+              op.$3,
+              size: 16,
+              color: selected == op.$1 ? Colors.white : op.$4,
+            ),
+            label: Text(
+              op.$2,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: selected == op.$1 ? Colors.white : context.appTextPrimary,
+              ),
+            ),
+            selected: selected == op.$1,
+            selectedColor: op.$4,
+            checkmarkColor: Colors.white,
+            onSelected: (_) => onSelected(op.$1),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildBaixaClienteField({
+    required TextEditingController controller,
+    required VoidCallback onChanged,
+  }) {
+    final clientesOrdenados = _clientes
+        .where((c) => (c['nome'] ?? '').toString().trim().isNotEmpty)
+        .toList()
+      ..sort((a, b) => (a['nome'] ?? '').toString().toLowerCase().compareTo(
+            (b['nome'] ?? '').toString().toLowerCase(),
+          ));
+
+    return TextFormField(
+      key: const Key('input_baixa_cliente'),
+      controller: controller,
+      textCapitalization: TextCapitalization.words,
+      decoration: InputDecoration(
+        labelText: 'Nome do Cliente (Opcional)',
+        hintText: 'Digite o nome ou escolha um cadastrado',
+        prefixIcon: const Icon(Icons.person_outline_rounded, size: 20),
+        suffixIcon: clientesOrdenados.isNotEmpty
+            ? PopupMenuButton<String>(
+                key: const Key('btn_escolher_cliente_baixa'),
+                tooltip: 'Escolher cliente cadastrado',
+                icon: const Icon(Icons.arrow_drop_down_circle_outlined, size: 20),
+                onSelected: (nome) {
+                  controller.text = nome;
+                  onChanged();
+                },
+                itemBuilder: (_) => clientesOrdenados
+                    .map(
+                      (c) => PopupMenuItem<String>(
+                        value: c['nome'].toString().trim(),
+                        child: Text(
+                          c['nome'].toString().trim(),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    )
+                    .toList(),
+              )
+            : null,
+      ),
+      onChanged: (_) => onChanged(),
+    );
+  }
+
+  Widget _buildBaixaPagamentoSelector({
+    required BuildContext dialogCtx,
+    required bool pagoAgora,
+    required double valorTotal,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'Situação do Pagamento',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: dialogCtx.appTextSecondary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Expanded(
+              child: ChoiceChip(
+                key: const Key('chip_baixa_pago'),
+                avatar: Icon(
+                  Icons.check_circle_rounded,
+                  size: 16,
+                  color: pagoAgora ? Colors.white : const Color(0xFF16A34A),
+                ),
+                label: Text(
+                  'Já Pagou',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: pagoAgora ? Colors.white : dialogCtx.appTextPrimary,
+                  ),
+                ),
+                selected: pagoAgora,
+                selectedColor: const Color(0xFF16A34A),
+                checkmarkColor: Colors.white,
+                onSelected: (_) => onChanged(true),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: ChoiceChip(
+                key: const Key('chip_baixa_pendente'),
+                avatar: Icon(
+                  Icons.schedule_rounded,
+                  size: 16,
+                  color: !pagoAgora ? Colors.white : AppColors.warningDark,
+                ),
+                label: Text(
+                  'Não Pagou',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: !pagoAgora ? Colors.white : dialogCtx.appTextPrimary,
+                  ),
+                ),
+                selected: !pagoAgora,
+                selectedColor: AppColors.warningDark,
+                checkmarkColor: Colors.white,
+                onSelected: (_) => onChanged(false),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: dialogCtx.appTint(
+              pagoAgora ? AppColors.success : AppColors.warningDark,
+              lightAlpha: 0.08,
+              darkAlpha: 0.16,
+            ),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: dialogCtx.appTintBorder(
+                pagoAgora ? AppColors.success : AppColors.warningDark,
+              ),
+            ),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                pagoAgora ? Icons.account_balance_wallet_outlined : Icons.hourglass_bottom_rounded,
+                size: 16,
+                color: pagoAgora ? AppColors.successDark : AppColors.warningDark,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  pagoAgora
+                      ? 'Entra imediatamente no Caixa (${_currencyFormat.format(valorTotal)}).'
+                      : 'Baixa o estoque agora e envia ${_currencyFormat.format(valorTotal)} para Financeiro → Pendentes de Pagamento (sem somar no caixa até o cliente pagar).',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: dialogCtx.appTextPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   Future<void> _abrirModalDarBaixa(Map<String, dynamic> produto) async {
     final estoqueAtual = (produto['estoqueProntoUnidades'] as num?)?.toInt() ?? 0;
     final precoSugerido = (produto['precoVendaSugerido'] as num?)?.toDouble() ?? 0.0;
+    final custoUnit = BundleService.extractProductCost(produto).custoUnitario;
 
     if (estoqueAtual <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -567,136 +899,250 @@ class _ProductsScreenState extends State<ProductsScreen> {
       return;
     }
 
-    String tipoBaixa = 'VENDA';
+    String tipoBaixa = 'VENDA'; // VENDA | USO_PROPRIO | PRESENTE | AVARIA
     final qtdCtrl = TextEditingController(text: '1');
     final valorUnitCtrl = TextEditingController(text: precoSugerido.toStringAsFixed(2));
+    final clienteCtrl = TextEditingController();
+    final obsCtrl = TextEditingController();
     String motivoAvaria = 'Defeito de impressão';
+    bool pagoAgora = true;
+    bool lancarCustoCaixa = custoUnit > 0;
+    bool isSaving = false;
 
     await showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setDlgState) => AlertDialog(
-          title: Text('Dar Baixa • ${produto['nome'] ?? 'Produto'}'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Disponível em prateleira: $estoqueAtual un',
-                  style: TextStyle(fontSize: 12, color: context.appTextSecondary),
-                ),
-                const SizedBox(height: 12),
-                SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(
-                      value: 'VENDA',
-                      icon: Icon(Icons.point_of_sale_rounded, size: 18),
-                      label: Text('Venda'),
+        builder: (context, setDlgState) {
+          final qtd = NumberParser.parseInt(qtdCtrl.text, 0);
+          final excedeSaldo = qtd > estoqueAtual;
+          final invalido = qtd <= 0 || excedeSaldo;
+          final rawUnitPreview = NumberParser.parseDouble(valorUnitCtrl.text, precoSugerido).clamp(0.0, 9999999.0);
+          final vendaTotalPreview = qtd > 0 ? double.parse((rawUnitPreview * qtd).toStringAsFixed(2)) : 0.0;
+          final custoTotal = qtd > 0 ? double.parse((custoUnit * qtd).toStringAsFixed(2)) : 0.0;
+
+          final Color confirmColor;
+          final String confirmLabel;
+          switch (tipoBaixa) {
+            case 'USO_PROPRIO':
+              confirmColor = const Color(0xFF7C3AED);
+              confirmLabel = 'Confirmar Uso Próprio';
+              break;
+            case 'PRESENTE':
+              confirmColor = const Color(0xFFEC4899);
+              confirmLabel = 'Confirmar Presente';
+              break;
+            case 'AVARIA':
+              confirmColor = AppColors.dangerDark;
+              confirmLabel = 'Registrar Avaria';
+              break;
+            default:
+              confirmColor = pagoAgora ? const Color(0xFF16A34A) : AppColors.warningDark;
+              confirmLabel = pagoAgora ? 'Confirmar Venda' : 'Registrar Pendente';
+          }
+
+          return AlertDialog(
+            key: Key('dialog_baixa_produto_${produto['id']}'),
+            title: Text('Dar Baixa • ${produto['nome'] ?? 'Produto'}'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Disponível em prateleira: $estoqueAtual un',
+                    style: TextStyle(fontSize: 12, color: context.appTextSecondary),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildBaixaModeSelector(
+                    selected: tipoBaixa,
+                    includeAvaria: true,
+                    onSelected: (novo) => setDlgState(() => tipoBaixa = novo),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    key: const Key('input_baixa_qtd'),
+                    controller: qtdCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: 'Quantidade',
+                      errorText: excedeSaldo
+                          ? 'Máximo disponível: $estoqueAtual un'
+                          : (qtd <= 0 ? 'Informe uma quantidade válida' : null),
                     ),
-                    ButtonSegment(
-                      value: 'AVARIA',
-                      icon: Icon(Icons.warning_amber_rounded, size: 18),
-                      label: Text('Avaria'),
+                    onChanged: (_) => setDlgState(() {}),
+                  ),
+                  const SizedBox(height: 10),
+                  if (tipoBaixa == 'VENDA') ...[
+                    TextFormField(
+                      key: const Key('input_baixa_valor_unit'),
+                      controller: valorUnitCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(
+                        labelText: 'Valor Unitário da Venda (R\$)',
+                        prefixText: 'R\$ ',
+                      ),
+                      onChanged: (_) => setDlgState(() {}),
+                    ),
+                    const SizedBox(height: 10),
+                    _buildBaixaClienteField(
+                      controller: clienteCtrl,
+                      onChanged: () => setDlgState(() {}),
+                    ),
+                    const SizedBox(height: 10),
+                    _buildBaixaPagamentoSelector(
+                      dialogCtx: context,
+                      pagoAgora: pagoAgora,
+                      valorTotal: vendaTotalPreview,
+                      onChanged: (v) => setDlgState(() => pagoAgora = v),
+                    ),
+                  ] else if (tipoBaixa == 'USO_PROPRIO' || tipoBaixa == 'PRESENTE') ...[
+                    TextFormField(
+                      key: const Key('input_baixa_obs'),
+                      controller: obsCtrl,
+                      decoration: InputDecoration(
+                        labelText: tipoBaixa == 'PRESENTE'
+                            ? 'Para quem / Observação (Opcional)'
+                            : 'Observação (Opcional)',
+                        hintText: tipoBaixa == 'PRESENTE'
+                            ? 'Ex: Presente p/ cliente, brinde...'
+                            : 'Ex: Uso pessoal / estúdio...',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    CheckboxListTile(
+                      key: const Key('chk_baixa_lancar_caixa'),
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      value: lancarCustoCaixa,
+                      activeColor: confirmColor,
+                      title: Text(
+                        tipoBaixa == 'PRESENTE'
+                            ? 'Lançar custo no Caixa (Presente / Brinde)'
+                            : 'Lançar custo no Caixa (Uso Próprio)',
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: Text(
+                        'Custo estimado: ${_currencyFormat.format(custoTotal)}',
+                        style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
+                      ),
+                      onChanged: (v) => setDlgState(() => lancarCustoCaixa = v ?? false),
+                    ),
+                  ] else ...[
+                    DropdownButtonFormField<String>(
+                      value: motivoAvaria,
+                      decoration: const InputDecoration(labelText: 'Motivo da Avaria / Perda'),
+                      items: const [
+                        DropdownMenuItem(value: 'Defeito de impressão', child: Text('Defeito de impressão')),
+                        DropdownMenuItem(value: 'Quebra / Queda', child: Text('Quebra / Queda')),
+                        DropdownMenuItem(value: 'Erro de acabamento', child: Text('Erro de acabamento')),
+                        DropdownMenuItem(value: 'Outro', child: Text('Outro')),
+                      ],
+                      onChanged: (v) => setDlgState(() => motivoAvaria = v ?? 'Defeito de impressão'),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Custo real da perda lançado no caixa: ${_currencyFormat.format(custoTotal)}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.danger,
+                      ),
                     ),
                   ],
-                  selected: {tipoBaixa},
-                  onSelectionChanged: (s) => setDlgState(() => tipoBaixa = s.first),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: qtdCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'Quantidade'),
-                ),
-                const SizedBox(height: 10),
-                if (tipoBaixa == 'VENDA')
-                  TextFormField(
-                    controller: valorUnitCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(labelText: 'Valor Unitário da Venda (R\$)'),
-                  )
-                else
-                  DropdownButtonFormField<String>(
-                    value: motivoAvaria,
-                    decoration: const InputDecoration(labelText: 'Motivo da Avaria / Perda'),
-                    items: const [
-                      DropdownMenuItem(value: 'Defeito de impressão', child: Text('Defeito de impressão')),
-                      DropdownMenuItem(value: 'Quebra / Queda', child: Text('Quebra / Queda')),
-                      DropdownMenuItem(value: 'Erro de acabamento', child: Text('Erro de acabamento')),
-                      DropdownMenuItem(value: 'Outro', child: Text('Outro')),
-                    ],
-                    onChanged: (v) => setDlgState(() => motivoAvaria = v ?? 'Defeito de impressão'),
-                  ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancelar'),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                final qtd = (int.tryParse(qtdCtrl.text.trim()) ?? 0).clamp(1, estoqueAtual);
-                final nomeProd = (produto['nome'] ?? 'Produto').toString();
-
-                if (tipoBaixa == 'VENDA') {
-                  final rawUnit = double.tryParse(valorUnitCtrl.text.replaceAll(',', '.')) ?? precoSugerido;
-                  final unit = rawUnit.clamp(0.0, 9999999.0);
-                  final total = unit * qtd;
-                  await _ajustarEstoquePronto(produto, -qtd);
-                  await DbHelper.insert('movimentacoes_caixa', {
-                    'tipo': 'ENTRADA',
-                    'categoria': 'VENDA',
-                    'referenciaId': produto['id'],
-                    'descricao': 'Venda Prateleira: ${qtd}x $nomeProd',
-                    'valor': total,
-                    'dataMovimentacao': DateTime.now().toIso8601String(),
-                    'status': 'PAGO',
-                  });
-                } else {
-                  final rawUnit = double.tryParse(valorUnitCtrl.text.replaceAll(',', '.')) ?? precoSugerido;
-                  final unit = rawUnit.clamp(0.0, 9999999.0);
-                  await DbHelper.registrarAvaria(
-                    tipoItem: 'PRODUTO',
-                    itemId: produto['id'],
-                    itemNome: nomeProd,
-                    quantidadePerdida: qtd.toDouble(),
-                    unidade: 'un',
-                    custoEstimadoPerda: unit * qtd,
-                    motivo: motivoAvaria,
-                  );
-                  await _carregarProdutos();
-                }
-
-                if (!ctx.mounted) return;
-                Navigator.pop(ctx);
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        tipoBaixa == 'VENDA'
-                            ? 'Baixa de venda registrada (${qtd}x $nomeProd) e lançada no caixa!'
-                            : 'Baixa por avaria registrada (${qtd}x $nomeProd)!',
-                      ),
-                      backgroundColor: tipoBaixa == 'VENDA'
-                          ? const Color(0xFF16A34A)
-                          : AppColors.dangerDark,
-                    ),
-                  );
-                }
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: tipoBaixa == 'VENDA'
-                    ? const Color(0xFF16A34A)
-                    : AppColors.dangerDark,
-                foregroundColor: Colors.white,
+                ],
               ),
-              child: Text(tipoBaixa == 'VENDA' ? 'Confirmar Venda' : 'Registrar Avaria'),
             ),
-          ],
-        ),
+            actions: [
+              TextButton(
+                onPressed: isSaving ? null : () => Navigator.pop(ctx),
+                child: const Text('Cancelar'),
+              ),
+              ElevatedButton(
+                key: const Key('btn_confirmar_baixa_catalogo'),
+                onPressed: (invalido || isSaving)
+                    ? null
+                    : () async {
+                        setDlgState(() => isSaving = true);
+                        try {
+                          final qtdFinal = qtd.clamp(1, estoqueAtual);
+                          final nomeProd = (produto['nome'] ?? 'Produto').toString();
+                          final obs = obsCtrl.text.trim();
+                          final obsSufixo = obs.isNotEmpty ? ' ($obs)' : '';
+                          final clienteNome = clienteCtrl.text.trim();
+                          final clienteSufixo = clienteNome.isNotEmpty ? ' • Cliente: $clienteNome' : '';
+
+                          if (tipoBaixa == 'VENDA') {
+                            final rawUnit = NumberParser.parseDouble(valorUnitCtrl.text, precoSugerido);
+                            final unit = rawUnit.clamp(0.0, 9999999.0);
+                            final total = double.parse((unit * qtdFinal).toStringAsFixed(2));
+                            await _ajustarEstoquePronto(produto, -qtdFinal);
+                            await DbHelper.insert('movimentacoes_caixa', {
+                              'tipo': 'ENTRADA',
+                              'categoria': 'VENDA',
+                              'referenciaId': produto['id'],
+                              'descricao': 'Venda Prateleira: ${qtdFinal}x $nomeProd$clienteSufixo',
+                              'valor': total,
+                              'dataMovimentacao': DateTime.now().toIso8601String(),
+                              'status': pagoAgora ? 'PAGO' : 'PENDENTE',
+                            });
+                          } else if (tipoBaixa == 'USO_PROPRIO' || tipoBaixa == 'PRESENTE') {
+                            await _ajustarEstoquePronto(produto, -qtdFinal);
+                            final valorCusto = double.parse((custoUnit * qtdFinal).toStringAsFixed(2));
+                            if (lancarCustoCaixa && valorCusto > 0) {
+                              final rotulo = tipoBaixa == 'PRESENTE' ? 'Presente / Brinde' : 'Uso Próprio';
+                              await DbHelper.insert('movimentacoes_caixa', {
+                                'tipo': 'SAIDA_DESPESA',
+                                'categoria': tipoBaixa,
+                                'referenciaId': produto['id'],
+                                'descricao': '$rotulo: ${qtdFinal}x $nomeProd$obsSufixo',
+                                'valor': valorCusto,
+                                'dataMovimentacao': DateTime.now().toIso8601String(),
+                                'status': 'PAGO',
+                              });
+                            }
+                          } else {
+                            final perdaCustoReal = double.parse((custoUnit * qtdFinal).toStringAsFixed(2));
+                            await DbHelper.registrarAvaria(
+                              tipoItem: 'PRODUTO',
+                              itemId: produto['id'],
+                              itemNome: nomeProd,
+                              quantidadePerdida: qtdFinal.toDouble(),
+                              unidade: 'un',
+                              custoEstimadoPerda: perdaCustoReal,
+                              motivo: motivoAvaria,
+                            );
+                            await _carregarProdutos();
+                          }
+
+                          CloudSyncService.dataVersion.value++;
+                          if (!ctx.mounted) return;
+                          Navigator.pop(ctx);
+                          if (mounted) {
+                            final msg = switch (tipoBaixa) {
+                              'VENDA' => pagoAgora
+                                  ? 'Baixa de venda registrada (${qtdFinal}x $nomeProd) e lançada no caixa!'
+                                  : 'Baixa registrada (${qtdFinal}x $nomeProd) em Financeiro → Pendentes de Pagamento!',
+                              'USO_PROPRIO' => 'Baixa de Uso Próprio registrada (${qtdFinal}x $nomeProd)!',
+                              'PRESENTE' => 'Baixa de Presente registrada (${qtdFinal}x $nomeProd)!',
+                              _ => 'Baixa por avaria registrada (${qtdFinal}x $nomeProd)!',
+                            };
+                            ScaffoldMessenger.of(this.context).showSnackBar(
+                              SnackBar(content: Text(msg), backgroundColor: confirmColor),
+                            );
+                          }
+                        } finally {
+                          if (ctx.mounted) setDlgState(() => isSaving = false);
+                        }
+                      },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: confirmColor,
+                  foregroundColor: Colors.white,
+                ),
+                child: Text(confirmLabel),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -739,73 +1185,183 @@ class _ProductsScreenState extends State<ProductsScreen> {
 
   Future<void> _venderConjunto(Map<String, dynamic> kit) async {
     final precoSugerido = (kit['precoVendaSugerido'] as num?)?.toDouble() ?? 0.0;
+    final custoUnit = BundleService.extractProductCost(kit).custoUnitario;
     final kitItems = BundleService.extractPublicKitItems(kit);
+    String tipoBaixa = 'VENDA'; // VENDA | USO_PROPRIO | PRESENTE
     final qtdCtrl = TextEditingController(text: '1');
     final valorCtrl = TextEditingController(text: precoSugerido.toStringAsFixed(2));
+    final clienteCtrl = TextEditingController();
+    final obsCtrl = TextEditingController();
+    bool pagoAgora = true;
+    bool lancarCustoCaixa = custoUnit > 0;
+    bool isSaving = false;
 
     await showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Vender Conjunto • ${kit['nome'] ?? 'Kit'}'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'Ao confirmar, o sistema lança a entrada no Caixa e dá baixa automática das peças prontas em estoque:',
-                style: TextStyle(fontSize: 12.5, color: ctx.appTextSecondary),
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) {
+          final qtd = NumberParser.parseInt(qtdCtrl.text, 0);
+          final invalido = qtd <= 0;
+          final rawValPreview = NumberParser.parseDouble(valorCtrl.text, precoSugerido).clamp(0.0, 9999999.0);
+          final totalVendaPreview = qtd > 0 ? double.parse((rawValPreview * qtd).toStringAsFixed(2)) : 0.0;
+          final custoTotal = qtd > 0 ? double.parse((custoUnit * qtd).toStringAsFixed(2)) : 0.0;
+          final Color confirmColor = tipoBaixa == 'USO_PROPRIO'
+              ? const Color(0xFF7C3AED)
+              : (tipoBaixa == 'PRESENTE'
+                  ? const Color(0xFFEC4899)
+                  : (pagoAgora ? const Color(0xFF16A34A) : AppColors.warningDark));
+          final String confirmLabel = tipoBaixa == 'USO_PROPRIO'
+              ? 'Confirmar Uso Próprio'
+              : (tipoBaixa == 'PRESENTE'
+                  ? 'Confirmar Presente'
+                  : (pagoAgora ? 'Confirmar Venda' : 'Registrar Pendente'));
+          final IconData confirmIcon = tipoBaixa == 'USO_PROPRIO'
+              ? Icons.person_outline_rounded
+              : (tipoBaixa == 'PRESENTE'
+                  ? Icons.card_giftcard_rounded
+                  : (pagoAgora ? Icons.point_of_sale_rounded : Icons.schedule_rounded));
+
+          return AlertDialog(
+            key: Key('dialog_baixa_kit_${kit['id']}'),
+            title: Text('Dar Baixa • ${kit['nome'] ?? 'Kit'}'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Ao confirmar, o sistema dá baixa automática das peças e insumos do estoque:',
+                    style: TextStyle(fontSize: 12.5, color: ctx.appTextSecondary),
+                  ),
+                  const SizedBox(height: 8),
+                  for (final item in kitItems)
+                    Text('• ${item.quantidade}x ${item.nome}', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 12),
+                  _buildBaixaModeSelector(
+                    selected: tipoBaixa,
+                    includeAvaria: false,
+                    onSelected: (novo) => setDlgState(() => tipoBaixa = novo),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    key: const Key('input_baixa_qtd'),
+                    controller: qtdCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: 'Quantidade de conjuntos',
+                      errorText: invalido ? 'Informe uma quantidade válida' : null,
+                    ),
+                    onChanged: (_) => setDlgState(() {}),
+                  ),
+                  const SizedBox(height: 10),
+                  if (tipoBaixa == 'VENDA') ...[
+                    TextFormField(
+                      key: const Key('input_baixa_valor_unit'),
+                      controller: valorCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(
+                        labelText: 'Valor Unitário do Conjunto (R\$)',
+                        prefixText: 'R\$ ',
+                      ),
+                      onChanged: (_) => setDlgState(() {}),
+                    ),
+                    const SizedBox(height: 10),
+                    _buildBaixaClienteField(
+                      controller: clienteCtrl,
+                      onChanged: () => setDlgState(() {}),
+                    ),
+                    const SizedBox(height: 10),
+                    _buildBaixaPagamentoSelector(
+                      dialogCtx: context,
+                      pagoAgora: pagoAgora,
+                      valorTotal: totalVendaPreview,
+                      onChanged: (v) => setDlgState(() => pagoAgora = v),
+                    ),
+                  ] else ...[
+                    TextFormField(
+                      key: const Key('input_baixa_obs'),
+                      controller: obsCtrl,
+                      decoration: InputDecoration(
+                        labelText: tipoBaixa == 'PRESENTE'
+                            ? 'Para quem / Observação (Opcional)'
+                            : 'Observação (Opcional)',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    CheckboxListTile(
+                      key: const Key('chk_baixa_lancar_caixa'),
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      value: lancarCustoCaixa,
+                      activeColor: confirmColor,
+                      title: Text(
+                        tipoBaixa == 'PRESENTE'
+                            ? 'Lançar custo no Caixa (Presente / Brinde)'
+                            : 'Lançar custo no Caixa (Uso Próprio)',
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: Text(
+                        'Custo estimado: ${_currencyFormat.format(custoTotal)}',
+                        style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
+                      ),
+                      onChanged: (v) => setDlgState(() => lancarCustoCaixa = v ?? false),
+                    ),
+                  ],
+                ],
               ),
-              const SizedBox(height: 8),
-              for (final item in kitItems)
-                Text('• ${item.quantidade}x ${item.nome}', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: qtdCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'Quantidade de conjuntos vendidos'),
-              ),
-              const SizedBox(height: 10),
-              TextFormField(
-                controller: valorCtrl,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(labelText: 'Valor Unitário do Conjunto (R\$)'),
+            ),
+            actions: [
+              TextButton(onPressed: isSaving ? null : () => Navigator.pop(ctx), child: const Text('Cancelar')),
+              ElevatedButton.icon(
+                key: const Key('btn_confirmar_baixa_catalogo'),
+                onPressed: (invalido || isSaving)
+                    ? null
+                    : () async {
+                        setDlgState(() => isSaving = true);
+                        try {
+                          final qtdFinal = qtd.clamp(1, 999);
+                          final rawValUnit = NumberParser.parseDouble(valorCtrl.text, precoSugerido);
+                          final valUnit = rawValUnit.clamp(0.0, 9999999.0);
+                          await BundleService.registrarBaixaConjunto(
+                            kitProduto: kit,
+                            quantidadeKits: qtdFinal,
+                            tipoBaixa: tipoBaixa,
+                            valorUnitarioKit: valUnit,
+                            lancarCustoNoCaixa: lancarCustoCaixa,
+                            observacoes: obsCtrl.text.trim(),
+                            clienteNome: tipoBaixa == 'VENDA' ? clienteCtrl.text.trim() : null,
+                            statusPagamento: pagoAgora ? 'PAGO' : 'PENDENTE',
+                          );
+                          CloudSyncService.dataVersion.value++;
+                          if (!ctx.mounted) return;
+                          Navigator.pop(ctx);
+                          await _carregarProdutos();
+                          if (mounted) {
+                            final msg = switch (tipoBaixa) {
+                              'USO_PROPRIO' => 'Uso Próprio registrado: ${qtdFinal}x ${kit['nome']}!',
+                              'PRESENTE' => 'Presente registrado: ${qtdFinal}x ${kit['nome']}!',
+                              _ => pagoAgora
+                                  ? 'Venda registrada: ${qtdFinal}x ${kit['nome']} (${_currencyFormat.format(valUnit * qtdFinal)})!'
+                                  : 'Baixa registrada: ${qtdFinal}x ${kit['nome']} em Financeiro → Pendentes de Pagamento!',
+                            };
+                            ScaffoldMessenger.of(this.context).showSnackBar(
+                              SnackBar(content: Text(msg), backgroundColor: confirmColor),
+                            );
+                          }
+                        } finally {
+                          if (ctx.mounted) setDlgState(() => isSaving = false);
+                        }
+                      },
+                icon: Icon(confirmIcon, size: 18),
+                label: Text(confirmLabel),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: confirmColor,
+                  foregroundColor: Colors.white,
+                ),
               ),
             ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-          ElevatedButton.icon(
-            onPressed: () async {
-              final qtd = (int.tryParse(qtdCtrl.text.trim()) ?? 1).clamp(1, 999);
-              final rawValUnit = double.tryParse(valorCtrl.text.replaceAll(',', '.')) ?? precoSugerido;
-              final valUnit = rawValUnit.clamp(0.0, 9999999.0);
-              await BundleService.registrarVendaConjunto(
-                kitProduto: kit,
-                quantidadeKits: qtd,
-                valorUnitarioKit: valUnit,
-              );
-              if (!ctx.mounted) return;
-              Navigator.pop(ctx);
-              await _carregarProdutos();
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text('Venda registrada: ${qtd}x ${kit['nome']} (${_currencyFormat.format(valUnit * qtd)})!'),
-                    backgroundColor: const Color(0xFF16A34A),
-                  ),
-                );
-              }
-            },
-            icon: const Icon(Icons.point_of_sale_rounded, size: 18),
-            label: const Text('Confirmar Venda'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF16A34A),
-              foregroundColor: Colors.white,
-            ),
-          ),
-        ],
+          );
+        },
       ),
     );
   }
@@ -828,7 +1384,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
         : null;
     final thumbBytes = _decodeThumbnail(extra);
     final pecas = ((produto['quantidadePecasNaMesa'] as num?)?.toInt() ?? 1).clamp(1, 9999);
-    final estoque = OrderWorkflowService.getAvailableStock(produto, _produtos);
+    final estoque = OrderWorkflowService.getAvailableStock(produto, _produtos, allInsumos: _todosInsumos);
     final precoUnit = (produto['precoVendaSugerido'] as num?)?.toDouble() ?? 0.0;
     // Itens do catálogo sempre compartilham o valor unitário do item (ou do conjunto),
     // nunca multiplicado pela quantidade do lote de impressão na mesa!
@@ -1363,20 +1919,537 @@ class _ProductsScreenState extends State<ProductsScreen> {
     );
   }
 
-  Future<void> _excluirProduto(Map<String, dynamic> produto) async {
-    final ok = await showConfirmDeleteDialog(
-      context,
-      title: 'Excluir Produto do Catálogo?',
-      message:
-          'Deseja remover "${produto['nome'] ?? 'este produto'}" permanentemente do catálogo? A ficha técnica salva será apagada.',
+  Future<void> _abrirModalDesmontarConjunto(Map<String, dynamic> produto) async {
+    final estoqueAtual = ((produto['estoqueProntoUnidades'] as num?)?.toInt() ?? 0).clamp(0, 999999);
+    if (estoqueAtual <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Sem unidades prontas em prateleira para desmontar e devolver insumos ao estoque.'),
+          backgroundColor: AppColors.warningDark,
+        ),
+      );
+      return;
+    }
+
+    final pecasMesa = ((produto['quantidadePecasNaMesa'] as num?)?.toInt() ?? 1).clamp(1, 9999);
+    final acessorios = BundleService.extractAccessoryLinksForProduct(
+      produto,
+      allProdutoInsumos: _produtoInsumos,
+      allInsumos: _todosInsumos,
     );
-    if (!ok) return;
-    await DbHelper.delete('produtos', produto['id']);
+    final sugestaoNome = BundleService.sugerirNomePecaDesmontada((produto['nome'] ?? 'Peça 3D').toString());
+    final sugestaoPreco = BundleService.sugerirPrecoPecaDesmontada(produto, acessorios);
+
+    final pecasExistentes = _produtos
+        .where((p) => p['id']?.toString() != produto['id']?.toString() && !_isConjunto(p))
+        .toList();
+    String? pecaMatchId;
+    for (final p in pecasExistentes) {
+      if ((p['nome'] ?? '').toString().trim().toLowerCase() == sugestaoNome.trim().toLowerCase()) {
+        pecaMatchId = p['id']?.toString();
+        break;
+      }
+    }
+
+    String modoDestino = pecaMatchId != null ? 'EXISTENTE' : 'NOVA';
+    String? pecaExistenteSelecionadaId =
+        pecaMatchId ?? (pecasExistentes.isNotEmpty ? pecasExistentes.first['id']?.toString() : null);
+    final qtdCtrl = TextEditingController(text: '1');
+    final nomePecaCtrl = TextEditingController(text: sugestaoNome);
+    final precoPecaCtrl = TextEditingController(text: sugestaoPreco.precoSugerido.toStringAsFixed(2));
+    bool removerConjuntoSeZerar = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) {
+          final qtd = NumberParser.parseInt(qtdCtrl.text, 0);
+          final excede = qtd > estoqueAtual;
+          final zerou = qtd == estoqueAtual && estoqueAtual > 0;
+          final nomeInvalido = modoDestino == 'NOVA' && nomePecaCtrl.text.trim().isEmpty;
+          final destinoInvalido = modoDestino == 'EXISTENTE' && pecaExistenteSelecionadaId == null;
+          final invalido = qtd <= 0 || excede || nomeInvalido || destinoInvalido;
+
+          return AlertDialog(
+            key: Key('dialog_desmontar_conjunto_${produto['id']}'),
+            title: Row(
+              children: [
+                const Icon(Icons.call_split_rounded, color: AppColors.purple),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Desmontar • ${produto['nome'] ?? 'Conjunto'}',
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 440,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Disponível montado na prateleira: $estoqueAtual un. Ao desmontar, o insumo volta para Insumos e a impressão 3D vai para Peças.',
+                      style: TextStyle(fontSize: 12.5, color: context.appTextSecondary),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      key: const Key('input_desmontar_qtd'),
+                      controller: qtdCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        labelText: 'Quantidade de unidades para desmontar',
+                        errorText: excede
+                            ? 'Máximo disponível: $estoqueAtual un'
+                            : (qtd <= 0 ? 'Informe uma quantidade válida' : null),
+                      ),
+                      onChanged: (_) => setDlgState(() {}),
+                    ),
+                    if (estoqueAtual > 1) ...[
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        children: [
+                          ActionChip(
+                            label: const Text('1 un', style: TextStyle(fontSize: 11.5)),
+                            onPressed: () => setDlgState(() => qtdCtrl.text = '1'),
+                          ),
+                          ActionChip(
+                            label: Text('Todas ($estoqueAtual un)', style: const TextStyle(fontSize: 11.5)),
+                            onPressed: () => setDlgState(() => qtdCtrl.text = estoqueAtual.toString()),
+                          ),
+                        ],
+                      ),
+                    ],
+                    if (acessorios.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: context.appTint(AppColors.cyan, lightAlpha: 0.08, darkAlpha: 0.18),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: context.appTintBorder(AppColors.cyan)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Row(
+                              children: [
+                                Icon(Icons.extension_outlined, size: 16, color: AppColors.cyan),
+                                SizedBox(width: 6),
+                                Text(
+                                  'Volta para Catálogo → Insumos:',
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            for (final a in acessorios)
+                              Padding(
+                                padding: const EdgeInsets.only(left: 4, top: 2),
+                                child: Text(
+                                  a.existeNoEstoque
+                                      ? '• +${qtd > 0 ? a.quantidadeParaUnidades(qtd, pecasMesa) : 0}x ${a.nome}'
+                                      : '• ${a.nome} (insumo não encontrado no estoque)',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: a.existeNoEstoque ? context.appTextPrimary : AppColors.warningDark,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: context.appTint(AppColors.primary, lightAlpha: 0.07, darkAlpha: 0.16),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: context.appTintBorder(AppColors.primary)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.view_in_ar_outlined, size: 16, color: context.appPrimary),
+                              const SizedBox(width: 6),
+                              const Expanded(
+                                child: Text(
+                                  'Impressão 3D → Catálogo (Peças):',
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (pecasExistentes.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            SegmentedButton<String>(
+                              segments: const [
+                                ButtonSegment(value: 'NOVA', label: Text('Nova Peça')),
+                                ButtonSegment(value: 'EXISTENTE', label: Text('Peça Existente')),
+                              ],
+                              selected: {modoDestino},
+                              onSelectionChanged: (sel) => setDlgState(() => modoDestino = sel.first),
+                            ),
+                          ],
+                          const SizedBox(height: 10),
+                          if (modoDestino == 'NOVA') ...[
+                            TextFormField(
+                              key: const Key('input_desmontar_nome_peca'),
+                              controller: nomePecaCtrl,
+                              textCapitalization: TextCapitalization.sentences,
+                              decoration: InputDecoration(
+                                labelText: 'Nome da Peça (em Peças)',
+                                isDense: true,
+                                errorText: nomeInvalido ? 'Informe um nome para a peça' : null,
+                              ),
+                              onChanged: (_) => setDlgState(() {}),
+                            ),
+                            const SizedBox(height: 8),
+                            TextFormField(
+                              key: const Key('input_desmontar_preco_peca'),
+                              controller: precoPecaCtrl,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: InputDecoration(
+                                labelText: 'Preço Unitário da Peça sem acessório (R\$)',
+                                prefixText: 'R\$ ',
+                                isDense: true,
+                                helperText:
+                                    'Custo estimado sem acessório: ${_currencyFormat.format(sugestaoPreco.custoUnitarioSemAcessorios)}',
+                              ),
+                            ),
+                          ] else ...[
+                            DropdownButtonFormField<String>(
+                              key: const Key('dropdown_desmontar_peca_existente'),
+                              value: pecaExistenteSelecionadaId,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Somar estoque em qual peça?',
+                                isDense: true,
+                              ),
+                              items: pecasExistentes
+                                  .map((p) => DropdownMenuItem<String>(
+                                        value: p['id']?.toString(),
+                                        child: Text(
+                                          '${p['nome']} (${(p['estoqueProntoUnidades'] as num?)?.toInt() ?? 0} un)',
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ))
+                                  .toList(),
+                              onChanged: (v) => setDlgState(() => pecaExistenteSelecionadaId = v),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (zerou) ...[
+                      const SizedBox(height: 8),
+                      CheckboxListTile(
+                        key: const Key('chk_desmontar_remover_conjunto'),
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        value: removerConjuntoSeZerar,
+                        title: const Text(
+                          'Remover este conjunto do catálogo ao zerar',
+                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                        ),
+                        subtitle: Text(
+                          'Desmarcado: mantém o conjunto salvo com 0 un (sob encomenda).',
+                          style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
+                        ),
+                        onChanged: (v) => setDlgState(() => removerConjuntoSeZerar = v ?? false),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancelar'),
+              ),
+              ElevatedButton.icon(
+                key: const Key('btn_confirmar_desmontar_conjunto'),
+                onPressed: invalido
+                    ? null
+                    : () async {
+                        final res = await BundleService.desmontarProdutoComAcessorio(
+                          produto: produto,
+                          quantidadeDesmontar: qtd,
+                          destinoPecaExistenteId: modoDestino == 'EXISTENTE' ? pecaExistenteSelecionadaId : null,
+                          nomeNovaPeca: modoDestino == 'NOVA' ? nomePecaCtrl.text.trim() : null,
+                          precoNovaPeca: modoDestino == 'NOVA'
+                              ? NumberParser.parseDouble(precoPecaCtrl.text, sugestaoPreco.precoSugerido)
+                              : null,
+                          removerConjuntoSeZerar: zerou && removerConjuntoSeZerar,
+                        );
+                        _notificarMudancaGlobal();
+                        if (!ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        await _carregarProdutos();
+                        if (mounted) {
+                          final insResumo = res.insumosDevolvidos.values
+                              .map((e) => '+${e.quantidade}x ${e.nome}')
+                              .join(', ');
+                          final msg = insResumo.isNotEmpty
+                              ? 'Desmontado! $insResumo voltou p/ Insumos e +${res.quantidadeDesmontada}x "${res.pecaDestinoNome}" foi p/ Peças.'
+                              : 'Desmontado! +${res.quantidadeDesmontada}x "${res.pecaDestinoNome}" enviado p/ Peças.';
+                          ScaffoldMessenger.of(this.context).showSnackBar(
+                            SnackBar(
+                              content: Text(msg),
+                              backgroundColor: AppColors.success,
+                            ),
+                          );
+                        }
+                      },
+                icon: const Icon(Icons.call_split_rounded, size: 18),
+                label: const Text('Confirmar Desmontagem'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.purple,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _excluirProduto(Map<String, dynamic> produto) async {
+    final prodId = (produto['id'] ?? '').toString();
+    final nomeProd = (produto['nome'] ?? 'este produto').toString();
+
+    // 1. Kits montados no Montar Conjunto apenas agrupam itens existentes (não dão baixa na montagem)
+    if (BundleService.isKitProduct(produto)) {
+      final ok = await showConfirmDeleteDialog(
+        context,
+        title: 'Excluir Conjunto do Catálogo?',
+        message:
+            'Deseja remover o conjunto "$nomeProd" do catálogo? As peças 3D e insumos que o compõem permanecem intactos no Catálogo e no Estoque.',
+      );
+      if (!ok) return;
+      await DbHelper.delete('produtos', prodId);
+      _notificarMudancaGlobal();
+      await _carregarProdutos();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Conjunto "$nomeProd" removido do catálogo.'),
+            backgroundColor: AppColors.dangerDark,
+          ),
+        );
+      }
+      return;
+    }
+
+    // 2. Produto individual ou Conjunto montado com insumo via Precificação
+    final estoqueAtual = ((produto['estoqueProntoUnidades'] as num?)?.toInt() ?? 0).clamp(0, 999999);
+    final pecasMesa = ((produto['quantidadePecasNaMesa'] as num?)?.toInt() ?? 1).clamp(1, 9999);
+    final pesoPurgaMesa = (produto['pesoPurgaSuporteGramas'] as num?)?.toDouble() ?? 0.0;
+
+    final acessorios = BundleService.extractAccessoryLinksForProduct(
+      produto,
+      allProdutoInsumos: _produtoInsumos,
+      allInsumos: _todosInsumos,
+    ).where((a) => a.existeNoEstoque).toList();
+
+    final Map<String, double> mapaFilsEstorno = {};
+    if (estoqueAtual > 0) {
+      final prodFils = _produtoFilamentos.where((pf) => pf['produtoId']?.toString() == prodId).toList();
+      final extra = _parseFichaExtra(produto);
+      final fator = estoqueAtual / pecasMesa;
+      bool purgaAplicada = false;
+
+      if (prodFils.isNotEmpty) {
+        for (final pf in prodFils) {
+          final fId = (pf['filamentoId'] ?? '').toString();
+          double peso = (pf['pesoUtilizadoGramas'] as num?)?.toDouble() ?? 0.0;
+          if (fId.isEmpty || fId.startsWith('manual_') || peso <= 0) continue;
+          if (!purgaAplicada && pesoPurgaMesa > 0) {
+            peso += pesoPurgaMesa;
+            purgaAplicada = true;
+          }
+          mapaFilsEstorno[fId] = (mapaFilsEstorno[fId] ?? 0.0) + (peso * fator);
+        }
+      } else if (extra['filamentosSnapshot'] is List) {
+        for (final raw in (extra['filamentosSnapshot'] as List)) {
+          if (raw is! Map) continue;
+          final fId = (raw['filamentoId'] ?? '').toString();
+          double peso = (raw['pesoGramas'] as num?)?.toDouble() ?? 0.0;
+          if (fId.isEmpty || fId.startsWith('manual_') || peso <= 0) continue;
+          if (!purgaAplicada && pesoPurgaMesa > 0) {
+            peso += pesoPurgaMesa;
+            purgaAplicada = true;
+          }
+          mapaFilsEstorno[fId] = (mapaFilsEstorno[fId] ?? 0.0) + (peso * fator);
+        }
+      }
+    }
+
+    final hasDevolucaoOpcao = estoqueAtual > 0 && (acessorios.isNotEmpty || mapaFilsEstorno.isNotEmpty);
+
+    if (!hasDevolucaoOpcao) {
+      final ok = await showConfirmDeleteDialog(
+        context,
+        title: 'Excluir Produto do Catálogo?',
+        message:
+            'Deseja remover "$nomeProd" permanentemente do catálogo? A ficha técnica salva será apagada.',
+      );
+      if (!ok) return;
+      await DbHelper.deleteProdutoComReceita(prodId);
+      _notificarMudancaGlobal();
+      await _carregarProdutos();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('"$nomeProd" removido do catálogo.'),
+            backgroundColor: AppColors.dangerDark,
+          ),
+        );
+      }
+      return;
+    }
+
+    bool devolverInsumos = acessorios.isNotEmpty;
+    bool devolverFilamentos = false;
+    final totalGramasEstorno = mapaFilsEstorno.values.fold<double>(0.0, (s, g) => s + g);
+
+    final confirmado = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) => AlertDialog(
+          key: Key('dialog_excluir_produto_$prodId'),
+          title: const Row(
+            children: [
+              Icon(Icons.delete_outline_rounded, color: AppColors.danger),
+              SizedBox(width: 8),
+              Expanded(child: Text('Excluir Produto do Catálogo?')),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Deseja remover "$nomeProd" ($estoqueAtual un em prateleira) permanentemente do catálogo?',
+                  style: TextStyle(fontSize: 13, color: context.appTextPrimary),
+                ),
+                if (acessorios.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: context.appTint(AppColors.info, lightAlpha: 0.08, darkAlpha: 0.16),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: context.appTintBorder(AppColors.info)),
+                    ),
+                    child: const Text(
+                      'Dica: se quiser manter a impressão 3D em Peças e devolver o insumo, cancele aqui e use "Desmontar".',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  CheckboxListTile(
+                    key: const Key('chk_excluir_devolver_insumos'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: devolverInsumos,
+                    title: const Text(
+                      'Devolver insumos acessórios ao Estoque',
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                    ),
+                    subtitle: Text(
+                      acessorios
+                          .map((a) => '+${a.quantidadeParaUnidades(estoqueAtual, pecasMesa)}x ${a.nome}')
+                          .join(', '),
+                      style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
+                    ),
+                    onChanged: (v) => setDlgState(() => devolverInsumos = v ?? false),
+                  ),
+                ],
+                if (mapaFilsEstorno.isNotEmpty) ...[
+                  CheckboxListTile(
+                    key: const Key('chk_excluir_devolver_filamentos'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: devolverFilamentos,
+                    title: Text(
+                      'Estornar filamentos (+${totalGramasEstorno.toStringAsFixed(2)}g) aos carretéis',
+                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                    ),
+                    subtitle: Text(
+                      'Marque apenas se foi salvo por engano e a peça não chegou a ser impressa.',
+                      style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
+                    ),
+                    onChanged: (v) => setDlgState(() => devolverFilamentos = v ?? false),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancelar'),
+            ),
+            ElevatedButton(
+              key: const Key('btn_confirmar_excluir_produto'),
+              onPressed: () => Navigator.pop(ctx, true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.danger,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Excluir'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirmado != true) return;
+
+    int totalInsDevolvidos = 0;
+    if (devolverInsumos) {
+      for (final a in acessorios) {
+        final qDev = a.quantidadeParaUnidades(estoqueAtual, pecasMesa);
+        if (qDev > 0) {
+          await DbHelper.devolverEstoqueInsumo(insumoId: a.insumoId, quantidade: qDev);
+          totalInsDevolvidos += qDev;
+        }
+      }
+    }
+    if (devolverFilamentos) {
+      for (final entry in mapaFilsEstorno.entries) {
+        await DbHelper.devolverEstoqueFilamento(
+          filamentoId: entry.key,
+          pesoGramas: entry.value,
+        );
+      }
+    }
+
+    await DbHelper.deleteProdutoComReceita(prodId);
+    _notificarMudancaGlobal();
     await _carregarProdutos();
     if (mounted) {
+      final extraMsg = totalInsDevolvidos > 0
+          ? ' (+$totalInsDevolvidos insumo(s) devolvido(s) ao estoque)'
+          : '';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('"${produto['nome']}" removido do catálogo.'),
+          content: Text('"$nomeProd" removido do catálogo$extraMsg.'),
           backgroundColor: AppColors.dangerDark,
         ),
       );
@@ -1418,38 +2491,62 @@ class _ProductsScreenState extends State<ProductsScreen> {
     final estoquePorId = <String, int>{
       for (final p in _produtos)
         if (p['id'] != null)
-          p['id'].toString(): OrderWorkflowService.getAvailableStock(p, _produtos),
+          p['id'].toString(): OrderWorkflowService.getAvailableStock(p, _produtos, allInsumos: _todosInsumos),
     };
-    int estoqueDe(Map<String, dynamic> p) =>
-        estoquePorId[(p['id'] ?? '').toString()] ??
-        OrderWorkflowService.getAvailableStock(p, _produtos);
+    int estoqueDe(_CatalogEntry entry) {
+      if (entry.isInsumo) {
+        return ((entry.data['quantidadeAtual'] as num?)?.toInt() ?? 0).clamp(0, 999999);
+      }
+      final p = entry.data;
+      return estoquePorId[(p['id'] ?? '').toString()] ??
+          OrderWorkflowService.getAvailableStock(p, _produtos, allInsumos: _todosInsumos);
+    }
 
-    final filtrados = _produtos.where((p) {
-      final isKit = BundleService.isKitProduct(p);
-      if (_filtroTipo == 'PECAS' && isKit) return false;
-      if (_filtroTipo == 'CONJUNTOS' && !isKit) return false;
+    double precoDe(_CatalogEntry entry) {
+      if (entry.isInsumo) return InsumoCatalogService.effectiveSellingPrice(entry.data);
+      return (entry.data['precoVendaSugerido'] as num?)?.toDouble() ?? 0.0;
+    }
 
-      final est = estoqueDe(p);
+    final todosItens = <_CatalogEntry>[
+      for (final p in _produtos) _CatalogEntry(isInsumo: false, data: p),
+      for (final ins in _insumosAcessorios) _CatalogEntry(isInsumo: true, data: ins),
+    ];
+
+    final filtrados = todosItens.where((entry) {
+      final isConjunto = !entry.isInsumo && _isConjunto(entry.data);
+      if (_filtroTipo == 'PECAS' && (entry.isInsumo || isConjunto)) return false;
+      if (_filtroTipo == 'CONJUNTOS' && !isConjunto) return false;
+      if (_filtroTipo == 'INSUMOS' && !entry.isInsumo) return false;
+
+      final est = estoqueDe(entry);
       if (_filtroEstoque == 'EM_ESTOQUE' && est <= 0) return false;
       if (_filtroEstoque == 'SEM_ESTOQUE' && est > 0) return false;
-      if (_filtroEstoque == 'COM_3MF' && !_temArquivoOuLink3mf(p)) return false;
-      if (_filtroEstoque == 'COM_PEDIDO' && _pedidosAprovadosAguardandoProduto(p).isEmpty) {
+      if (_filtroEstoque == 'COM_3MF' && (entry.isInsumo || !_temArquivoOuLink3mf(entry.data))) {
         return false;
+      }
+      if (_filtroEstoque == 'COM_PEDIDO') {
+        final hasPed = entry.isInsumo
+            ? _pedidosAprovadosAguardandoInsumo(entry.data).isNotEmpty
+            : _pedidosAprovadosAguardandoProduto(entry.data).isNotEmpty;
+        if (!hasPed) return false;
       }
 
       if (_busca.isEmpty) return true;
       final q = _busca.toLowerCase();
-      return (p['nome'] ?? '').toString().toLowerCase().contains(q) ||
-          (p['codigoBarrasProduto'] ?? '').toString().toLowerCase().contains(q);
+      final nome = (entry.data['nome'] ?? '').toString().toLowerCase();
+      final cod = entry.isInsumo
+          ? (entry.data['codigoBarrasEan'] ?? '').toString().toLowerCase()
+          : (entry.data['codigoBarrasProduto'] ?? '').toString().toLowerCase();
+      return nome.contains(q) || cod.contains(q);
     }).toList();
 
     filtrados.sort((a, b) {
       final estA = estoqueDe(a);
       final estB = estoqueDe(b);
-      final precoA = (a['precoVendaSugerido'] as num?)?.toDouble() ?? 0.0;
-      final precoB = (b['precoVendaSugerido'] as num?)?.toDouble() ?? 0.0;
-      final nomeA = (a['nome'] ?? '').toString().toLowerCase();
-      final nomeB = (b['nome'] ?? '').toString().toLowerCase();
+      final precoA = precoDe(a);
+      final precoB = precoDe(b);
+      final nomeA = (a.data['nome'] ?? '').toString().toLowerCase();
+      final nomeB = (b.data['nome'] ?? '').toString().toLowerCase();
 
       switch (_ordenacao) {
         case 'MENOR_PRECO':
@@ -1464,7 +2561,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
           return nomeA.compareTo(nomeB);
         case 'ESTOQUE_PRIMEIRO':
         default:
-          // Itens com estoque (> 0) sempre vêm antes de itens com 0 estoque
+          // Na visão geral ("Todos"), mantém Produtos/Conjuntos 3D antes de Insumos avulsos
+          // para pacotes grandes (ex.: 100 argolas) não soterrarem as peças 3D; dentro de cada grupo, estoque > 0 vem primeiro.
+          if (a.isInsumo != b.isInsumo) {
+            return a.isInsumo ? 1 : -1;
+          }
           final temA = estA > 0 ? 1 : 0;
           final temB = estB > 0 ? 1 : 0;
           if (temA != temB) return temB.compareTo(temA);
@@ -1473,11 +2574,18 @@ class _ProductsScreenState extends State<ProductsScreen> {
       }
     });
 
-    final totalKits = _produtos.where(BundleService.isKitProduct).length;
-    final totalEmEstoque = _produtos.where((p) => estoqueDe(p) > 0).length;
-    final totalSemEstoque = _produtos.length - totalEmEstoque;
+    final totalKits = _produtos.where(_isConjunto).length;
+    final totalPecas = _produtos.length - totalKits;
+    final totalInsumos = _insumosAcessorios.length;
+    final totalTodos = todosItens.length;
+    final totalEmEstoque = todosItens.where((e) => estoqueDe(e) > 0).length;
+    final totalSemEstoque = todosItens.length - totalEmEstoque;
     final totalCom3mf = _produtos.where(_temArquivoOuLink3mf).length;
-    final totalComPedido = _produtos.where((p) => _pedidosAprovadosAguardandoProduto(p).isNotEmpty).length;
+    final totalComPedido = todosItens.where((e) {
+      return e.isInsumo
+          ? _pedidosAprovadosAguardandoInsumo(e.data).isNotEmpty
+          : _pedidosAprovadosAguardandoProduto(e.data).isNotEmpty;
+    }).length;
 
     return Scaffold(
       appBar: AppBar(
@@ -1516,7 +2624,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                   child: TextField(
                     controller: _buscaCtrl,
                     decoration: InputDecoration(
-                      hintText: 'Buscar produto ou conjunto por nome ou código de barras...',
+                      hintText: 'Buscar produto, conjunto ou insumo por nome ou código...',
                       prefixIcon: const Icon(Icons.search),
                       suffixIcon: IconButton(
                         icon: const Icon(Icons.qr_code_scanner_rounded),
@@ -1533,13 +2641,15 @@ class _ProductsScreenState extends State<ProductsScreen> {
                     child: Row(
                       children: [
                         ChoiceChip(
-                          label: Text('Todos (${_produtos.length})'),
+                          key: const Key('chip_filtro_todos'),
+                          label: Text('Todos ($totalTodos)'),
                           selected: _filtroTipo == 'TODOS',
                           onSelected: (_) => setState(() => _filtroTipo = 'TODOS'),
                         ),
                         const SizedBox(width: 8),
                         ChoiceChip(
-                          label: Text('Peças (${_produtos.length - totalKits})'),
+                          key: const Key('chip_filtro_pecas'),
+                          label: Text('Peças ($totalPecas)'),
                           selected: _filtroTipo == 'PECAS',
                           onSelected: (_) => setState(() => _filtroTipo = 'PECAS'),
                         ),
@@ -1550,6 +2660,14 @@ class _ProductsScreenState extends State<ProductsScreen> {
                           label: Text('Conjuntos ($totalKits)'),
                           selected: _filtroTipo == 'CONJUNTOS',
                           onSelected: (_) => setState(() => _filtroTipo = 'CONJUNTOS'),
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          key: const Key('chip_filtro_insumos'),
+                          avatar: const Icon(Icons.extension_outlined, size: 15),
+                          label: Text('Insumos ($totalInsumos)'),
+                          selected: _filtroTipo == 'INSUMOS',
+                          onSelected: (_) => setState(() => _filtroTipo = 'INSUMOS'),
                         ),
                         const SizedBox(width: 10),
                         ActionChip(
@@ -1715,19 +2833,32 @@ class _ProductsScreenState extends State<ProductsScreen> {
                 ),
                 Expanded(
                   child: filtrados.isEmpty
-                      ? const AppEmptyState(
-                          icon: Icons.view_in_ar_outlined,
-                          title: 'Nenhum produto salvo no catálogo ainda.',
-                          subtitle:
-                              'Use a Calculadora de Precificação e clique em "Salvar no Catálogo de Produtos".',
+                      ? AppEmptyState(
+                          icon: _filtroTipo == 'INSUMOS'
+                              ? Icons.extension_outlined
+                              : Icons.view_in_ar_outlined,
+                          title: _filtroTipo == 'INSUMOS'
+                              ? 'Nenhum insumo (acessório) no catálogo.'
+                              : 'Nenhum produto salvo no catálogo ainda.',
+                          subtitle: _filtroTipo == 'INSUMOS'
+                              ? 'Cadastre insumos da categoria Acessório em Estoque para vender avulso por aqui (embalagens não entram no catálogo).'
+                              : 'Use a Calculadora de Precificação e clique em "Salvar no Catálogo de Produtos".',
                         )
                       : ListView.builder(
                           padding: const EdgeInsets.fromLTRB(16, 0, 16, 88),
                           itemCount: filtrados.length,
                           itemBuilder: (context, index) {
-                            final p = filtrados[index];
+                            final entry = filtrados[index];
+                            if (entry.isInsumo) {
+                              return _buildInsumoCard(context, entry.data);
+                            }
+                            final p = entry.data;
                             final preco = (p['precoVendaSugerido'] as num?)?.toDouble() ?? 0.0;
-                            final estoque = OrderWorkflowService.getAvailableStock(p, _produtos);
+                            final estoque = OrderWorkflowService.getAvailableStock(
+                              p,
+                              _produtos,
+                              allInsumos: _todosInsumos,
+                            );
                             final pedidosAguardando = _pedidosAprovadosAguardandoProduto(p);
                             final tempo = (p['tempoImpressaoMinutos'] as num?)?.toInt() ?? 0;
                             final pecasMesa = ((p['quantidadePecasNaMesa'] as num?)?.toInt() ?? 1).clamp(1, 9999);
@@ -1736,6 +2867,14 @@ class _ProductsScreenState extends State<ProductsScreen> {
                             final pathLocal3mf = (p['arquivoFatiadoPathLocal'] ?? '').toString().trim();
                             final extra = _parseFichaExtra(p);
                             final isKit = extra['isKit'] == true;
+                            final isAssembledConjunto = !isKit && _isAssembledConjunto(p);
+                            final acessoriosVinculados = isAssembledConjunto
+                                ? BundleService.extractAccessoryLinksForProduct(
+                                    p,
+                                    allProdutoInsumos: _produtoInsumos,
+                                    allInsumos: _todosInsumos,
+                                  )
+                                : const <AccessoryRecipeLink>[];
                             final kitItems = isKit ? BundleService.extractPublicKitItems(p) : const <PublicQuoteKitItem>[];
                             final kitSomaOrig = (extra['valorOriginalSoma'] as num?)?.toDouble();
                             final kitCustoMin = (extra['custoTotalKit'] as num?)?.toDouble();
@@ -1852,6 +2991,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                                         case 'editar_kit':
                                                           _abrirMontarConjunto(existingKit: p);
                                                           break;
+                                                        case 'desmontar':
+                                                          _abrirModalDesmontarConjunto(p);
+                                                          break;
                                                         case 'modelo_3d':
                                                           _editarBibliotecaModelo3D(p);
                                                           break;
@@ -1903,6 +3045,16 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                                             contentPadding: EdgeInsets.zero,
                                                             leading: Icon(Icons.calculate_outlined, size: 20),
                                                             title: Text('Reabrir na Precificação'),
+                                                          ),
+                                                        ),
+                                                      if (isAssembledConjunto)
+                                                        const PopupMenuItem(
+                                                          value: 'desmontar',
+                                                          child: ListTile(
+                                                            dense: true,
+                                                            contentPadding: EdgeInsets.zero,
+                                                            leading: Icon(Icons.call_split_rounded, size: 20, color: AppColors.purple),
+                                                            title: Text('Desmontar Conjunto'),
                                                           ),
                                                         ),
                                                       if (!isKit)
@@ -2082,6 +3234,26 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                         ),
                                       ],
                                     ],
+                                    if (isAssembledConjunto) ...[
+                                      const SizedBox(height: 8),
+                                      Wrap(
+                                        spacing: 6,
+                                        runSpacing: 6,
+                                        children: [
+                                          const AppStatusBadge(
+                                            label: 'CONJUNTO • COM INSUMO',
+                                            color: AppColors.purple,
+                                            icon: Icons.workspaces_rounded,
+                                            compact: true,
+                                          ),
+                                          for (final acess in acessoriosVinculados)
+                                            _CatalogTechChip(
+                                              label: '${acess.quantidadeParaUnidades(1, pecasMesa)}x ${acess.nome}',
+                                              highlight: true,
+                                            ),
+                                        ],
+                                      ),
+                                    ],
                                     if (tech != null && tech.hasAnyInfo) ...[
                                       const SizedBox(height: 10),
                                       Wrap(
@@ -2191,7 +3363,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                                 key: Key('btn_vender_kit_${p['id']}'),
                                                 onPressed: () => _venderConjunto(p),
                                                 icon: const Icon(Icons.point_of_sale_rounded, size: 17),
-                                                label: const Text('Vender Conjunto'),
+                                                label: const Text('Dar Baixa'),
                                                 style: ElevatedButton.styleFrom(
                                                   backgroundColor: const Color(0xFF16A34A),
                                                   foregroundColor: Colors.white,
@@ -2200,6 +3372,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                               )
                                             else ...[
                                               ElevatedButton.icon(
+                                                key: Key('btn_dar_entrada_produto_${p['id']}'),
                                                 onPressed: () => _abrirModalDarEntrada(p),
                                                 icon: const Icon(Icons.add_box_outlined, size: 17),
                                                 label: const Text('Dar Entrada'),
@@ -2210,6 +3383,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                                 ),
                                               ),
                                               ElevatedButton.icon(
+                                                key: Key('btn_dar_baixa_produto_${p['id']}'),
                                                 onPressed: () => _abrirModalDarBaixa(p),
                                                 icon: const Icon(Icons.point_of_sale_rounded, size: 17),
                                                 label: const Text('Dar Baixa'),
@@ -2219,6 +3393,18 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                                 ),
                                               ),
+                                              if (isAssembledConjunto && estoque > 0)
+                                                OutlinedButton.icon(
+                                                  key: Key('btn_desmontar_produto_${p['id']}'),
+                                                  onPressed: () => _abrirModalDesmontarConjunto(p),
+                                                  icon: const Icon(Icons.call_split_rounded, size: 17, color: AppColors.purple),
+                                                  label: const Text('Desmontar'),
+                                                  style: OutlinedButton.styleFrom(
+                                                    foregroundColor: AppColors.purple,
+                                                    side: BorderSide(color: context.appTintBorder(AppColors.purple)),
+                                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                                  ),
+                                                ),
                                             ],
                                             OutlinedButton.icon(
                                               key: Key('btn_enviar_orcamento_${p['id']}'),

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../database/db_helper.dart';
+import '../../../services/bundle_service.dart';
 import '../../../services/cloud_sync_service.dart';
+import '../../../utils/number_parser.dart';
 import '../../../widgets/app_ui.dart';
 
 class DamagesScreen extends StatefulWidget {
@@ -82,7 +84,7 @@ class _DamagesScreenState extends State<DamagesScreen> {
             String unidade = 'g';
             String itemNome = 'Item Selecionado';
 
-            final qtd = double.tryParse(qtdController.text.replaceAll(',', '.')) ?? 0.0;
+            final qtd = NumberParser.parseDouble(qtdController.text, 0.0);
 
             if (tipoSelecionado == 'FILAMENTO') {
               unidade = 'g';
@@ -92,8 +94,10 @@ class _DamagesScreenState extends State<DamagesScreen> {
               );
               if (fil.isNotEmpty) {
                 itemNome = '${fil['marca']} ${fil['material']} ${fil['corNome']}';
-                final precoKg = (fil['precoPago'] as num?)?.toDouble() ?? 100.0;
-                custoEstimado = qtd * (precoKg / 1000.0);
+                final precoPago = (fil['precoPago'] as num?)?.toDouble() ?? 100.0;
+                final pesoInicial = (fil['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0;
+                final basePeso = pesoInicial > 0 ? pesoInicial : 1000.0;
+                custoEstimado = qtd * (precoPago / basePeso);
               }
             } else if (tipoSelecionado == 'INSUMO') {
               unidade = 'un';
@@ -116,9 +120,15 @@ class _DamagesScreenState extends State<DamagesScreen> {
               );
               if (prod.isNotEmpty) {
                 itemNome = prod['nome'] ?? '';
-                custoEstimado = qtd * ((prod['precoVendaSugerido'] as num?)?.toDouble() ?? 15.0);
+                final custoUnit = BundleService.extractProductCost(prod).custoUnitario;
+                custoEstimado = qtd * custoUnit;
               }
             }
+
+            final listaAtualVazia = (tipoSelecionado == 'FILAMENTO' && _filamentos.isEmpty) ||
+                (tipoSelecionado == 'INSUMO' && _insumos.isEmpty) ||
+                (tipoSelecionado == 'PRODUTO' && _produtos.isEmpty);
+            final podeConfirmar = !listaAtualVazia && itemIdSelecionado != null && qtd > 0;
 
             final dangerFg = context.isDark ? const Color(0xFFFCA5A5) : const Color(0xFF991B1B);
 
@@ -141,14 +151,14 @@ class _DamagesScreenState extends State<DamagesScreen> {
                       onSelectionChanged: (val) {
                         setDlgState(() {
                           tipoSelecionado = val.first;
-                          if (tipoSelecionado == 'FILAMENTO' && _filamentos.isNotEmpty) {
-                            itemIdSelecionado = _filamentos.first['id'];
+                          if (tipoSelecionado == 'FILAMENTO') {
+                            itemIdSelecionado = _filamentos.isNotEmpty ? _filamentos.first['id']?.toString() : null;
                             qtdController.text = '50';
-                          } else if (tipoSelecionado == 'INSUMO' && _insumos.isNotEmpty) {
-                            itemIdSelecionado = _insumos.first['id'];
+                          } else if (tipoSelecionado == 'INSUMO') {
+                            itemIdSelecionado = _insumos.isNotEmpty ? _insumos.first['id']?.toString() : null;
                             qtdController.text = '2';
-                          } else if (_produtos.isNotEmpty) {
-                            itemIdSelecionado = _produtos.first['id'];
+                          } else {
+                            itemIdSelecionado = _produtos.isNotEmpty ? _produtos.first['id']?.toString() : null;
                             qtdController.text = '1';
                           }
                         });
@@ -156,37 +166,77 @@ class _DamagesScreenState extends State<DamagesScreen> {
                     ),
                     const SizedBox(height: 14),
                     if (tipoSelecionado == 'FILAMENTO')
-                      DropdownButtonFormField<String>(
-                        value: itemIdSelecionado,
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'Carretel de Filamento'),
-                        items: _filamentos.map((f) {
-                          return DropdownMenuItem<String>(
-                            value: f['id'],
-                            child: Text(
-                              '${f['corNome']} (${f['material']} - Saldo: ${f['pesoAtualGramas']}g)',
-                              overflow: TextOverflow.ellipsis,
+                      _filamentos.isEmpty
+                          ? Text(
+                              'Nenhum carretel de filamento cadastrado no estoque.',
+                              style: TextStyle(color: context.appTextSecondary, fontSize: 12.5),
+                            )
+                          : DropdownButtonFormField<String>(
+                              key: const Key('dropdown_avaria_filamento'),
+                              value: _filamentos.any((f) => f['id']?.toString() == itemIdSelecionado)
+                                  ? itemIdSelecionado
+                                  : null,
+                              isExpanded: true,
+                              decoration: const InputDecoration(labelText: 'Carretel de Filamento'),
+                              items: _filamentos.map((f) {
+                                return DropdownMenuItem<String>(
+                                  value: f['id']?.toString(),
+                                  child: Text(
+                                    '${f['corNome']} (${f['material']} - Saldo: ${f['pesoAtualGramas']}g)',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                );
+                              }).toList(),
+                              onChanged: (val) => setDlgState(() => itemIdSelecionado = val),
                             ),
-                          );
-                        }).toList(),
-                        onChanged: (val) => setDlgState(() => itemIdSelecionado = val),
-                      ),
                     if (tipoSelecionado == 'INSUMO')
-                      DropdownButtonFormField<String>(
-                        value: itemIdSelecionado,
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'Insumo / Embalagem'),
-                        items: _insumos.map((i) {
-                          return DropdownMenuItem<String>(
-                            value: i['id'],
-                            child: Text(
-                              '${i['nome']} (Saldo: ${i['quantidadeAtual']} un)',
-                              overflow: TextOverflow.ellipsis,
+                      _insumos.isEmpty
+                          ? Text(
+                              'Nenhum insumo ou embalagem cadastrado no estoque.',
+                              style: TextStyle(color: context.appTextSecondary, fontSize: 12.5),
+                            )
+                          : DropdownButtonFormField<String>(
+                              key: const Key('dropdown_avaria_insumo'),
+                              value: _insumos.any((i) => i['id']?.toString() == itemIdSelecionado)
+                                  ? itemIdSelecionado
+                                  : null,
+                              isExpanded: true,
+                              decoration: const InputDecoration(labelText: 'Insumo / Embalagem'),
+                              items: _insumos.map((i) {
+                                return DropdownMenuItem<String>(
+                                  value: i['id']?.toString(),
+                                  child: Text(
+                                    '${i['nome']} (Saldo: ${i['quantidadeAtual']} un)',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                );
+                              }).toList(),
+                              onChanged: (val) => setDlgState(() => itemIdSelecionado = val),
                             ),
-                          );
-                        }).toList(),
-                        onChanged: (val) => setDlgState(() => itemIdSelecionado = val),
-                      ),
+                    if (tipoSelecionado == 'PRODUTO')
+                      _produtos.isEmpty
+                          ? Text(
+                              'Nenhuma peça cadastrada no Catálogo.',
+                              style: TextStyle(color: context.appTextSecondary, fontSize: 12.5),
+                            )
+                          : DropdownButtonFormField<String>(
+                              key: const Key('dropdown_avaria_produto'),
+                              value: _produtos.any((p) => p['id']?.toString() == itemIdSelecionado)
+                                  ? itemIdSelecionado
+                                  : null,
+                              isExpanded: true,
+                              decoration: const InputDecoration(labelText: 'Peça do Catálogo'),
+                              items: _produtos.map((p) {
+                                return DropdownMenuItem<String>(
+                                  value: p['id']?.toString(),
+                                  child: Text(
+                                    '${p['nome']} (Prateleira: ${p['estoqueProntoUnidades'] ?? 0} un)',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                );
+                              }).toList(),
+                              onChanged: (val) => setDlgState(() => itemIdSelecionado = val),
+                            ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: qtdController,
@@ -233,32 +283,34 @@ class _DamagesScreenState extends State<DamagesScreen> {
                   child: const Text('Cancelar'),
                 ),
                 ElevatedButton(
-                  onPressed: () async {
-                    if (itemIdSelecionado == null || qtd <= 0) return;
+                  key: const Key('btn_confirmar_avaria_modal'),
+                  onPressed: !podeConfirmar
+                      ? null
+                      : () async {
+                          await DbHelper.registrarAvaria(
+                            tipoItem: tipoSelecionado,
+                            itemId: itemIdSelecionado!,
+                            itemNome: itemNome,
+                            quantidadePerdida: qtd,
+                            unidade: unidade,
+                            custoEstimadoPerda: double.parse(custoEstimado.toStringAsFixed(2)),
+                            motivo: motivoController.text,
+                            observacoes: obsController.text,
+                          );
+                          CloudSyncService.dataVersion.value++;
 
-                    await DbHelper.registrarAvaria(
-                      tipoItem: tipoSelecionado,
-                      itemId: itemIdSelecionado!,
-                      itemNome: itemNome,
-                      quantidadePerdida: qtd,
-                      unidade: unidade,
-                      custoEstimadoPerda: custoEstimado,
-                      motivo: motivoController.text,
-                      observacoes: obsController.text,
-                    );
+                          if (!ctx.mounted) return;
+                          Navigator.pop(ctx);
+                          await _carregarDados();
 
-                    if (!ctx.mounted) return;
-                    Navigator.pop(ctx);
-                    await _carregarDados();
-
-                    if (!context.mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Avaria registrada com sucesso! Baixa de $qtd$unidade efetuada no estoque.'),
-                        backgroundColor: AppColors.dangerDark,
-                      ),
-                    );
-                  },
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(this.context).showSnackBar(
+                            SnackBar(
+                              content: Text('Avaria registrada com sucesso! Baixa de $qtd$unidade efetuada no estoque.'),
+                              backgroundColor: AppColors.dangerDark,
+                            ),
+                          );
+                        },
                   style: ElevatedButton.styleFrom(backgroundColor: AppColors.dangerDark, foregroundColor: Colors.white),
                   child: const Text('Confirmar Baixa por Avaria'),
                 ),
@@ -361,8 +413,11 @@ class _DamagesScreenState extends State<DamagesScreen> {
                             final unidade = av['unidade'] ?? 'g';
                             final custo = (av['custoEstimadoPerda'] as num?)?.toDouble() ?? 0.0;
                             final motivo = av['motivo'] ?? 'Sem motivo informado';
-                            final dataStr = av['dataAvaria'] != null
-                                ? DateFormat('dd/MM/yyyy HH:mm').format(DateTime.parse(av['dataAvaria']))
+                            final parsedData = av['dataAvaria'] != null
+                                ? DateTime.tryParse(av['dataAvaria'].toString())
+                                : null;
+                            final dataStr = parsedData != null
+                                ? DateFormat('dd/MM/yyyy HH:mm').format(parsedData)
                                 : '';
 
                             return Card(

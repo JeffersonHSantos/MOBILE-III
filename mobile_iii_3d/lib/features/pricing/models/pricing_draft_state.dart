@@ -95,6 +95,9 @@ class PricingDraftState {
     if (extra['margemLucro'] is num) {
       margemLucro = (extra['margemLucro'] as num).toDouble();
     }
+    if (extra['margemLucroInsumos'] is num) {
+      margemLucroInsumos = (extra['margemLucroInsumos'] as num).toDouble();
+    }
     if (extra['taxaFalha'] is num) {
       taxaFalha = (extra['taxaFalha'] as num).toDouble();
     }

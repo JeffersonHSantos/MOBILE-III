@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../database/db_helper.dart';
+import '../../../services/bundle_service.dart';
 import '../../../services/cloud_sync_service.dart';
 import '../../../services/commercial_tools_service.dart';
 import '../../../services/company_settings_service.dart';
@@ -33,6 +34,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
   List<Map<String, dynamic>> _vendas = [];
   List<Map<String, dynamic>> _clientes = [];
   List<Map<String, dynamic>> _produtos = [];
+  List<Map<String, dynamic>> _insumos = [];
   List<Map<String, dynamic>> _canaisVenda = [];
   List<Map<String, dynamic>> _formasPagamento = [];
   String _busca = '';
@@ -98,6 +100,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       DbHelper.getAll('produtos'),
       DbHelper.getAll('canais_venda'),
       DbHelper.getAll('formas_pagamento'),
+      DbHelper.getAll('insumos'),
     ]);
     final validadeDias = await validadeFuture;
     final tables = await tablesFuture;
@@ -106,6 +109,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     final produtos = tables[2];
     final canais = tables[3];
     final formas = tables[4];
+    final insumos = tables[5];
 
     if (!mounted) return;
     setState(() {
@@ -113,6 +117,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       _vendas = vendas.reversed.toList();
       _clientes = clientes;
       _produtos = produtos;
+      _insumos = insumos;
       _canaisVenda = canais;
       _formasPagamento = formas;
       _isLoading = false;
@@ -178,7 +183,22 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
     }
 
     final valorFinal = (orc['valorTotal'] as num?)?.toDouble() ?? 0.0;
-    final thumbBytes = ImagePasteService.decodeBase64Safe(orc['thumbnailBase64']);
+    Uint8List? thumbBytes = ImagePasteService.decodeBase64Safe(orc['thumbnailBase64']);
+    if (thumbBytes == null) {
+      final linkedProd = OrderWorkflowService.resolveLinkedCatalogProduct(orc, _produtos);
+      if (linkedProd != null) {
+        final extraProd = BundleService.parseExtra(linkedProd);
+        thumbBytes = ImagePasteService.decodeBase64Safe(
+          extraProd['thumbnailBase64'] ?? linkedProd['thumbnailBase64'],
+        );
+      } else {
+        final linkedInsumo = OrderWorkflowService.resolveLinkedCatalogInsumo(orc, _insumos);
+        if (linkedInsumo != null) {
+          thumbBytes = ImagePasteService.decodeBase64Safe(linkedInsumo['thumbnailBase64']);
+        }
+      }
+    }
+    final cliente = _findCliente(orc['clienteId']);
     return QuoteExportData(
       projeto: projeto,
       materiaisResumo: materiaisResumo,
@@ -194,6 +214,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       vendaId: orc['id']?.toString(),
       codigoOrcamento: orc['codigoOrcamento']?.toString(),
       clienteNome: _getNomeCliente(orc['clienteId']),
+      clienteTelefoneWhatsapp: cliente?['telefoneWhatsapp']?.toString(),
       publicQuoteId: orc['publicQuoteId']?.toString(),
       statusOrcamento: (orc['statusOrcamento'] ?? 'PENDENTE').toString(),
       isCatalogItem: isCatalogItem,
@@ -483,10 +504,13 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
       'observacoes': orc['observacoes'] ?? '',
       'filamentosJson': orc['filamentosJson'],
       'insumosJson': orc['insumosJson'],
+      if (orc['composicaoCustosJson'] != null)
+        'composicaoCustosJson': orc['composicaoCustosJson'],
       if (orc['produtoId'] != null) 'produtoId': orc['produtoId'],
       'quantidadePecas': OrderWorkflowService.extractQuantidadePecas(orc),
       if (orc['thumbnailBase64'] != null) 'thumbnailBase64': orc['thumbnailBase64'],
     });
+    _notifyOtherScreens();
     await _carregarDados();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -745,16 +769,19 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
 
   Future<void> _atenderDoEstoque(
     Map<String, dynamic> orcamento,
-    Map<String, dynamic> produto,
-  ) async {
+    Map<String, dynamic> item, {
+    bool isInsumo = false,
+  }) async {
     final qtd = OrderWorkflowService.extractQuantidadePecas(orcamento);
-    final disponivel = OrderWorkflowService.getAvailableStock(produto, _produtos);
+    final disponivel = isInsumo
+        ? ((item['quantidadeAtual'] as num?)?.toInt() ?? 0).clamp(0, 999999)
+        : OrderWorkflowService.getAvailableStock(item, _produtos, allInsumos: _insumos);
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Atender da Prateleira?'),
+        title: Text(isInsumo ? 'Atender Acessório do Estoque?' : 'Atender da Prateleira?'),
         content: Text(
-          'Deseja separar ${qtd}x "${produto['nome']}" do estoque pronto (saldo atual: $disponivel un → ${disponivel - qtd} un)?\n\n'
+          'Deseja separar ${qtd}x "${item['nome']}" do estoque pronto (saldo atual: $disponivel un → ${disponivel - qtd} un)?\n\n'
           'O pagamento continua independente: confirme quando o cliente pagar.',
         ),
         actions: [
@@ -852,7 +879,7 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                             ),
                             subtitle: Text(
                               linkedProd != null
-                                  ? 'Saldo pronto passará de ${OrderWorkflowService.getAvailableStock(linkedProd, _produtos)} para ${OrderWorkflowService.getAvailableStock(linkedProd, _produtos) + qtd} un.'
+                                  ? 'Saldo pronto passará de ${OrderWorkflowService.getAvailableStock(linkedProd, _produtos, allInsumos: _insumos)} para ${OrderWorkflowService.getAvailableStock(linkedProd, _produtos, allInsumos: _insumos) + qtd} un.'
                                   : 'Cria o item no Catálogo já com $qtd un pronta(s) para venda futura.',
                               style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
                             ),
@@ -1447,9 +1474,13 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
         final restante = OrderWorkflowService.valorRestante(orc);
         final qtdPecas = OrderWorkflowService.extractQuantidadePecas(orc);
         final linkedProd = OrderWorkflowService.resolveLinkedCatalogProduct(orc, _produtos);
-        final estoqueCatalogo = linkedProd != null
-            ? OrderWorkflowService.getAvailableStock(linkedProd, _produtos)
-            : null;
+        final linkedInsumo = OrderWorkflowService.resolveLinkedCatalogInsumo(orc, _insumos);
+        final isInsumoOrder = linkedInsumo != null || OrderWorkflowService.isLinkedInsumoQuote(orc);
+        final estoqueCatalogo = linkedInsumo != null
+            ? ((linkedInsumo['quantidadeAtual'] as num?)?.toInt() ?? 0).clamp(0, 999999)
+            : (linkedProd != null
+                ? OrderWorkflowService.getAvailableStock(linkedProd, _produtos, allInsumos: _insumos)
+                : null);
         final aguardandoEncaminhamento = OrderWorkflowService.isAguardandoEncaminhamento(orc);
         final emProducao = OrderWorkflowService.isEmProducao(orc);
         final produzidoOuSeparado = OrderWorkflowService.isProduzidoOuSeparado(orc);
@@ -1774,17 +1805,29 @@ class _QuotesScreenState extends State<QuotesScreen> with SingleTickerProviderSt
                           ],
                           if (statusOrc == 'APROVADO') ...[
                             if (aguardandoEncaminhamento) ...[
-                              ElevatedButton.icon(
-                                key: Key('btn_mandar_producao_${orc['id']}'),
-                                onPressed: () => _enviarParaProducao(orc),
-                                icon: const Icon(Icons.print_rounded, size: 18),
-                                label: const Text('Mandar para Produção'),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: AppColors.primary,
-                                  foregroundColor: Colors.white,
+                              if (!isInsumoOrder)
+                                ElevatedButton.icon(
+                                  key: Key('btn_mandar_producao_${orc['id']}'),
+                                  onPressed: () => _enviarParaProducao(orc),
+                                  icon: const Icon(Icons.print_rounded, size: 18),
+                                  label: const Text('Mandar para Produção'),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: AppColors.primary,
+                                    foregroundColor: Colors.white,
+                                  ),
                                 ),
-                              ),
-                              if (linkedProd != null && (estoqueCatalogo ?? 0) >= qtdPecas)
+                              if (linkedInsumo != null && (estoqueCatalogo ?? 0) >= qtdPecas)
+                                ElevatedButton.icon(
+                                  key: Key('btn_atender_estoque_${orc['id']}'),
+                                  onPressed: () => _atenderDoEstoque(orc, linkedInsumo, isInsumo: true),
+                                  icon: const Icon(Icons.inventory_2_rounded, size: 17),
+                                  label: const Text('Atender do Estoque'),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF0D9488),
+                                    foregroundColor: Colors.white,
+                                  ),
+                                )
+                              else if (linkedProd != null && (estoqueCatalogo ?? 0) >= qtdPecas)
                                 ElevatedButton.icon(
                                   key: Key('btn_atender_estoque_${orc['id']}'),
                                   onPressed: () => _atenderDoEstoque(orc, linkedProd),

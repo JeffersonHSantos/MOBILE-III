@@ -242,6 +242,7 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
       thumbnailBytes: quote.thumbnailBytes,
       codigoOrcamento: quote.codigoOrcamento,
       clienteNome: quote.clienteNome,
+      publicQuoteId: quote.id,
       isCatalogItem: quote.isCatalogItem,
       estoqueDisponivel: quote.estoqueDisponivel,
     );
@@ -249,6 +250,7 @@ class _PublicQuoteScreenState extends State<PublicQuoteScreen> {
     await QuoteExportService.exportPdf(
       context,
       exportData,
+      publishInteractiveLink: false,
       overrideCompanyName: _resolvedCompanyName(quote),
       overrideCompanyLogoBytes: _resolvedCompanyLogo(quote),
       overrideSocials: _resolvedSocials(quote),

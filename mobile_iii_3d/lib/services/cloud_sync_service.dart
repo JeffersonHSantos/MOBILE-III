@@ -183,7 +183,7 @@ Você foi convidado(a) para acessar o estúdio *${invite.workspaceName}* como *$
 *Link direto:* $link
 
 Como entrar:
-1. Abra o app e crie sua conta (ou entre com Google/GitHub).
+1. Abra o app e crie sua conta (ou entre com Google).
 2. Vá em *Config. → Equipe & Estúdio Compartilhado*.
 3. Digite o código *${invite.code}* e toque em *Entrar no Estúdio*.
 _(Válido por 24 horas • uso único)_''';
@@ -929,7 +929,7 @@ _(Válido por 24 horas • uso único)_''';
     final wsId = _activeWorkspaceId;
     final ws = activeWorkspace.value;
     if (!isCloudEnabledForUser || uid == null || wsId == null || ws == null) {
-      return (null, 'Entre com uma conta Firebase (E-mail, Google ou GitHub) para gerar convites.');
+      return (null, 'Entre com uma conta Firebase (E-mail ou Google) para gerar convites.');
     }
     if (!ws.isOwner(uid)) {
       return (null, 'Apenas o dono do estúdio pode gerar códigos de convite.');
@@ -971,7 +971,7 @@ _(Válido por 24 horas • uso único)_''';
   static Future<String?> acceptInviteCode(String rawCode) async {
     final uid = _activeUid;
     if (!isCloudEnabledForUser || uid == null) {
-      return 'Entre com uma conta Firebase (E-mail, Google ou GitHub) antes de aceitar um convite.';
+      return 'Entre com uma conta Firebase (E-mail ou Google) antes de aceitar um convite.';
     }
 
     final code = normalizeInviteCode(rawCode);

@@ -302,9 +302,11 @@ class CommercialToolsService {
 
       final vendaId = p['vendaId']?.toString();
       final venda = vendaId != null ? vendasPorId[vendaId] : null;
-      if (venda == null) continue;
 
-      final filJson = (venda['filamentosJson'] ?? '').toString().trim();
+      final filJsonVenda = (venda?['filamentosJson'] ?? '').toString().trim();
+      final filJson = (filJsonVenda.isNotEmpty && filJsonVenda != '[]')
+          ? filJsonVenda
+          : (p['filamentosJson'] ?? '').toString().trim();
       if (filJson.isNotEmpty) {
         try {
           final decoded = jsonDecode(filJson);
@@ -322,7 +324,10 @@ class CommercialToolsService {
         } catch (_) {}
       }
 
-      final insJson = (venda['insumosJson'] ?? '').toString().trim();
+      final insJsonVenda = (venda?['insumosJson'] ?? '').toString().trim();
+      final insJson = (insJsonVenda.isNotEmpty && insJsonVenda != '[]')
+          ? insJsonVenda
+          : (p['insumosJson'] ?? '').toString().trim();
       if (insJson.isNotEmpty) {
         try {
           final decoded = jsonDecode(insJson);

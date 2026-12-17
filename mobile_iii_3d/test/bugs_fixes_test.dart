@@ -678,6 +678,7 @@ void main() {
     // Botão Enviar Orçamento direto do Catálogo
     final btnEnviar = find.byKey(const Key('btn_enviar_orcamento_prod_ficha_test'));
     await tester.ensureVisible(btnEnviar);
+    await tester.pumpAndSettle();
     await tester.tap(btnEnviar);
     await tester.pumpAndSettle();
     expect(find.text('Exportar Orçamento ao Cliente'), findsOneWidget);
@@ -688,6 +689,7 @@ void main() {
     PricingDraftState.reset();
     final menuBtn = find.byKey(const Key('menu_acoes_produto_prod_ficha_test'));
     await tester.ensureVisible(menuBtn);
+    await tester.pumpAndSettle();
     await tester.tap(menuBtn);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Reabrir na Precificação'));

@@ -196,26 +196,31 @@ class SlicerParserService {
         filaments.addAll(rawFilaments);
       }
 
-      // Se não encontrou dados estruturados no XML, busca em arquivos de configuração alternativos
-      if (filaments.isEmpty) {
-        for (final file in archive.files) {
-          if (file.name.endsWith('.gcode') || file.name.endsWith('gcode.txt')) {
-            final content = utf8.decode(file.content as List<int>, allowMalformed: true);
-            final gcodeResult = parseGcodeString(content, fileName);
-            if (gcodeResult.totalTimeMinutes > 0 || gcodeResult.totalWeightGrams > 0) {
-              return SlicerParseResult(
-                fileName: fileName,
-                totalTimeMinutes: gcodeResult.totalTimeMinutes,
-                totalWeightGrams: gcodeResult.totalWeightGrams,
-                purgeWeightGrams: gcodeResult.purgeWeightGrams,
-                filamentChanges: gcodeResult.filamentChanges,
-                timeIncludesChanges: gcodeResult.timeIncludesChanges,
-                plateCopies: gcodeResult.plateCopies,
-                filaments: gcodeResult.filaments,
-                thumbnailBytes: thumbnailBytes ?? gcodeResult.thumbnailBytes,
-                techSheet: gcodeResult.techSheet,
-              );
-            }
+      // Extrai ficha técnica de arquivos .gcode internos mesmo quando slice_info.config já trouxe filamentos
+      SlicerTechnicalSheet? extractedTechSheet;
+      for (final file in archive.files) {
+        if (file.name.endsWith('.gcode') || file.name.endsWith('gcode.txt')) {
+          final content = utf8.decode(file.content as List<int>, allowMalformed: true);
+          final gcodeResult = parseGcodeString(content, fileName);
+          if (gcodeResult.techSheet != null && gcodeResult.techSheet!.hasAnyInfo) {
+            extractedTechSheet ??= gcodeResult.techSheet;
+          }
+          if (filaments.isEmpty && (gcodeResult.totalTimeMinutes > 0 || gcodeResult.totalWeightGrams > 0)) {
+            return SlicerParseResult(
+              fileName: fileName,
+              totalTimeMinutes: gcodeResult.totalTimeMinutes,
+              totalWeightGrams: gcodeResult.totalWeightGrams,
+              purgeWeightGrams: gcodeResult.purgeWeightGrams,
+              filamentChanges: gcodeResult.filamentChanges,
+              timeIncludesChanges: gcodeResult.timeIncludesChanges,
+              plateCopies: gcodeResult.plateCopies,
+              filaments: gcodeResult.filaments,
+              thumbnailBytes: thumbnailBytes ?? gcodeResult.thumbnailBytes,
+              techSheet: gcodeResult.techSheet,
+            );
+          }
+          if (filaments.isNotEmpty && extractedTechSheet != null) {
+            break;
           }
         }
       }
@@ -240,6 +245,7 @@ class SlicerParserService {
         plateCopies: plateCopies,
         filaments: filaments,
         thumbnailBytes: thumbnailBytes,
+        techSheet: extractedTechSheet,
       );
     } catch (e) {
       debugPrint('Erro ao fazer parse do .3mf: $e');

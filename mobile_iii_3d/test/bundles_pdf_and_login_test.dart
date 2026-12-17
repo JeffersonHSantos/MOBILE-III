@@ -50,7 +50,7 @@ void main() {
     }
   });
 
-  testWidgets('LoginScreen exibe botões sociais Google, Apple e GitHub com alto contraste no Modo Escuro', (tester) async {
+  testWidgets('LoginScreen exibe botão social Google e remove Apple e GitHub no Modo Escuro', (tester) async {
     await tester.pumpWidget(MaterialApp(
       theme: ThemeService.darkTheme,
       home: const LoginScreen(),
@@ -58,13 +58,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('btn_social_google')), findsOneWidget);
-    expect(find.byKey(const Key('btn_social_apple')), findsOneWidget);
-    expect(find.byKey(const Key('btn_social_github')), findsOneWidget);
-
-    final appleIcon = tester.widget<AppleBrandIcon>(find.byType(AppleBrandIcon));
-    final githubIcon = tester.widget<GitHubBrandIcon>(find.byType(GitHubBrandIcon));
-    expect(appleIcon.color, Colors.white);
-    expect(githubIcon.color, Colors.white);
+    expect(find.byType(GoogleBrandIcon), findsOneWidget);
+    expect(find.byKey(const Key('btn_social_apple')), findsNothing);
+    expect(find.byKey(const Key('btn_social_github')), findsNothing);
   });
 
   test('BundleService soma peças, aplica desconto comercial e bloqueia desconto abaixo do custo', () {

@@ -1,12 +1,17 @@
+import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:url_launcher/url_launcher.dart';
+import '../widgets/app_ui.dart';
 import 'company_settings_service.dart';
+import 'image_paste_service.dart';
 import 'pdf_share_service.dart';
+import 'pdf_share_stub.dart' if (dart.library.js_interop) 'pdf_share_web.dart';
 import 'pix_service.dart';
 import 'public_quote_service.dart';
 
@@ -28,6 +33,7 @@ class QuoteExportData {
   final String? vendaId;
   final String? codigoOrcamento;
   final String? clienteNome;
+  final String? clienteTelefoneWhatsapp;
   final String? publicQuoteId;
   final String statusOrcamento;
   final bool isCatalogItem;
@@ -51,6 +57,7 @@ class QuoteExportData {
     this.vendaId,
     this.codigoOrcamento,
     this.clienteNome,
+    this.clienteTelefoneWhatsapp,
     this.publicQuoteId,
     this.statusOrcamento = 'PENDENTE',
     this.isCatalogItem = false,
@@ -62,6 +69,7 @@ class QuoteExportData {
     String? codigoOrcamento,
     String? publicQuoteId,
     String? clienteNome,
+    String? clienteTelefoneWhatsapp,
     Uint8List? thumbnailBytes,
     bool? isCatalogItem,
     int? estoqueDisponivel,
@@ -84,6 +92,7 @@ class QuoteExportData {
       vendaId: vendaId ?? this.vendaId,
       codigoOrcamento: codigoOrcamento ?? this.codigoOrcamento,
       clienteNome: clienteNome ?? this.clienteNome,
+      clienteTelefoneWhatsapp: clienteTelefoneWhatsapp ?? this.clienteTelefoneWhatsapp,
       publicQuoteId: publicQuoteId ?? this.publicQuoteId,
       statusOrcamento: statusOrcamento,
       isCatalogItem: isCatalogItem ?? this.isCatalogItem,
@@ -186,6 +195,184 @@ $labelValor $valor
 _Validade do orçamento: ${data.validadeDias} dias._''';
   }
 
+  /// Gera a mensagem comercial completa do WhatsApp seguida diretamente pelo link do orçamento.
+  /// Usada tanto no modo **ORÇAMENTO COMPLETO** (com a foto do produto) quanto no envio do **.PDF**.
+  static String buildCompleteWhatsAppMessage(
+    QuoteExportData data, {
+    String? link,
+  }) {
+    final base = buildWhatsAppMessage(data);
+    final cleanLink = (link ?? '').trim();
+    if (cleanLink.isEmpty) return base;
+    return '$base\n$cleanLink';
+  }
+
+  static String _safeFileSlug(String projeto) {
+    final safeName = projeto
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    return safeName.isEmpty ? 'projeto_3d' : safeName;
+  }
+
+  static Future<void> _copyToClipboardSafe(String text) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+    } catch (_) {}
+  }
+
+  static Future<T> _runWithPreparationDialog<T>(
+    BuildContext context,
+    String label,
+    Future<T> Function() task,
+  ) async {
+    BuildContext? dialogCtx;
+    ModalRoute<dynamic>? dialogRoute;
+    bool finished = false;
+
+    void dismissDialog() {
+      final ctx = dialogCtx;
+      final route = dialogRoute;
+      dialogCtx = null;
+      dialogRoute = null;
+      if (ctx != null && ctx.mounted) {
+        if (route != null && route.isActive) {
+          Navigator.of(ctx).removeRoute(route);
+        } else if (Navigator.of(ctx).canPop()) {
+          Navigator.of(ctx).pop();
+        }
+      }
+    }
+
+    // Só exibe o indicador se a preparação demorar mais de 180ms (evita piscar e race em cache/offline).
+    final timer = Timer(const Duration(milliseconds: 180), () {
+      if (finished || !context.mounted) return;
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) {
+          final route = ModalRoute.of(ctx);
+          if (finished) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (ctx.mounted && route != null && route.isActive) {
+                Navigator.of(ctx).removeRoute(route);
+              }
+            });
+            return const SizedBox.shrink();
+          }
+          dialogCtx = ctx;
+          dialogRoute = route;
+          return PopScope(
+            canPop: false,
+            child: AlertDialog(
+              content: Row(
+                children: [
+                  const SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(strokeWidth: 2.5),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Text(
+                      label,
+                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    });
+
+    try {
+      return await task();
+    } finally {
+      finished = true;
+      timer.cancel();
+      dismissDialog();
+    }
+  }
+
+  static Future<({
+    QuoteExportData data,
+    String link,
+    bool isInteractive,
+    bool autoSavedPending,
+  })> _prepareQuoteAndLink(
+    QuoteExportData data, {
+    Future<QuoteExportData> Function()? onPrepareInteractiveLink,
+    bool publishInteractive = true,
+  }) async {
+    var effectiveData = data;
+    bool autoSavedPending = false;
+    if (onPrepareInteractiveLink != null) {
+      try {
+        final prepared = await onPrepareInteractiveLink();
+        autoSavedPending = data.vendaId == null && prepared.vendaId != null;
+        effectiveData = prepared;
+      } catch (_) {}
+    }
+
+    PublishedPublicQuote? published;
+    if (publishInteractive) {
+      published = await PublicQuoteService.publishInteractiveQuote(
+        projeto: effectiveData.projeto,
+        materiaisResumo: effectiveData.materiaisResumo,
+        tempoMinutos: effectiveData.tempoMinutos,
+        valorFinal: effectiveData.valorFinal,
+        valorOriginalSemDesconto: effectiveData.valorOriginalSemDesconto,
+        kitItems: effectiveData.kitItems,
+        canalNome: effectiveData.canalNome,
+        formaPagamento: effectiveData.formaPagamento,
+        validadeDias: effectiveData.validadeDias,
+        quantidadePecas: effectiveData.isSingleCatalogOffer ? 1 : effectiveData.quantidadePecas,
+        valorUnitario: effectiveData.isSingleCatalogOffer ? null : effectiveData.valorUnitario,
+        alturaMm: effectiveData.alturaMm,
+        pesoGramas: effectiveData.isSingleCatalogOffer ? null : effectiveData.pesoGramas,
+        thumbnailBytes: effectiveData.thumbnailBytes,
+        vendaId: effectiveData.vendaId,
+        codigoOrcamento: effectiveData.codigoOrcamento,
+        clienteNome: effectiveData.clienteNome,
+        existingPublicQuoteId: effectiveData.publicQuoteId,
+        initialStatus: effectiveData.statusOrcamento,
+        isCatalogItem: effectiveData.isCatalogItem,
+        estoqueDisponivel: effectiveData.estoqueDisponivel,
+      );
+    }
+
+    if (published != null && published.publicQuoteId != null) {
+      effectiveData = effectiveData.copyWith(publicQuoteId: published.publicQuoteId);
+    }
+
+    final existingId = (effectiveData.publicQuoteId ?? '').trim();
+    final bool isInteractive =
+        (published != null && published.isInteractiveCloud) || existingId.isNotEmpty;
+
+    final String link;
+    if (published != null) {
+      link = published.url;
+    } else if (existingId.isNotEmpty) {
+      final readyToBuy = effectiveData.isCatalogItem &&
+          (effectiveData.estoqueDisponivel ?? 0) >= effectiveData.quantidadePecas;
+      link = PublicQuoteService.buildInteractiveUrl(
+        existingId,
+        isReadyToBuy: readyToBuy,
+      );
+    } else {
+      link = buildShareableLink(effectiveData);
+    }
+
+    return (
+      data: effectiveData,
+      link: link,
+      isInteractive: isInteractive,
+      autoSavedPending: autoSavedPending,
+    );
+  }
+
   /// Abre WhatsApp Web/App com a mensagem pronta e copia para área de transferência como fallback.
   static Future<void> shareViaWhatsApp(
     BuildContext context,
@@ -194,7 +381,11 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
     final msg = buildWhatsAppMessage(data);
     await Clipboard.setData(ClipboardData(text: msg));
 
-    final uri = Uri.parse('https://wa.me/?text=${Uri.encodeComponent(msg)}');
+    final phone = PublicQuoteService.normalizeWhatsAppDigits(data.clienteTelefoneWhatsapp);
+    final uri = PdfShareService.buildWhatsAppMessageUri(
+      message: msg,
+      whatsAppPhoneDigits: phone,
+    );
     final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
 
     if (!context.mounted) return;
@@ -206,6 +397,528 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
               : 'Orçamento copiado! Cole no WhatsApp para enviar ao cliente.',
         ),
         backgroundColor: const Color(0xFF16A34A),
+      ),
+    );
+  }
+
+  /// **ORÇAMENTO COMPLETO**: publica/resolve o link interativo, monta a mensagem completa
+  /// do WhatsApp + link e entrega **Foto do produto + Mensagem + Link** juntos para o WhatsApp.
+  static Future<void> shareCompleteBudget(
+    BuildContext context,
+    QuoteExportData data, {
+    Future<QuoteExportData> Function()? onPrepareInteractiveLink,
+    bool showLoadingDialog = true,
+  }) async {
+    Future<({
+      QuoteExportData data,
+      String link,
+      bool isInteractive,
+      bool autoSavedPending,
+    })> prepareTask() => _prepareQuoteAndLink(
+          data,
+          onPrepareInteractiveLink: onPrepareInteractiveLink,
+          publishInteractive: true,
+        );
+
+    final prepared = showLoadingDialog
+        ? await _runWithPreparationDialog(
+            context,
+            'Preparando orçamento completo...',
+            prepareTask,
+          )
+        : await prepareTask();
+
+    final effectiveData = prepared.data;
+    final link = prepared.link;
+    final completeMessage = buildCompleteWhatsAppMessage(effectiveData, link: link);
+    final phoneDigits =
+        PublicQuoteService.normalizeWhatsAppDigits(effectiveData.clienteTelefoneWhatsapp);
+
+    unawaited(_copyToClipboardSafe(completeMessage));
+
+    if (!context.mounted) return;
+
+    Uint8List? currentPhoto = effectiveData.thumbnailBytes;
+    final codLimpo = (effectiveData.codigoOrcamento ?? '').trim();
+    final codPrefix = codLimpo.isNotEmpty ? '$codLimpo • ' : '';
+    final shareTitle = 'Orçamento — $codPrefix${effectiveData.projeto}';
+    final directImageShare = PdfShareService.supportsDirectImageShare;
+    final supportsCopyPhoto = PdfShareService.supportsClipboardImageWrite;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (modalCtx, setSheetState) {
+          final isDark = Theme.of(modalCtx).brightness == Brightness.dark;
+          final boxBg = isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC);
+          final boxBorder = isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1);
+          final hasPhoto = currentPhoto != null && currentPhoto!.isNotEmpty;
+          final mediaInfo =
+              hasPhoto ? PdfShareService.detectImageMediaInfo(currentPhoto!) : null;
+          final photoFileName = hasPhoto
+              ? 'foto_${_safeFileSlug(effectiveData.projeto)}.${mediaInfo!.extension}'
+              : '';
+
+          return SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF16A34A).withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Icon(
+                          Icons.auto_awesome_rounded,
+                          color: Color(0xFF16A34A),
+                          size: 24,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'ORÇAMENTO COMPLETO',
+                              style: TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 0.3,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '$codPrefix${effectiveData.projeto} • ${_currency.format(effectiveData.valorFinal)}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: modalCtx.appTextSecondary,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (prepared.isInteractive) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF10B981).withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: const Color(0xFF10B981).withValues(alpha: 0.38),
+                        ),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Padding(
+                            padding: EdgeInsets.only(top: 1),
+                            child: Icon(Icons.bolt_rounded, size: 15, color: Color(0xFF10B981)),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              prepared.autoSavedPending && codLimpo.isNotEmpty
+                                  ? 'Salvo automaticamente em Orçamentos como $codLimpo! O link já permite aprovar/recusar ao vivo.'
+                                  : 'Link interativo incluído! O cliente vê os detalhes e pode aprovar ou recusar ao vivo.',
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                height: 1.3,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  // CARD DA FOTO DO PRODUTO
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: boxBg,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: hasPhoto
+                            ? const Color(0xFF16A34A).withValues(alpha: 0.45)
+                            : boxBorder,
+                      ),
+                    ),
+                    child: hasPhoto
+                        ? Row(
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(8),
+                                child: Image.memory(
+                                  currentPhoto!,
+                                  width: 58,
+                                  height: 58,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, _, _) => Container(
+                                    width: 58,
+                                    height: 58,
+                                    color: boxBorder.withValues(alpha: 0.35),
+                                    child: const Icon(Icons.image_outlined, size: 24),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'Foto do produto anexada',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '$photoFileName • ${PdfShareService.formatByteSize(currentPhoto!.length)}',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: modalCtx.appTextSecondary,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                key: const Key('btn_complete_trocar_foto'),
+                                tooltip: 'Trocar foto',
+                                onPressed: () async {
+                                  final picked = await ImagePasteService.pickImageFromGallery();
+                                  if (picked != null && picked.isNotEmpty && modalCtx.mounted) {
+                                    setSheetState(() => currentPhoto = picked);
+                                  }
+                                },
+                                icon: const Icon(Icons.photo_library_outlined, size: 19),
+                              ),
+                            ],
+                          )
+                        : Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF59E0B).withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: const Icon(
+                                  Icons.add_photo_alternate_outlined,
+                                  color: Color(0xFFF59E0B),
+                                  size: 20,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'Sem foto anexada neste orçamento',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    Text(
+                                      'Adicione uma foto agora ou envie só mensagem + link.',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: modalCtx.appTextSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              TextButton(
+                                key: const Key('btn_complete_anexar_foto'),
+                                onPressed: () async {
+                                  final picked = await ImagePasteService.pickImageFromGallery();
+                                  if (picked != null && picked.isNotEmpty && modalCtx.mounted) {
+                                    setSheetState(() => currentPhoto = picked);
+                                  }
+                                },
+                                child: const Text('Anexar'),
+                              ),
+                            ],
+                          ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Mensagem + Link que serão enviados:',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: modalCtx.appTextSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    constraints: const BoxConstraints(maxHeight: 150),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: boxBg,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: boxBorder),
+                    ),
+                    child: SingleChildScrollView(
+                      child: SelectableText(
+                        completeMessage,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          height: 1.35,
+                          color: isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1E293B),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  ElevatedButton.icon(
+                    key: const Key('btn_complete_enviar_whatsapp'),
+                    onPressed: () async {
+                      if (hasPhoto && directImageShare) {
+                        // IMPORTANTE: shareMediaToApps DEVE ser o primeiro await no toque para
+                        // preservar a ativação do gesto exigida pelo Web Share API mobile.
+                        final photoBytes = currentPhoto!;
+                        final outcome = await PdfShareService.shareMediaToApps(
+                          bytes: photoBytes,
+                          fileName: photoFileName,
+                          mimeType: mediaInfo!.mimeType,
+                          title: shareTitle,
+                          text: completeMessage,
+                        );
+                        try {
+                          await Clipboard.setData(ClipboardData(text: completeMessage));
+                        } catch (_) {}
+                        if (!sheetCtx.mounted) return;
+                        if (outcome == PlatformPdfShareOutcome.shared) {
+                          Navigator.pop(sheetCtx);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Orçamento completo enviado (foto + mensagem + link)!',
+                                ),
+                                backgroundColor: Color(0xFF16A34A),
+                              ),
+                            );
+                          }
+                          return;
+                        }
+                        if (outcome == PlatformPdfShareOutcome.sharedFileOnly) {
+                          Navigator.pop(sheetCtx);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: const Text(
+                                  'Foto enviada! A mensagem + link foram copiados — cole na conversa ou abra o WhatsApp.',
+                                ),
+                                backgroundColor: AppColors.info,
+                                action: SnackBarAction(
+                                  label: 'Abrir WhatsApp',
+                                  textColor: Colors.white,
+                                  onPressed: () {
+                                    final uri = PdfShareService.buildWhatsAppMessageUri(
+                                      message: completeMessage,
+                                      whatsAppPhoneDigits: phoneDigits,
+                                    );
+                                    launchUrl(uri, mode: LaunchMode.externalApplication);
+                                  },
+                                ),
+                              ),
+                            );
+                          }
+                          return;
+                        }
+                        if (outcome == PlatformPdfShareOutcome.cancelled) {
+                          return;
+                        }
+                        // Fallback se navegador retornou unsupported -> segue fluxo desktop abaixo
+                      }
+
+                      if (hasPhoto) {
+                        await PdfShareService.downloadFile(
+                          bytes: currentPhoto!,
+                          fileName: photoFileName,
+                          mimeType: mediaInfo!.mimeType,
+                        );
+                      }
+                      await Clipboard.setData(ClipboardData(text: completeMessage));
+                      final uri = PdfShareService.buildWhatsAppMessageUri(
+                        message: completeMessage,
+                        whatsAppPhoneDigits: phoneDigits,
+                      );
+                      await launchUrl(uri, mode: LaunchMode.externalApplication);
+                      if (!sheetCtx.mounted) return;
+                      Navigator.pop(sheetCtx);
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              hasPhoto
+                                  ? 'Foto baixada e WhatsApp aberto com a mensagem + link! Basta anexar a foto na conversa.'
+                                  : 'WhatsApp aberto com a mensagem completa + link!',
+                            ),
+                            backgroundColor: const Color(0xFF16A34A),
+                          ),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.chat_rounded, size: 19),
+                    label: Text(
+                      hasPhoto
+                          ? (directImageShare
+                              ? 'Enviar no WhatsApp (Foto + Mensagem + Link)'
+                              : 'Abrir WhatsApp + Baixar Foto')
+                          : 'Enviar no WhatsApp (Mensagem + Link)',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF16A34A),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 12),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          key: const Key('btn_complete_copiar_texto'),
+                          onPressed: () async {
+                            await Clipboard.setData(ClipboardData(text: completeMessage));
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Mensagem + link copiados!'),
+                                backgroundColor: Color(0xFF0284C7),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.copy_rounded, size: 16),
+                          label: const Text('Copiar Texto', style: TextStyle(fontSize: 12)),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
+                          ),
+                        ),
+                      ),
+                      if (hasPhoto && supportsCopyPhoto) ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            key: const Key('btn_complete_copiar_foto'),
+                            onPressed: () async {
+                              final copied = await PdfShareService.copyImageToClipboard(
+                                bytes: currentPhoto!,
+                                mimeType: mediaInfo!.mimeType,
+                              );
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    copied
+                                        ? 'Foto copiada! Cole com Ctrl+V direto no WhatsApp Web.'
+                                        : 'Não foi possível copiar a foto. Use "Baixar Foto".',
+                                  ),
+                                  backgroundColor: copied ? AppColors.success : AppColors.warning,
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.image_outlined, size: 16),
+                            label: const Text('Copiar Foto', style: TextStyle(fontSize: 12)),
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (hasPhoto) ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            key: const Key('btn_complete_baixar_foto'),
+                            onPressed: () async {
+                              await PdfShareService.downloadFile(
+                                bytes: currentPhoto!,
+                                fileName: photoFileName,
+                                mimeType: mediaInfo!.mimeType,
+                              );
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('Foto "$photoFileName" baixada!'),
+                                  backgroundColor: AppColors.primary,
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.download_rounded, size: 16),
+                            label: const Text('Baixar Foto', style: TextStyle(fontSize: 12)),
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (hasPhoto && directImageShare) ...[
+                    const SizedBox(height: 8),
+                    TextButton.icon(
+                      key: const Key('btn_complete_abrir_wa'),
+                      onPressed: () async {
+                        await Clipboard.setData(ClipboardData(text: completeMessage));
+                        final uri = PdfShareService.buildWhatsAppMessageUri(
+                          message: completeMessage,
+                          whatsAppPhoneDigits: phoneDigits,
+                        );
+                        await launchUrl(uri, mode: LaunchMode.externalApplication);
+                      },
+                      icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                      label: const Text(
+                        'Abrir WhatsApp só com a mensagem + link',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                  if (kIsWeb && !directImageShare && hasPhoto) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'Dica: no celular (Android/iOS), o botão verde envia a foto + mensagem + link juntos no WhatsApp. No computador, use "Copiar Foto" e cole com Ctrl+V no WhatsApp Web!',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: modalCtx.appTextSecondary,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -245,42 +958,15 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
     QuoteExportData data, {
     Future<QuoteExportData> Function()? onPrepareInteractiveLink,
   }) async {
-    var effectiveData = data;
-    bool autoSavedPending = false;
-    if (onPrepareInteractiveLink != null) {
-      try {
-        final prepared = await onPrepareInteractiveLink();
-        autoSavedPending = data.vendaId == null && prepared.vendaId != null;
-        effectiveData = prepared;
-      } catch (_) {}
-    }
-
-    final published = await PublicQuoteService.publishInteractiveQuote(
-      projeto: effectiveData.projeto,
-      materiaisResumo: effectiveData.materiaisResumo,
-      tempoMinutos: effectiveData.tempoMinutos,
-      valorFinal: effectiveData.valorFinal,
-      valorOriginalSemDesconto: effectiveData.valorOriginalSemDesconto,
-      kitItems: effectiveData.kitItems,
-      canalNome: effectiveData.canalNome,
-      formaPagamento: effectiveData.formaPagamento,
-      validadeDias: effectiveData.validadeDias,
-      quantidadePecas: effectiveData.isSingleCatalogOffer ? 1 : effectiveData.quantidadePecas,
-      valorUnitario: effectiveData.isSingleCatalogOffer ? null : effectiveData.valorUnitario,
-      alturaMm: effectiveData.alturaMm,
-      pesoGramas: effectiveData.isSingleCatalogOffer ? null : effectiveData.pesoGramas,
-      thumbnailBytes: effectiveData.thumbnailBytes,
-      vendaId: effectiveData.vendaId,
-      codigoOrcamento: effectiveData.codigoOrcamento,
-      clienteNome: effectiveData.clienteNome,
-      existingPublicQuoteId: effectiveData.publicQuoteId,
-      initialStatus: effectiveData.statusOrcamento,
-      isCatalogItem: effectiveData.isCatalogItem,
-      estoqueDisponivel: effectiveData.estoqueDisponivel,
+    final prepared = await _prepareQuoteAndLink(
+      data,
+      onPrepareInteractiveLink: onPrepareInteractiveLink,
+      publishInteractive: true,
     );
-
-    final isInteractive = published != null && published.isInteractiveCloud;
-    final link = published?.url ?? buildShareableLink(effectiveData);
+    final effectiveData = prepared.data;
+    final autoSavedPending = prepared.autoSavedPending;
+    final isInteractive = prepared.isInteractive;
+    final link = prepared.link;
     await Clipboard.setData(ClipboardData(text: link));
 
     if (!context.mounted) return;
@@ -1274,10 +1960,15 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
     return doc.save();
   }
 
-  /// Gera e abre/baixa o PDF comercial do orçamento para o cliente.
+  /// Gera e abre/baixa o PDF comercial do orçamento para o cliente,
+  /// já acompanhado da **mesma mensagem completa do WhatsApp + link interativo**.
   static Future<void> exportPdf(
     BuildContext context,
     QuoteExportData data, {
+    Future<QuoteExportData> Function()? onPrepareInteractiveLink,
+    bool includeInteractiveLink = true,
+    bool publishInteractiveLink = true,
+    bool showLoadingDialog = true,
     String? overrideCompanyName,
     Uint8List? overrideCompanyLogoBytes,
     List<Map<String, String>>? overrideSocials,
@@ -1285,31 +1976,70 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
     String? overridePixCidade,
     String? overrideInfinitePay,
   }) async {
-    final safeName = data.projeto
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
-        .replaceAll(RegExp(r'^_+|_+$'), '');
-    final fileName = 'orcamento_${safeName.isEmpty ? "projeto_3d" : safeName}.pdf';
-    final pdfBytes = await buildPdfBytes(
-      data,
-      overrideCompanyName: overrideCompanyName,
-      overrideCompanyLogoBytes: overrideCompanyLogoBytes,
-      overrideSocials: overrideSocials,
-      overridePixChave: overridePixChave,
-      overridePixCidade: overridePixCidade,
-      overrideInfinitePay: overrideInfinitePay,
+    Future<({
+      QuoteExportData data,
+      String? link,
+      Uint8List pdfBytes,
+    })> preparePdfTask() async {
+      QuoteExportData effectiveData = data;
+      String? link;
+
+      if (includeInteractiveLink) {
+        final prepared = await _prepareQuoteAndLink(
+          data,
+          onPrepareInteractiveLink: onPrepareInteractiveLink,
+          publishInteractive: publishInteractiveLink,
+        );
+        effectiveData = prepared.data;
+        link = prepared.link;
+      } else if (onPrepareInteractiveLink != null) {
+        try {
+          effectiveData = await onPrepareInteractiveLink();
+        } catch (_) {}
+      }
+
+      final pdfBytes = await buildPdfBytes(
+        effectiveData,
+        overrideCompanyName: overrideCompanyName,
+        overrideCompanyLogoBytes: overrideCompanyLogoBytes,
+        overrideSocials: overrideSocials,
+        overridePixChave: overridePixChave,
+        overridePixCidade: overridePixCidade,
+        overrideInfinitePay: overrideInfinitePay,
+      );
+
+      return (data: effectiveData, link: link, pdfBytes: pdfBytes);
+    }
+
+    final result = showLoadingDialog
+        ? await _runWithPreparationDialog(
+            context,
+            'Preparando .PDF e mensagem do orçamento...',
+            preparePdfTask,
+          )
+        : await preparePdfTask();
+
+    final effectiveData = result.data;
+    final fileName = 'orcamento_${_safeFileSlug(effectiveData.projeto)}.pdf';
+    final completeMessage = buildCompleteWhatsAppMessage(
+      effectiveData,
+      link: result.link,
     );
+    final phoneDigits =
+        PublicQuoteService.normalizeWhatsAppDigits(effectiveData.clienteTelefoneWhatsapp);
+
+    unawaited(_copyToClipboardSafe(completeMessage));
 
     if (!context.mounted) return;
-    final codLimpo = (data.codigoOrcamento ?? '').trim();
+    final codLimpo = (effectiveData.codigoOrcamento ?? '').trim();
     final codPrefix = codLimpo.isNotEmpty ? '$codLimpo • ' : '';
     await PdfShareService.deliverPdf(
       context,
-      bytes: pdfBytes,
+      bytes: result.pdfBytes,
       fileName: fileName,
-      title: 'Orçamento — $codPrefix${data.projeto}',
-      shareText:
-          'Segue o orçamento${codLimpo.isNotEmpty ? ' $codLimpo' : ''} em PDF de "${data.projeto}" (${_currency.format(data.valorFinal)}).',
+      title: 'Orçamento — $codPrefix${effectiveData.projeto}',
+      shareText: completeMessage,
+      whatsAppPhoneDigits: phoneDigits,
     );
   }
 
@@ -1408,22 +2138,24 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
     }
   }
 
-  /// Exibe o menu inferior de compartilhamento (WhatsApp, .PDF e Link).
+  /// Exibe o menu inferior de compartilhamento (**ORÇAMENTO COMPLETO**, WhatsApp, .PDF e Link).
   static Future<void> showExportBottomSheet(
     BuildContext context,
     QuoteExportData exportData, {
     Future<QuoteExportData> Function()? onPrepareInteractiveLink,
   }) async {
     bool salvarEmOrcamentos = onPrepareInteractiveLink != null && exportData.vendaId == null;
+    final hasPhoto = exportData.thumbnailBytes != null && exportData.thumbnailBytes!.isNotEmpty;
 
     await showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) => StatefulBuilder(
         builder: (sheetCtx, setSheetState) => SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1460,10 +2192,82 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
                   ),
                 ],
                 const SizedBox(height: 14),
+                // CATEGORIA DESTAQUE: ORÇAMENTO COMPLETO (Mensagem + Link + Foto juntos no WhatsApp)
+                ElevatedButton(
+                  key: const Key('btn_export_orcamento_completo'),
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    await shareCompleteBudget(
+                      context,
+                      exportData,
+                      onPrepareInteractiveLink:
+                          salvarEmOrcamentos ? onPrepareInteractiveLink : null,
+                    );
+                  },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF16A34A),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    elevation: 2,
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(Icons.auto_awesome_rounded, size: 20),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text(
+                              'ORÇAMENTO COMPLETO',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 0.4,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              hasPhoto
+                                  ? 'WhatsApp: Mensagem + Link + Foto do produto juntos'
+                                  : 'WhatsApp: Mensagem + Link (+ foto do produto) juntos',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: Colors.white.withValues(alpha: 0.9),
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Icon(Icons.arrow_forward_ios_rounded, size: 15),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Ou envie por formato individual (.PDF também inclui mensagem + link):',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: sheetCtx.appTextSecondary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
                       child: ElevatedButton.icon(
+                        key: const Key('btn_export_whatsapp'),
                         onPressed: () async {
                           Navigator.pop(ctx);
                           var dataToShare = exportData;
@@ -1475,55 +2279,56 @@ _Validade do orçamento: ${data.validadeDias} dias._''';
                           if (!context.mounted) return;
                           await shareViaWhatsApp(context, dataToShare);
                         },
-                        icon: const Icon(Icons.chat_rounded, size: 18),
-                        label: const Text('WhatsApp'),
+                        icon: const Icon(Icons.chat_rounded, size: 17),
+                        label: const Text('WhatsApp', style: TextStyle(fontSize: 12)),
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF16A34A),
+                          backgroundColor: const Color(0xFF15803D),
                           foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
                         ),
                       ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: ElevatedButton.icon(
+                        key: const Key('btn_export_pdf'),
                         onPressed: () async {
                           Navigator.pop(ctx);
-                          var dataToShare = exportData;
-                          if (salvarEmOrcamentos && onPrepareInteractiveLink != null) {
-                            try {
-                              dataToShare = await onPrepareInteractiveLink();
-                            } catch (_) {}
-                          }
-                          if (!context.mounted) return;
-                          await exportPdf(context, dataToShare);
+                          await exportPdf(
+                            context,
+                            exportData,
+                            onPrepareInteractiveLink:
+                                salvarEmOrcamentos ? onPrepareInteractiveLink : null,
+                          );
                         },
-                        icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
-                        label: const Text('.PDF'),
+                        icon: const Icon(Icons.picture_as_pdf_rounded, size: 17),
+                        label: const Text('.PDF', style: TextStyle(fontSize: 12)),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: const Color(0xFFDC2626),
                           foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
                         ),
                       ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: ElevatedButton.icon(
+                        key: const Key('btn_export_link'),
                         onPressed: () {
                           Navigator.pop(ctx);
                           shareViaLink(
                             context,
                             exportData,
-                            onPrepareInteractiveLink: onPrepareInteractiveLink,
+                            onPrepareInteractiveLink:
+                                salvarEmOrcamentos ? onPrepareInteractiveLink : null,
                           );
                         },
-                        icon: const Icon(Icons.link_rounded, size: 18),
-                        label: const Text('Link'),
+                        icon: const Icon(Icons.link_rounded, size: 17),
+                        label: const Text('Link', style: TextStyle(fontSize: 12)),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: const Color(0xFF0284C7),
                           foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
                         ),
                       ),
                     ),

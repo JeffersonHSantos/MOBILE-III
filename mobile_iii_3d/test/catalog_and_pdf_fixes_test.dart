@@ -333,7 +333,7 @@ void main() {
       ));
       await _pumpUntilLoaded(tester);
 
-      final btnEntrada = find.text('Dar Entrada');
+      final btnEntrada = find.byKey(Key('btn_dar_entrada_produto_${prodSalvo['id']}'));
       await tester.ensureVisible(btnEntrada);
       await tester.tap(btnEntrada);
       for (int i = 0; i < 20; i++) {

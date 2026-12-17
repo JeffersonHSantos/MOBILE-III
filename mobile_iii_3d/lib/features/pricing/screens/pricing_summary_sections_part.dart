@@ -512,6 +512,58 @@ extension _PricingSummarySections on _PricingCalculatorScreenState {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    ElevatedButton(
+                      key: const Key('btn_pricing_orcamento_completo'),
+                      onPressed: () async {
+                        final data = _buildExportData(calc);
+                        await QuoteExportService.shareCompleteBudget(
+                          context,
+                          data,
+                          onPrepareInteractiveLink: () =>
+                              _garantirOrcamentoParaLinkInterativo(calc, data),
+                        );
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF16A34A),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(Icons.auto_awesome_rounded, size: 18),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'ORÇAMENTO COMPLETO',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.4,
+                                  ),
+                                ),
+                                Text(
+                                  _thumbnailBytes != null && _thumbnailBytes!.isNotEmpty
+                                      ? 'WhatsApp: Mensagem + Link + Foto juntos'
+                                      : 'WhatsApp: Mensagem + Link (+ foto) juntos',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    color: Colors.white.withValues(alpha: 0.9),
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
                     Row(
                       children: [
                         Expanded(
@@ -557,12 +609,15 @@ extension _PricingSummarySections on _PricingCalculatorScreenState {
                         const SizedBox(width: 8),
                         Expanded(
                           child: ElevatedButton.icon(
+                            key: const Key('btn_pricing_share_pdf'),
                             onPressed: () async {
                               final data = _buildExportData(calc);
-                              final prepared =
-                                  await _garantirOrcamentoParaLinkInterativo(calc, data);
-                              if (!context.mounted) return;
-                              await QuoteExportService.exportPdf(context, prepared);
+                              await QuoteExportService.exportPdf(
+                                context,
+                                data,
+                                onPrepareInteractiveLink: () =>
+                                    _garantirOrcamentoParaLinkInterativo(calc, data),
+                              );
                             },
                             icon: const Icon(Icons.picture_as_pdf_rounded, size: 15),
                             label: const Text('.PDF', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
@@ -770,7 +825,26 @@ extension _PricingSummarySections on _PricingCalculatorScreenState {
     const opcoes = [0.0, 5.0, 10.0, 15.0, 20.0];
     final descontoReais = precoReferencia * (_descontoSimuladoPct / 100.0);
     final precoComDesconto = (precoReferencia - descontoReais).clamp(0.0, 9999999.0);
-    final liquidoComDesconto = (precoBaseSemDesconto - descontoReais);
+
+    // Calcula o líquido real recebido no canal selecionado (comissão % cai junto com o desconto!)
+    final canalAtual = _canaisVenda.firstWhere(
+      (c) => c['id'] == _canalVendaSelecionadoId,
+      orElse: () => const {'comissaoPercentual': 0.0, 'taxaFixaPorVenda': 0.0},
+    );
+    final fpAtual = _formasPagamento.firstWhere(
+      (f) => f['id'] == _formaPagamentoSelecionadaId,
+      orElse: () => const {'taxaPercentual': 0.0},
+    );
+    final comissaoPct = (canalAtual['comissaoPercentual'] as num?)?.toDouble() ?? 0.0;
+    final taxaFixaCanal = (canalAtual['taxaFixaPorVenda'] as num?)?.toDouble() ?? 0.0;
+    final taxaPagPct = (fpAtual['taxaPercentual'] as num?)?.toDouble() ?? 0.0;
+    final impostoPct = (_configGeral?['taxaImpostoPercentual'] as num?)?.toDouble() ?? 0.0;
+    final totalDeducoes = (comissaoPct + taxaPagPct + impostoPct) / 100.0;
+    final hasChannelFees = totalDeducoes > 0.0001 || taxaFixaCanal > 0.0001;
+
+    final liquidoComDesconto = hasChannelFees && totalDeducoes < 1.0
+        ? (precoComDesconto * (1.0 - totalDeducoes)) - taxaFixaCanal
+        : (precoBaseSemDesconto - descontoReais);
     final novoLucro = liquidoComDesconto - calc.custoComMargemFalha;
     final prejuizo = novoLucro < 0;
     final abaixoMinimo = !prejuizo && lucroMinConfig > 0 && novoLucro < lucroMinConfig;

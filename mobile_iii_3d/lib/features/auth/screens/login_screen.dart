@@ -639,56 +639,19 @@ class _LoginScreenState extends State<LoginScreen> {
                             ],
                           ),
                           const SizedBox(height: 16),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _SocialLoginButton(
-                                  key: const Key('btn_social_google'),
-                                  icon: const GoogleBrandIcon(size: 19),
-                                  label: 'Google',
-                                  onPressed: _isLoading
-                                      ? null
-                                      : () => _handleSocialLogin(
-                                            AuthService.signInWithGoogle,
-                                            'Google',
-                                          ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _SocialLoginButton(
-                                  key: const Key('btn_social_apple'),
-                                  icon: AppleBrandIcon(
-                                    size: 19,
-                                    color: context.isDark ? Colors.white : const Color(0xFF111827),
-                                  ),
-                                  label: 'Apple',
-                                  onPressed: _isLoading
-                                      ? null
-                                      : () => _handleSocialLogin(
-                                            AuthService.signInWithApple,
-                                            'Apple',
-                                          ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _SocialLoginButton(
-                                  key: const Key('btn_social_github'),
-                                  icon: GitHubBrandIcon(
-                                    size: 19,
-                                    color: context.isDark ? Colors.white : const Color(0xFF181717),
-                                  ),
-                                  label: 'GitHub',
-                                  onPressed: _isLoading
-                                      ? null
-                                      : () => _handleSocialLogin(
-                                            AuthService.signInWithGitHub,
-                                            'GitHub',
-                                          ),
-                                ),
-                              ),
-                            ],
+                          SizedBox(
+                            width: double.infinity,
+                            child: _SocialLoginButton(
+                              key: const Key('btn_social_google'),
+                              icon: const GoogleBrandIcon(size: 20),
+                              label: 'Google',
+                              onPressed: _isLoading
+                                  ? null
+                                  : () => _handleSocialLogin(
+                                        AuthService.signInWithGoogle,
+                                        'Google',
+                                      ),
+                            ),
                           ),
                           const SizedBox(height: 18),
                           Wrap(

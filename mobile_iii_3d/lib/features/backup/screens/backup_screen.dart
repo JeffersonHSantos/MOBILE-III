@@ -203,7 +203,7 @@ class _BackupScreenState extends State<BackupScreen> {
                                 ? (activeWs != null
                                     ? 'Estúdio ativo: ${activeWs.name} (${activeWs.memberUids.length} membro${activeWs.memberUids.length == 1 ? '' : 's'}) • sincronização em tempo real.'
                                     : 'Seus dados ficam isolados na sua conta e sincronizam entre dispositivos.')
-                                : 'Entre com uma conta cadastrada (E-mail, Google, Apple ou GitHub) para sincronizar na nuvem.',
+                                : 'Entre com uma conta cadastrada (E-mail ou Google) para sincronizar na nuvem.',
                             style: TextStyle(fontSize: 12, color: context.appTextSecondary),
                           ),
                         ],

@@ -47,6 +47,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
   String _buscaExtrato = '';
   bool _mostrarAReceber = true;
   String _paybackFilter = 'TODOS'; // TODOS, IMPRESSORA, FILAMENTO, INSUMO
+  bool _suppressSyncReload = false;
 
   @override
   void initState() {
@@ -63,11 +64,48 @@ class _FinanceScreenState extends State<FinanceScreen> {
   }
 
   void _onCloudSync() {
-    if (mounted) _carregar();
+    if (mounted && !_suppressSyncReload) _carregar();
   }
 
-  Future<void> _carregar() async {
-    setState(() => _isLoading = true);
+  void _notifyOtherScreens() {
+    _suppressSyncReload = true;
+    try {
+      CloudSyncService.dataVersion.value++;
+    } finally {
+      _suppressSyncReload = false;
+    }
+  }
+
+  bool _isMovPendente(Map<String, dynamic> mov) {
+    return (mov['status'] ?? 'PAGO').toString().trim().toUpperCase() == 'PENDENTE';
+  }
+
+  String? _extrairNomeClienteMov(Map<String, dynamic> mov, Map<String, dynamic>? venda) {
+    final cliVenda = _resolverClienteDaVenda(venda);
+    final nomeVenda = (cliVenda?['nome'] ?? '').toString().trim();
+    if (nomeVenda.isNotEmpty) return nomeVenda;
+    final desc = (mov['descricao'] ?? '').toString();
+    final m = RegExp(r'•\s*Cliente:\s*(.+)$', caseSensitive: false).firstMatch(desc);
+    if (m != null) {
+      final nome = (m.group(1) ?? '').trim();
+      if (nome.isNotEmpty) return nome;
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? _encontrarClientePorNome(String? nome) {
+    final clean = (nome ?? '').trim().toLowerCase();
+    if (clean.isEmpty) return null;
+    for (final c in _clientesPorId.values) {
+      if ((c['nome'] ?? '').toString().trim().toLowerCase() == clean) {
+        return c;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _carregar({bool silent = false}) async {
+    if (!silent) setState(() => _isLoading = true);
     final results = await Future.wait([
       DbHelper.getAll('movimentacoes_caixa'),
       DbHelper.getAll('avarias'),
@@ -176,6 +214,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
       vendaId: venda['id']?.toString(),
       codigoOrcamento: venda['codigoOrcamento']?.toString(),
       clienteNome: cliente?['nome']?.toString(),
+      clienteTelefoneWhatsapp: cliente?['telefoneWhatsapp']?.toString(),
       publicQuoteId: venda['publicQuoteId']?.toString(),
       statusOrcamento: OrderWorkflowService.statusOrcamento(venda),
     );
@@ -185,6 +224,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
     const tiposValidos = ['ENTRADA', 'SAIDA_ESTOQUE', 'SAIDA_INVESTIMENTO', 'SAIDA_DESPESA'];
     const categoriasValidas = [
       'VENDA',
+      'VENDA_INSUMO',
       'FILAMENTO',
       'INSUMO',
       'IMPRESSORA',
@@ -238,6 +278,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
                   decoration: const InputDecoration(labelText: 'Categoria'),
                   items: const [
                     DropdownMenuItem(value: 'VENDA', child: Text('Venda')),
+                    DropdownMenuItem(value: 'VENDA_INSUMO', child: Text('Venda de Insumo')),
                     DropdownMenuItem(value: 'FILAMENTO', child: Text('Filamento')),
                     DropdownMenuItem(value: 'INSUMO', child: Text('Insumo')),
                     DropdownMenuItem(value: 'IMPRESSORA', child: Text('Impressora')),
@@ -317,6 +358,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
                 updated['valor'] = val;
                 updated['dataMovimentacao'] = dataSelecionada.toIso8601String();
                 await DbHelper.update('movimentacoes_caixa', updated, mov['id']);
+                _notifyOtherScreens();
                 if (!ctx.mounted) return;
                 Navigator.pop(ctx);
                 await _carregar();
@@ -351,6 +393,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
       'dataMovimentacao': DateTime.now().toIso8601String(),
       'status': mov['status'] ?? 'PAGO',
     });
+    _notifyOtherScreens();
     await _carregar();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -441,13 +484,170 @@ class _FinanceScreenState extends State<FinanceScreen> {
     }
   }
 
+  Future<void> _confirmarPagamentoMovimentacao(Map<String, dynamic> mov) async {
+    final val = (mov['valor'] as num?)?.toDouble() ?? 0.0;
+    final desc = (mov['descricao'] ?? 'Lançamento').toString();
+    final venda = _resolverVendaVinculada(mov);
+    final clienteNome = _extrairNomeClienteMov(mov, venda);
+    bool atualizarDataHoje = true;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (dlgCtx, setDlgState) => AlertDialog(
+          key: Key('dialog_confirmar_pagar_mov_${mov['id']}'),
+          title: const Row(
+            children: [
+              Icon(Icons.check_circle_rounded, color: AppColors.success),
+              SizedBox(width: 8),
+              Expanded(child: Text('Confirmar Pagamento?')),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                desc,
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+              ),
+              if (clienteNome != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'Cliente: $clienteNome',
+                  style: TextStyle(fontSize: 12.5, color: dlgCtx.appTextSecondary),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: dlgCtx.appTint(AppColors.success, lightAlpha: 0.08, darkAlpha: 0.16),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: dlgCtx.appTintBorder(AppColors.success)),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'Valor a entrar no Caixa:',
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                    ),
+                    Text(
+                      _currencyFormat.format(val),
+                      style: tabularStyle(
+                        const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w900,
+                          color: AppColors.successDark,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                value: atualizarDataHoje,
+                activeColor: AppColors.success,
+                title: const Text(
+                  'Registrar data de entrada como hoje',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  'Desmarque para manter a data original da baixa.',
+                  style: TextStyle(fontSize: 11.5, color: dlgCtx.appTextSecondary),
+                ),
+                onChanged: (v) => setDlgState(() => atualizarDataHoje = v ?? true),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancelar'),
+            ),
+            ElevatedButton.icon(
+              key: const Key('btn_confirmar_pagar_mov'),
+              onPressed: () => Navigator.pop(ctx, true),
+              icon: const Icon(Icons.check_rounded, size: 18),
+              label: const Text('Cliente Pagou'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.success,
+                foregroundColor: Colors.white,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true) return;
+
+    final updated = Map<String, dynamic>.from(mov);
+    updated['status'] = 'PAGO';
+    if (atualizarDataHoje) {
+      updated['dataMovimentacao'] = DateTime.now().toIso8601String();
+    }
+    await DbHelper.update('movimentacoes_caixa', updated, mov['id'].toString());
+    _notifyOtherScreens();
+    await _carregar(silent: true);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Pagamento confirmado! ${_currencyFormat.format(val)} lançado no Caixa!'),
+          backgroundColor: AppColors.success,
+        ),
+      );
+    }
+  }
+
+  Future<void> _cobrarMovimentacaoPendenteWhatsApp(Map<String, dynamic> mov) async {
+    final company = await CompanySettingsService.load();
+    final venda = _resolverVendaVinculada(mov);
+    final clienteNome = _extrairNomeClienteMov(mov, venda);
+    final clienteObj = _resolverClienteDaVenda(venda) ?? _encontrarClientePorNome(clienteNome);
+    final val = (mov['valor'] as num?)?.toDouble() ?? 0.0;
+    final desc = (mov['descricao'] ?? 'Compra').toString().trim();
+    final saudacao = (clienteNome != null && clienteNome.isNotEmpty) ? 'Olá, $clienteNome!' : 'Olá!';
+
+    final buf = StringBuffer()
+      ..writeln('$saudacao Passando para lembrar do pagamento pendente — *${company.empresaNome}*:')
+      ..writeln('')
+      ..writeln('*Referente a:* $desc')
+      ..writeln('*Valor:* ${_currencyFormat.format(val)}');
+    if (company.pixChave.trim().isNotEmpty) {
+      buf.writeln('*Chave Pix:* ${company.pixChave.trim()}');
+    }
+    buf.writeln('\nQualquer dúvida estou à disposição. Obrigado!');
+
+    final msg = buf.toString().trim();
+    await Clipboard.setData(ClipboardData(text: msg));
+    final uri = CommercialToolsService.buildWhatsAppUri(
+      message: msg,
+      phone: clienteObj?['telefoneWhatsapp']?.toString(),
+    );
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Cobrança aberta no WhatsApp (e copiada)!'),
+          backgroundColor: AppColors.success,
+        ),
+      );
+    }
+  }
+
   Future<void> _mostrarDetalhesMovimentacao(Map<String, dynamic> mov) async {
     final isEntrada = mov['tipo'] == 'ENTRADA';
+    final isPendente = _isMovPendente(mov);
     final val = (mov['valor'] as num?)?.toDouble() ?? 0.0;
     final dt = DateTime.tryParse((mov['dataMovimentacao'] ?? '').toString());
     final dtStr = dt != null ? DateFormat('dd/MM/yyyy HH:mm').format(dt) : 'Sem data';
     final venda = _resolverVendaVinculada(mov);
     final cliente = _resolverClienteDaVenda(venda);
+    final clienteNome = _extrairNomeClienteMov(mov, venda);
     final thumbBytes = venda != null
         ? ImagePasteService.decodeBase64Safe(venda['thumbnailBase64'])
         : null;
@@ -472,10 +672,18 @@ class _FinanceScreenState extends State<FinanceScreen> {
                   Row(
                     children: [
                       CircleAvatar(
-                        backgroundColor: ctx.appTint(isEntrada ? AppColors.success : AppColors.danger),
+                        backgroundColor: ctx.appTint(
+                          isPendente
+                              ? AppColors.warningDark
+                              : (isEntrada ? AppColors.success : AppColors.danger),
+                        ),
                         child: Icon(
-                          isEntrada ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
-                          color: isEntrada ? AppColors.success : AppColors.danger,
+                          isPendente
+                              ? Icons.schedule_rounded
+                              : (isEntrada ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded),
+                          color: isPendente
+                              ? AppColors.warningDark
+                              : (isEntrada ? AppColors.success : AppColors.danger),
                         ),
                       ),
                       const SizedBox(width: 12),
@@ -530,13 +738,69 @@ class _FinanceScreenState extends State<FinanceScreen> {
                             TextStyle(
                               fontSize: 22,
                               fontWeight: FontWeight.w900,
-                              color: isEntrada ? AppColors.success : AppColors.danger,
+                              color: isPendente
+                                  ? AppColors.warningDark
+                                  : (isEntrada ? AppColors.success : AppColors.danger),
                             ),
                           ),
                         ),
+                        if (venda == null && clienteNome != null) ...[
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              Icon(Icons.person_outline_rounded, size: 15, color: ctx.appPrimary),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  'Cliente: $clienteNome',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: ctx.appTextPrimary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                        if (isPendente) ...[
+                          const SizedBox(height: 8),
+                          const AppStatusBadge(
+                            label: 'PENDENTE DE PAGAMENTO (NÃO SOMADO NO CAIXA)',
+                            color: AppColors.warningDark,
+                            icon: Icons.hourglass_bottom_rounded,
+                            compact: true,
+                          ),
+                        ],
                       ],
                     ),
                   ),
+                  if (isPendente) ...[
+                    const SizedBox(height: 12),
+                    ElevatedButton.icon(
+                      key: Key('btn_detalhes_pagar_mov_${mov['id']}'),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _confirmarPagamentoMovimentacao(mov);
+                      },
+                      icon: const Icon(Icons.check_circle_rounded, size: 18),
+                      label: const Text('Cliente Pagou (Entrar no Caixa)'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.success,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _cobrarMovimentacaoPendenteWhatsApp(mov);
+                      },
+                      icon: const Icon(Icons.chat_rounded, size: 17, color: AppColors.successDark),
+                      label: const Text('Cobrar no WhatsApp'),
+                    ),
+                  ],
                   if (venda != null) ...[
                     const SizedBox(height: 14),
                     Container(
@@ -680,7 +944,11 @@ class _FinanceScreenState extends State<FinanceScreen> {
                         OutlinedButton.icon(
                           onPressed: () {
                             Navigator.pop(ctx);
-                            QuoteExportService.exportPdf(context, _buildExportDataFromVenda(venda));
+                            QuoteExportService.exportPdf(
+                              context,
+                              _buildExportDataFromVenda(venda),
+                              publishInteractiveLink: false,
+                            );
                           },
                           icon: const Icon(Icons.picture_as_pdf_outlined, size: 17),
                           label: const Text('.PDF'),
@@ -773,6 +1041,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
     final Map<String, double> outByKey = {};
 
     for (final m in _movimentacoes) {
+      if (_isMovPendente(m)) continue;
       final dt = DateTime.tryParse((m['dataMovimentacao'] ?? '').toString());
       if (dt == null) continue;
       final key = '${dt.year}-${dt.month}';
@@ -796,6 +1065,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
 
   static const Map<String, (String, Color)> _categoryMeta = {
     'VENDA': ('Vendas', AppColors.success),
+    'VENDA_INSUMO': ('Vendas de Insumos', AppColors.successDark),
     'FILAMENTO': ('Filamentos', AppColors.primary),
     'INSUMO': ('Insumos', AppColors.warningDark),
     'IMPRESSORA': ('Impressoras', AppColors.purple),
@@ -817,6 +1087,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
   List<CategorySlice> _buildCategorySlices(List<Map<String, dynamic>> movs) {
     final Map<String, double> totals = {};
     for (final m in movs) {
+      if (_isMovPendente(m)) continue;
       final isEntrada = m['tipo'] == 'ENTRADA';
       if (_donutMode == 'SAIDAS' && isEntrada) continue;
       if (_donutMode == 'ENTRADAS' && !isEntrada) continue;
@@ -940,6 +1211,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
     );
     if (!ok) return;
     await DbHelper.delete('movimentacoes_caixa', mov['id']);
+    _notifyOtherScreens();
     await _carregar();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -959,6 +1231,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
   }) async {
     String tipo = initialTipo;
     String categoria = initialCategoria;
+    String status = 'PAGO';
     DateTime dataSelecionada = DateTime.now();
     final descCtrl = TextEditingController(text: initialDescricao);
     final valorCtrl = TextEditingController();
@@ -989,6 +1262,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
                   decoration: const InputDecoration(labelText: 'Categoria'),
                   items: const [
                     DropdownMenuItem(value: 'VENDA', child: Text('Venda')),
+                    DropdownMenuItem(value: 'VENDA_INSUMO', child: Text('Venda de Insumo')),
                     DropdownMenuItem(value: 'FILAMENTO', child: Text('Filamento')),
                     DropdownMenuItem(value: 'INSUMO', child: Text('Insumo')),
                     DropdownMenuItem(value: 'IMPRESSORA', child: Text('Impressora')),
@@ -1000,6 +1274,16 @@ class _FinanceScreenState extends State<FinanceScreen> {
                     DropdownMenuItem(value: 'OUTROS', child: Text('Outros')),
                   ],
                   onChanged: (v) => setDlgState(() => categoria = v ?? 'OUTROS'),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: status,
+                  decoration: const InputDecoration(labelText: 'Status'),
+                  items: const [
+                    DropdownMenuItem(value: 'PAGO', child: Text('Pago (Entra no Caixa)')),
+                    DropdownMenuItem(value: 'PENDENTE', child: Text('Pendente de Pagamento')),
+                  ],
+                  onChanged: (v) => setDlgState(() => status = v ?? 'PAGO'),
                 ),
                 const SizedBox(height: 10),
                 TextFormField(
@@ -1053,8 +1337,9 @@ class _FinanceScreenState extends State<FinanceScreen> {
                   'descricao': descCtrl.text.trim(),
                   'valor': val,
                   'dataMovimentacao': dataSelecionada.toIso8601String(),
-                  'status': 'PAGO',
+                  'status': status,
                 });
+                _notifyOtherScreens();
                 if (!ctx.mounted) return;
                 Navigator.pop(ctx);
                 _carregar();
@@ -1261,9 +1546,10 @@ class _FinanceScreenState extends State<FinanceScreen> {
       impressoras: _impressoras,
     );
 
+    final movsEfetivadasPeriodo = movsFiltradas.where((m) => !_isMovPendente(m)).toList();
     double totalEntradasPeriodo = 0.0;
     double totalSaidasPeriodo = 0.0;
-    for (final m in movsFiltradas) {
+    for (final m in movsEfetivadasPeriodo) {
       final v = (m['valor'] as num?)?.toDouble() ?? 0.0;
       if (m['tipo'] == 'ENTRADA') {
         totalEntradasPeriodo += v;
@@ -1308,7 +1594,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
             tooltip: 'Exportar Relatório Mensal .PDF',
             icon: const Icon(Icons.picture_as_pdf_rounded),
             onPressed: () => _exportarPdf(
-              lista: movsFiltradas,
+              lista: movsEfetivadasPeriodo,
               totalEntradas: totalEntradasPeriodo,
               totalSaidas: totalSaidasPeriodo,
               investimentoMaquinas: investimentoMaquinas,
@@ -1321,7 +1607,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
             tooltip: 'Exportar extrato .CSV',
             icon: const Icon(Icons.download_rounded),
             onPressed: () => _exportarCsv(
-              movsFiltradas,
+              movsEfetivadasPeriodo,
               totalEntradas: totalEntradasPeriodo,
               totalSaidas: totalSaidasPeriodo,
               provisions: provisionsAll,
@@ -1436,28 +1722,37 @@ class _FinanceScreenState extends State<FinanceScreen> {
 
   List<Map<String, dynamic>> _filtrarExtrato(List<Map<String, dynamic>> base) {
     final q = _buscaExtrato.trim().toLowerCase();
-    return base.where((m) {
+    final source = _extratoFiltro == 'PENDENTES' ? _movimentacoes : base;
+    return source.where((m) {
       final isEntrada = m['tipo'] == 'ENTRADA';
       final cat = (m['categoria'] ?? 'OUTROS').toString().toUpperCase();
-      final status = (m['status'] ?? 'PAGO').toString().toUpperCase();
+      final isPendente = _isMovPendente(m);
 
-      if (_extratoFiltro == 'ENTRADAS' && !isEntrada) return false;
-      if (_extratoFiltro == 'SAIDAS' && isEntrada) return false;
-      if (_extratoFiltro == 'PENDENTES' && status != 'PENDENTE') return false;
-      if (_extratoFiltro != 'TODOS' &&
-          _extratoFiltro != 'ENTRADAS' &&
-          _extratoFiltro != 'SAIDAS' &&
-          _extratoFiltro != 'PENDENTES' &&
-          cat != _extratoFiltro) {
-        return false;
+      if (_extratoFiltro == 'PENDENTES') {
+        if (!isPendente) return false;
+      } else {
+        // Lançamentos pendentes ainda não entraram no caixa; ficam dedicados em Pendentes
+        if (isPendente) return false;
+        if (_extratoFiltro == 'ENTRADAS' && !isEntrada) return false;
+        if (_extratoFiltro == 'SAIDAS' && isEntrada) return false;
+        if (_extratoFiltro != 'TODOS' &&
+            _extratoFiltro != 'ENTRADAS' &&
+            _extratoFiltro != 'SAIDAS') {
+          if (_extratoFiltro == 'VENDA') {
+            if (cat != 'VENDA' && cat != 'VENDA_INSUMO') return false;
+          } else if (cat != _extratoFiltro) {
+            return false;
+          }
+        }
       }
 
       if (q.isEmpty) return true;
       final desc = (m['descricao'] ?? '').toString().toLowerCase();
       final venda = _resolverVendaVinculada(m);
       final item = venda != null ? OrderWorkflowService.extractTituloItem(venda).toLowerCase() : '';
+      final clienteNome = (_extrairNomeClienteMov(m, venda) ?? '').toLowerCase();
       final catLabel = _metaCategoria(cat).$1.toLowerCase();
-      return desc.contains(q) || item.contains(q) || catLabel.contains(q);
+      return desc.contains(q) || item.contains(q) || clienteNome.contains(q) || catLabel.contains(q);
     }).toList();
   }
 
@@ -1480,6 +1775,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
     ];
     const filtrosExtrato = [
       ('TODOS', 'Todos'),
+      ('PENDENTES', 'Pendentes'),
       ('ENTRADAS', 'Entradas'),
       ('SAIDAS', 'Saídas'),
       ('VENDA', 'Vendas'),
@@ -1489,11 +1785,18 @@ class _FinanceScreenState extends State<FinanceScreen> {
       ('ENERGIA', 'Energia'),
       ('USO_PROPRIO', 'Uso Próprio'),
       ('PRESENTE', 'Presente'),
-      ('PENDENTES', 'Pendentes'),
     ];
     final monthlySeries = _buildMonthlySeries();
     final categorySlices = _buildCategorySlices(movsFiltradas);
     final extratoLista = _filtrarExtrato(movsFiltradas);
+    final pendentesTodas = _movimentacoes.where(_isMovPendente).toList();
+    final pendentesEntrada = pendentesTodas.where((m) => m['tipo'] == 'ENTRADA').toList();
+    final totalMovsPendentesEntrada = pendentesEntrada.fold<double>(
+      0.0,
+      (s, m) => s + ((m['valor'] as num?)?.toDouble() ?? 0.0),
+    );
+    final totalAReceberGeral = receivables.totalAReceber + totalMovsPendentesEntrada;
+    final qtdAReceberGeral = receivables.vendasEmAberto.length + pendentesEntrada.length;
     final margemPct = totalEntradas > 0 ? ((saldo / totalEntradas) * 100.0) : 0.0;
 
     return LayoutBuilder(
@@ -1527,9 +1830,11 @@ class _FinanceScreenState extends State<FinanceScreen> {
           }
 
           final isEntrada = m['tipo'] == 'ENTRADA';
+          final isPendente = _isMovPendente(m);
           final val = (m['valor'] as num?)?.toDouble() ?? 0.0;
           final dtStr = dt != null ? DateFormat('HH:mm').format(dt) : '';
           final vendaVinculada = _resolverVendaVinculada(m);
+          final clienteNome = _extrairNomeClienteMov(m, vendaVinculada);
           final tituloItemVendido = vendaVinculada != null
               ? OrderWorkflowService.extractTituloItem(vendaVinculada)
               : null;
@@ -1538,14 +1843,28 @@ class _FinanceScreenState extends State<FinanceScreen> {
           extratoWidgets.add(
             Card(
               margin: const EdgeInsets.only(bottom: 8),
+              shape: isPendente
+                  ? RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      side: BorderSide(color: context.appTintBorder(AppColors.warningDark)),
+                    )
+                  : null,
               child: ListTile(
                 key: Key('tile_mov_${m['id']}'),
                 onTap: () => _mostrarDetalhesMovimentacao(m),
                 leading: CircleAvatar(
-                  backgroundColor: context.appTint(isEntrada ? AppColors.success : catMeta.$2),
+                  backgroundColor: context.appTint(
+                    isPendente
+                        ? AppColors.warningDark
+                        : (isEntrada ? AppColors.success : catMeta.$2),
+                  ),
                   child: Icon(
-                    isEntrada ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
-                    color: isEntrada ? AppColors.success : catMeta.$2,
+                    isPendente
+                        ? Icons.schedule_rounded
+                        : (isEntrada ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded),
+                    color: isPendente
+                        ? AppColors.warningDark
+                        : (isEntrada ? AppColors.success : catMeta.$2),
                   ),
                 ),
                 title: Text(
@@ -1573,18 +1892,77 @@ class _FinanceScreenState extends State<FinanceScreen> {
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
+                      if (clienteNome != null && (vendaVinculada == null || isPendente))
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Row(
+                            children: [
+                              Icon(Icons.person_outline_rounded, size: 13, color: context.appTextSecondary),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  'Cliente: $clienteNome',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: context.appTextPrimary,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       Wrap(
                         spacing: 6,
                         runSpacing: 4,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           AppStatusBadge(label: catMeta.$1, color: catMeta.$2, compact: true),
+                          if (isPendente)
+                            const AppStatusBadge(
+                              label: 'PENDENTE',
+                              color: AppColors.warningDark,
+                              icon: Icons.hourglass_bottom_rounded,
+                              compact: true,
+                            ),
                           Text(
-                            '${m['status'] ?? 'PAGO'}${dtStr.isNotEmpty ? " • $dtStr" : ""}',
+                            '${isPendente ? "Aguardando pag." : (m['status'] ?? 'PAGO')}${dtStr.isNotEmpty ? " • $dtStr" : ""}',
                             style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
                           ),
                         ],
                       ),
+                      if (isPendente) ...[
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            FilledButton.tonalIcon(
+                              key: Key('btn_pagar_mov_${m['id']}'),
+                              onPressed: () => _confirmarPagamentoMovimentacao(m),
+                              icon: const Icon(Icons.check_circle_outline_rounded, size: 15),
+                              label: const Text('Cliente Pagou', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                              style: FilledButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                backgroundColor: context.appTint(AppColors.success, lightAlpha: 0.16, darkAlpha: 0.25),
+                                foregroundColor: AppColors.successDark,
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () => _cobrarMovimentacaoPendenteWhatsApp(m),
+                              icon: const Icon(Icons.chat_outlined, size: 14, color: AppColors.successDark),
+                              label: const Text('Cobrar', style: TextStyle(fontSize: 11.5)),
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -1596,7 +1974,9 @@ class _FinanceScreenState extends State<FinanceScreen> {
                       style: tabularStyle(
                         TextStyle(
                           fontWeight: FontWeight.w800,
-                          color: isEntrada ? AppColors.success : AppColors.danger,
+                          color: isPendente
+                              ? AppColors.warningDark
+                              : (isEntrada ? AppColors.success : AppColors.danger),
                         ),
                       ),
                     ),
@@ -1610,6 +1990,12 @@ class _FinanceScreenState extends State<FinanceScreen> {
                       ),
                       onSelected: (acao) {
                         switch (acao) {
+                          case 'pagar':
+                            _confirmarPagamentoMovimentacao(m);
+                            break;
+                          case 'cobrar_whatsapp':
+                            _cobrarMovimentacaoPendenteWhatsApp(m);
+                            break;
                           case 'detalhes':
                             _mostrarDetalhesMovimentacao(m);
                             break;
@@ -1624,6 +2010,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
                               QuoteExportService.exportPdf(
                                 context,
                                 _buildExportDataFromVenda(vendaVinculada),
+                                publishInteractiveLink: false,
                               );
                             }
                             break;
@@ -1650,6 +2037,34 @@ class _FinanceScreenState extends State<FinanceScreen> {
                         }
                       },
                       itemBuilder: (ctx) => [
+                        if (isPendente) ...[
+                          PopupMenuItem(
+                            key: Key('menu_pagar_mov_${m['id']}'),
+                            value: 'pagar',
+                            child: const ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.check_circle_rounded, size: 20, color: AppColors.success),
+                              title: Text(
+                                'Cliente pagou (Confirmar)',
+                                style: TextStyle(
+                                  color: AppColors.successDark,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const PopupMenuItem(
+                            value: 'cobrar_whatsapp',
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.chat_outlined, size: 20, color: AppColors.successDark),
+                              title: Text('Cobrar no WhatsApp'),
+                            ),
+                          ),
+                          const PopupMenuDivider(),
+                        ],
                         PopupMenuItem(
                           value: 'detalhes',
                           child: ListTile(
@@ -1825,13 +2240,20 @@ class _FinanceScreenState extends State<FinanceScreen> {
                           color: AppColors.success,
                           compact: true,
                         ),
-                      if (receivables.totalAReceber > 0)
+                      if (totalAReceberGeral > 0)
                         InkWell(
-                          onTap: () => setState(() => _mostrarAReceber = !_mostrarAReceber),
+                          onTap: () => setState(() {
+                            if (receivables.vendasEmAberto.isNotEmpty) {
+                              _mostrarAReceber = !_mostrarAReceber;
+                            }
+                            if (pendentesTodas.isNotEmpty) {
+                              _extratoFiltro = 'PENDENTES';
+                            }
+                          }),
                           borderRadius: BorderRadius.circular(999),
                           child: AppStatusBadge(
                             label:
-                                'A receber: ${_currencyFormat.format(receivables.totalAReceber)} (${receivables.vendasEmAberto.length})',
+                                'A receber: ${_currencyFormat.format(totalAReceberGeral)} ($qtdAReceberGeral)',
                             color: AppColors.warning,
                             icon: Icons.schedule_rounded,
                             compact: true,
@@ -1868,11 +2290,18 @@ class _FinanceScreenState extends State<FinanceScreen> {
                 Expanded(
                   child: _FinanceSummaryCard(
                     title: 'A Receber',
-                    value: _currencyFormat.format(receivables.totalAReceber),
-                    color: receivables.totalAReceber > 0 ? AppColors.warningDark : context.appTextSecondary,
+                    value: _currencyFormat.format(totalAReceberGeral),
+                    color: totalAReceberGeral > 0 ? AppColors.warningDark : context.appTextSecondary,
                     icon: Icons.hourglass_bottom_rounded,
-                    onTap: receivables.vendasEmAberto.isNotEmpty
-                        ? () => setState(() => _mostrarAReceber = !_mostrarAReceber)
+                    onTap: (receivables.vendasEmAberto.isNotEmpty || pendentesTodas.isNotEmpty)
+                        ? () => setState(() {
+                              if (receivables.vendasEmAberto.isNotEmpty) {
+                                _mostrarAReceber = !_mostrarAReceber;
+                              }
+                              if (pendentesTodas.isNotEmpty) {
+                                _extratoFiltro = 'PENDENTES';
+                              }
+                            })
                         : null,
                   ),
                 ),
@@ -2130,7 +2559,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
               key: const Key('input_busca_extrato'),
               controller: _buscaExtratoCtrl,
               decoration: InputDecoration(
-                hintText: 'Buscar por descrição, item vendido ou categoria...',
+                hintText: 'Buscar por descrição, cliente, item ou categoria...',
                 prefixIcon: const Icon(Icons.search_rounded, size: 20),
                 isDense: true,
                 suffixIcon: _buscaExtrato.isNotEmpty
@@ -2155,22 +2584,86 @@ class _FinanceScreenState extends State<FinanceScreen> {
                 itemBuilder: (ctx, i) {
                   final f = filtrosExtrato[i];
                   final sel = _extratoFiltro == f.$1;
+                  final isPendChip = f.$1 == 'PENDENTES';
+                  final chipLabel = (isPendChip && pendentesTodas.isNotEmpty)
+                      ? 'Pendentes (${pendentesTodas.length})'
+                      : f.$2;
                   return ChoiceChip(
                     key: Key('chip_extrato_${f.$1}'),
-                    label: Text(f.$2),
+                    label: Text(chipLabel),
                     selected: sel,
                     visualDensity: VisualDensity.compact,
                     onSelected: (_) => setState(() => _extratoFiltro = f.$1),
-                    selectedColor: AppColors.primary,
+                    selectedColor: isPendChip ? AppColors.warningDark : AppColors.primary,
+                    side: (isPendChip && pendentesTodas.isNotEmpty && !sel)
+                        ? BorderSide(color: context.appTintBorder(AppColors.warningDark))
+                        : null,
                     labelStyle: TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
-                      color: sel ? Colors.white : context.appTextPrimary,
+                      color: sel
+                          ? Colors.white
+                          : (isPendChip && pendentesTodas.isNotEmpty
+                              ? AppColors.warningDark
+                              : context.appTextPrimary),
                     ),
                   );
                 },
               ),
             ),
+            if (_extratoFiltro == 'PENDENTES' && extratoLista.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Container(
+                key: const Key('banner_pendentes_pagamento'),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: context.appTint(AppColors.warningDark, lightAlpha: 0.08, darkAlpha: 0.16),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: context.appTintBorder(AppColors.warningDark)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.hourglass_bottom_rounded, size: 18, color: AppColors.warningDark),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Pendentes de Pagamento (${extratoLista.length})',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13,
+                              color: AppColors.warningDark,
+                            ),
+                          ),
+                          Text(
+                            'Ainda não entram no Saldo em Caixa. Toque em "Cliente Pagou" ou no menu ⋮ quando receber.',
+                            style: TextStyle(fontSize: 11.5, color: context.appTextSecondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      _currencyFormat.format(
+                        extratoLista.fold<double>(
+                          0.0,
+                          (s, m) => s + ((m['valor'] as num?)?.toDouble() ?? 0.0),
+                        ),
+                      ),
+                      style: tabularStyle(
+                        const TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 13.5,
+                          color: AppColors.warningDark,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 10),
 
             if (extratoLista.isEmpty)

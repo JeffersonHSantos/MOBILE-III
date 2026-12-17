@@ -7,10 +7,14 @@ import '../../../services/cloud_sync_service.dart';
 import '../../../services/commercial_tools_service.dart';
 import '../../../services/company_settings_service.dart';
 import '../../../services/filament_calibration_service.dart';
+import '../../../services/filament_catalog_pdf_service.dart';
+import '../../../services/image_paste_service.dart';
+import '../../../services/insumo_catalog_service.dart';
 import '../../../utils/number_parser.dart';
 import '../../../widgets/app_ui.dart';
 import '../../../widgets/barcode_scanner_modal.dart';
 import '../../../widgets/filament_color_picker.dart';
+import '../../../widgets/project_photo_picker.dart';
 
 class PrinterMaintenanceSummary {
   final double horasTrabalhadas;
@@ -37,6 +41,17 @@ class FilamentsScreen extends StatefulWidget {
 
   static const double cicloLubrificacaoHoras = 300.0;
   static const double cicloRevisaoBicoHoras = 500.0;
+
+  /// Interpreta pesos em gramas aceitando separador de milhar BR ("1.000" -> 1000.0)
+  /// e decimais com vírgula ou ponto ("500,5" -> 500.5, "1.250,5" -> 1250.5).
+  static double parseGramasSeguro(String raw, double fallback) {
+    final cleaned = raw.trim().replaceAll(' ', '');
+    if (cleaned.isEmpty) return fallback;
+    if (RegExp(r'^\d{1,3}(\.\d{3})+$').hasMatch(cleaned)) {
+      return double.tryParse(cleaned.replaceAll('.', '')) ?? fallback;
+    }
+    return NumberParser.parseDouble(cleaned, fallback);
+  }
 
   /// Calcula horas trabalhadas por impressora a partir da fila concluída e estima alertas preventivos.
   static PrinterMaintenanceSummary computePrinterMaintenance({
@@ -170,6 +185,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     final codigoBarrasCtrl = TextEditingController();
     String selectedCorHex = '#111827';
     String lastAutoCorNome = 'Preto';
+    Uint8List? fotoBytes;
 
     await showDialog(
       context: context,
@@ -226,6 +242,15 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                     ),
                   ),
                 ),
+                const SizedBox(height: 12),
+                ProjectPhotoPickerCard(
+                  key: const Key('picker_foto_filamento'),
+                  imageBytes: fotoBytes,
+                  compact: true,
+                  title: 'Foto da Cor / Filamento (Opcional)',
+                  subtitle: 'Aparece no Catálogo de Cores (.PDF) enviado aos clientes.',
+                  onChanged: (bytes) => setDlgState(() => fotoBytes = bytes),
+                ),
               ],
             ),
           ),
@@ -233,8 +258,10 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
             ElevatedButton(
               onPressed: () async {
-                final peso = NumberParser.parseDouble(pesoInicialCtrl.text, 1000.0);
-                final preco = NumberParser.parseDouble(precoCtrl.text, 100.0);
+                final rawPeso = FilamentsScreen.parseGramasSeguro(pesoInicialCtrl.text, 1000.0);
+                final peso = rawPeso >= 1.0 ? rawPeso : 1.0;
+                final rawPreco = NumberParser.parseDouble(precoCtrl.text, 100.0);
+                final preco = rawPreco >= 0.0 ? rawPreco : 0.0;
                 await DbHelper.insert('filamentos', {
                   'marca': marcaCtrl.text.trim(),
                   'material': matCtrl.text.trim(),
@@ -245,7 +272,9 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                   'precoPago': preco,
                   'codigoBarrasEan': codigoBarrasCtrl.text.trim(),
                   'alertaEstoqueMinimoGramas': 150.0,
+                  'fotoBase64': ImagePasteService.encodeBase64IfValid(fotoBytes) ?? '',
                 });
+                CloudSyncService.dataVersion.value++;
                 if (!ctx.mounted) return;
                 Navigator.pop(ctx);
                 await _carregarDados();
@@ -267,77 +296,123 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     final qtdCtrl = TextEditingController(text: '100');
     final precoCtrl = TextEditingController(text: '25.00');
     final codigoBarrasCtrl = TextEditingController();
+    final precoVendaCtrl = TextEditingController();
 
     await showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setDlgState) => AlertDialog(
-          title: const Text('Cadastrar Insumo / Embalagem'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextFormField(controller: nomeCtrl, decoration: const InputDecoration(labelText: 'Nome do Insumo')),
-                const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
-                  value: categoria,
-                  decoration: const InputDecoration(labelText: 'Categoria'),
-                  items: const [
-                    DropdownMenuItem(value: 'ACESSORIO', child: Text('Acessório (Ímã, argola, parafuso...)')),
-                    DropdownMenuItem(value: 'EMBALAGEM', child: Text('Embalagem (Caixa, saco bolha, fita...)')),
-                  ],
-                  onChanged: (val) => setDlgState(() => categoria = val ?? 'ACESSORIO'),
-                ),
-                const SizedBox(height: 10),
-                TextFormField(controller: qtdCtrl, decoration: const InputDecoration(labelText: 'Quantidade Comprada'), keyboardType: TextInputType.number),
-                const SizedBox(height: 10),
-                TextFormField(
-                  controller: precoCtrl,
-                  decoration: const InputDecoration(labelText: 'Preço Total Pago (R\$)'),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                ),
-                const SizedBox(height: 10),
-                TextFormField(
-                  controller: codigoBarrasCtrl,
-                  decoration: InputDecoration(
-                    labelText: 'Código de Barras / EAN (Opcional)',
-                    suffixIcon: IconButton(
-                      tooltip: 'Bipar código',
-                      icon: const Icon(Icons.qr_code_scanner_rounded),
-                      onPressed: () async {
-                        final code = await showBarcodeScannerModal(ctx);
-                        if (code != null && code.isNotEmpty) {
-                          codigoBarrasCtrl.text = code;
-                        }
-                      },
+        builder: (context, setDlgState) {
+          final qtdAtualCalc = NumberParser.parseInt(qtdCtrl.text, 1).clamp(1, 999999);
+          final precoCalc = NumberParser.parseDouble(precoCtrl.text, 0.0).clamp(0.0, 9999999.0);
+          final custoMinUnit = double.parse((precoCalc / qtdAtualCalc).toStringAsFixed(2));
+          final rawVendaTxt = precoVendaCtrl.text.trim();
+          final vendaDigitada = rawVendaTxt.isNotEmpty ? NumberParser.parseDouble(rawVendaTxt, -1.0) : null;
+          final vendaAbaixoCusto = categoria == 'ACESSORIO' &&
+              vendaDigitada != null &&
+              vendaDigitada + 0.0001 < custoMinUnit;
+
+          return AlertDialog(
+            title: const Text('Cadastrar Insumo / Embalagem'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextFormField(controller: nomeCtrl, decoration: const InputDecoration(labelText: 'Nome do Insumo')),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    value: categoria,
+                    decoration: const InputDecoration(labelText: 'Categoria'),
+                    items: const [
+                      DropdownMenuItem(value: 'ACESSORIO', child: Text('Acessório (Ímã, argola, parafuso...)')),
+                      DropdownMenuItem(value: 'EMBALAGEM', child: Text('Embalagem (Caixa, saco bolha, fita...)')),
+                    ],
+                    onChanged: (val) => setDlgState(() => categoria = val ?? 'ACESSORIO'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: qtdCtrl,
+                    decoration: const InputDecoration(labelText: 'Quantidade Comprada'),
+                    keyboardType: TextInputType.number,
+                    onChanged: (_) => setDlgState(() {}),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: precoCtrl,
+                    decoration: const InputDecoration(labelText: 'Preço Total Pago (R\$)'),
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    onChanged: (_) => setDlgState(() {}),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: codigoBarrasCtrl,
+                    decoration: InputDecoration(
+                      labelText: 'Código de Barras / EAN (Opcional)',
+                      suffixIcon: IconButton(
+                        tooltip: 'Bipar código',
+                        icon: const Icon(Icons.qr_code_scanner_rounded),
+                        onPressed: () async {
+                          final code = await showBarcodeScannerModal(ctx);
+                          if (code != null && code.isNotEmpty) {
+                            codigoBarrasCtrl.text = code;
+                          }
+                        },
+                      ),
                     ),
                   ),
-                ),
-              ],
+                  if (categoria == 'ACESSORIO') ...[
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      key: const Key('input_insumo_preco_venda_avulso'),
+                      controller: precoVendaCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: InputDecoration(
+                        labelText: 'Preço de Venda Avulso no Catálogo (R\$)',
+                        prefixText: 'R\$ ',
+                        hintText: custoMinUnit.toStringAsFixed(2),
+                        helperText: 'Entra no Catálogo (Insumos) • Mínimo (custo): ${_currencyFormat.format(custoMinUnit)}',
+                        helperMaxLines: 2,
+                        errorText: vendaAbaixoCusto
+                            ? 'Valor mínimo permitido: ${_currencyFormat.format(custoMinUnit)} (custo)'
+                            : null,
+                      ),
+                      onChanged: (_) => setDlgState(() {}),
+                    ),
+                  ],
+                ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-            ElevatedButton(
-              onPressed: () async {
-                final qtd = NumberParser.parseInt(qtdCtrl.text, 50);
-                final preco = NumberParser.parseDouble(precoCtrl.text, 20.0);
-                await DbHelper.insert('insumos', {
-                  'nome': nomeCtrl.text.trim(),
-                  'categoria': categoria,
-                  'quantidadeComprada': qtd,
-                  'quantidadeAtual': qtd,
-                  'precoPacotePago': preco,
-                  'codigoBarrasEan': codigoBarrasCtrl.text.trim(),
-                });
-                if (!ctx.mounted) return;
-                Navigator.pop(ctx);
-                await _carregarDados();
-              },
-              child: const Text('Salvar Insumo'),
-            ),
-          ],
-        ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+              ElevatedButton(
+                onPressed: vendaAbaixoCusto
+                    ? null
+                    : () async {
+                        final qtd = NumberParser.parseInt(qtdCtrl.text, 50);
+                        final preco = NumberParser.parseDouble(precoCtrl.text, 20.0);
+                        final payload = <String, dynamic>{
+                          'nome': nomeCtrl.text.trim(),
+                          'categoria': categoria,
+                          'quantidadeComprada': qtd,
+                          'quantidadeAtual': qtd,
+                          'precoPacotePago': preco,
+                          'codigoBarrasEan': codigoBarrasCtrl.text.trim(),
+                        };
+                        if (categoria == 'ACESSORIO' && precoVendaCtrl.text.trim().isNotEmpty) {
+                          final rawP = NumberParser.parseDouble(precoVendaCtrl.text, 0.0);
+                          payload['precoVendaAvulso'] = InsumoCatalogService.clampSellingPrice(rawP, payload);
+                        }
+                        await DbHelper.insert('insumos', payload);
+                        CloudSyncService.dataVersion.value++;
+                        if (!ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        await _carregarDados();
+                      },
+                child: const Text('Salvar Insumo'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -367,6 +442,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     String selectedCorHex = FilamentColorUtils.toHex(
       FilamentColorUtils.parseHex(filamento['corHex']?.toString()),
     );
+    Uint8List? fotoBytes = ImagePasteService.decodeBase64Safe(filamento['fotoBase64']);
 
     await showDialog(
       context: context,
@@ -444,6 +520,15 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                     ),
                   ),
                 ),
+                const SizedBox(height: 12),
+                ProjectPhotoPickerCard(
+                  key: const Key('picker_foto_filamento'),
+                  imageBytes: fotoBytes,
+                  compact: true,
+                  title: 'Foto da Cor / Filamento (Opcional)',
+                  subtitle: 'Aparece no card e no Catálogo de Cores (.PDF) para clientes.',
+                  onChanged: (bytes) => setDlgState(() => fotoBytes = bytes),
+                ),
               ],
             ),
           ),
@@ -451,22 +536,25 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
             ElevatedButton(
               onPressed: () async {
+                final rawPesoInicial = FilamentsScreen.parseGramasSeguro(pesoInicialCtrl.text, 1000.0);
+                final rawPesoAtual = FilamentsScreen.parseGramasSeguro(pesoAtualCtrl.text, 0.0);
+                final rawPreco = NumberParser.parseDouble(precoCtrl.text, 100.0);
+                final rawAlerta = FilamentsScreen.parseGramasSeguro(alertaCtrl.text, 150.0);
+
                 final updated = Map<String, dynamic>.from(filamento);
                 updated['marca'] = marcaCtrl.text.trim();
                 updated['material'] = matCtrl.text.trim();
                 updated['corNome'] = corCtrl.text.trim();
                 updated['corHex'] = selectedCorHex;
-                updated['pesoInicialGramas'] =
-                    NumberParser.parseDouble(pesoInicialCtrl.text, 1000.0);
-                updated['pesoAtualGramas'] =
-                    NumberParser.parseDouble(pesoAtualCtrl.text, 0.0);
-                updated['precoPago'] =
-                    NumberParser.parseDouble(precoCtrl.text, 100.0);
-                updated['alertaEstoqueMinimoGramas'] =
-                    NumberParser.parseDouble(alertaCtrl.text, 150.0);
+                updated['pesoInicialGramas'] = rawPesoInicial >= 1.0 ? rawPesoInicial : 1.0;
+                updated['pesoAtualGramas'] = rawPesoAtual >= 0.0 ? rawPesoAtual : 0.0;
+                updated['precoPago'] = rawPreco >= 0.0 ? rawPreco : 0.0;
+                updated['alertaEstoqueMinimoGramas'] = rawAlerta >= 0.0 ? rawAlerta : 0.0;
                 updated['codigoBarrasEan'] = codigoBarrasCtrl.text.trim();
+                updated['fotoBase64'] = ImagePasteService.encodeBase64IfValid(fotoBytes) ?? '';
 
                 await DbHelper.update('filamentos', updated, filamento['id']);
+                CloudSyncService.dataVersion.value++;
                 if (!ctx.mounted) return;
                 Navigator.pop(ctx);
                 await _carregarDados();
@@ -500,95 +588,305 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     final codigoBarrasCtrl = TextEditingController(
       text: (insumo['codigoBarrasEan'] ?? '').toString(),
     );
+    final savedAvulso = InsumoCatalogService.savedSellingPrice(insumo);
+    final precoVendaCtrl = TextEditingController(
+      text: savedAvulso != null ? savedAvulso.toStringAsFixed(2) : '',
+    );
 
     await showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setDlgState) => AlertDialog(
-          title: const Text('Editar Insumo / Embalagem'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextFormField(controller: nomeCtrl, decoration: const InputDecoration(labelText: 'Nome do Insumo')),
-                const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
-                  value: categoria,
-                  decoration: const InputDecoration(labelText: 'Categoria'),
-                  items: const [
-                    DropdownMenuItem(value: 'ACESSORIO', child: Text('Acessório (Ímã, argola, parafuso...)')),
-                    DropdownMenuItem(value: 'EMBALAGEM', child: Text('Embalagem (Caixa, saco bolha, fita...)')),
-                  ],
-                  onChanged: (val) => setDlgState(() => categoria = val ?? 'ACESSORIO'),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextFormField(
-                        controller: qtdCompCtrl,
-                        decoration: const InputDecoration(labelText: 'Qtd. Comprada'),
-                        keyboardType: TextInputType.number,
+        builder: (context, setDlgState) {
+          final qtdCompCalc = NumberParser.parseInt(qtdCompCtrl.text, 1).clamp(1, 999999);
+          final precoCalc = NumberParser.parseDouble(precoCtrl.text, 0.0).clamp(0.0, 9999999.0);
+          final custoMinUnit = double.parse((precoCalc / qtdCompCalc).toStringAsFixed(2));
+          final rawVendaTxt = precoVendaCtrl.text.trim();
+          final vendaDigitada = rawVendaTxt.isNotEmpty ? NumberParser.parseDouble(rawVendaTxt, -1.0) : null;
+          final vendaAbaixoCusto = categoria == 'ACESSORIO' &&
+              vendaDigitada != null &&
+              vendaDigitada + 0.0001 < custoMinUnit;
+
+          return AlertDialog(
+            title: const Text('Editar Insumo / Embalagem'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextFormField(controller: nomeCtrl, decoration: const InputDecoration(labelText: 'Nome do Insumo')),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    value: categoria,
+                    decoration: const InputDecoration(labelText: 'Categoria'),
+                    items: const [
+                      DropdownMenuItem(value: 'ACESSORIO', child: Text('Acessório (Ímã, argola, parafuso...)')),
+                      DropdownMenuItem(value: 'EMBALAGEM', child: Text('Embalagem (Caixa, saco bolha, fita...)')),
+                    ],
+                    onChanged: (val) => setDlgState(() => categoria = val ?? 'ACESSORIO'),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: qtdCompCtrl,
+                          decoration: const InputDecoration(labelText: 'Qtd. Comprada'),
+                          keyboardType: TextInputType.number,
+                          onChanged: (_) => setDlgState(() {}),
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextFormField(
-                        controller: qtdAtualCtrl,
-                        decoration: const InputDecoration(labelText: 'Saldo Atual'),
-                        keyboardType: TextInputType.number,
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextFormField(
+                          controller: qtdAtualCtrl,
+                          decoration: const InputDecoration(labelText: 'Saldo Atual'),
+                          keyboardType: TextInputType.number,
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                TextFormField(
-                  controller: precoCtrl,
-                  decoration: const InputDecoration(labelText: 'Preço Total Pago (R\$)'),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                ),
-                const SizedBox(height: 10),
-                TextFormField(
-                  controller: codigoBarrasCtrl,
-                  decoration: InputDecoration(
-                    labelText: 'Código de Barras / EAN (Opcional)',
-                    suffixIcon: IconButton(
-                      tooltip: 'Bipar código',
-                      icon: const Icon(Icons.qr_code_scanner_rounded),
-                      onPressed: () async {
-                        final code = await showBarcodeScannerModal(ctx);
-                        if (code != null && code.isNotEmpty) {
-                          codigoBarrasCtrl.text = code;
-                        }
-                      },
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: precoCtrl,
+                    decoration: const InputDecoration(labelText: 'Preço Total Pago (R\$)'),
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    onChanged: (_) => setDlgState(() {}),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: codigoBarrasCtrl,
+                    decoration: InputDecoration(
+                      labelText: 'Código de Barras / EAN (Opcional)',
+                      suffixIcon: IconButton(
+                        tooltip: 'Bipar código',
+                        icon: const Icon(Icons.qr_code_scanner_rounded),
+                        onPressed: () async {
+                          final code = await showBarcodeScannerModal(ctx);
+                          if (code != null && code.isNotEmpty) {
+                            codigoBarrasCtrl.text = code;
+                          }
+                        },
+                      ),
                     ),
                   ),
-                ),
+                  if (categoria == 'ACESSORIO') ...[
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      key: const Key('input_editar_insumo_preco_venda_avulso'),
+                      controller: precoVendaCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: InputDecoration(
+                        labelText: 'Preço de Venda Avulso no Catálogo (R\$)',
+                        prefixText: 'R\$ ',
+                        hintText: custoMinUnit.toStringAsFixed(2),
+                        helperText: 'Mínimo permitido (custo): ${_currencyFormat.format(custoMinUnit)}',
+                        errorText: vendaAbaixoCusto
+                            ? 'Não pode ficar abaixo do custo (${_currencyFormat.format(custoMinUnit)})'
+                            : null,
+                      ),
+                      onChanged: (_) => setDlgState(() {}),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+              ElevatedButton(
+                onPressed: vendaAbaixoCusto
+                    ? null
+                    : () async {
+                        final updated = Map<String, dynamic>.from(insumo);
+                        updated['nome'] = nomeCtrl.text.trim();
+                        updated['categoria'] = categoria;
+                        updated['quantidadeComprada'] = NumberParser.parseInt(qtdCompCtrl.text, 1);
+                        updated['quantidadeAtual'] = NumberParser.parseInt(qtdAtualCtrl.text, 0);
+                        updated['precoPacotePago'] =
+                            NumberParser.parseDouble(precoCtrl.text, 0.0);
+                        updated['codigoBarrasEan'] = codigoBarrasCtrl.text.trim();
+                        if (categoria == 'ACESSORIO') {
+                          if (precoVendaCtrl.text.trim().isNotEmpty) {
+                            final rawP = NumberParser.parseDouble(precoVendaCtrl.text, 0.0);
+                            updated['precoVendaAvulso'] =
+                                InsumoCatalogService.clampSellingPrice(rawP, updated);
+                          } else {
+                            updated['precoVendaAvulso'] = null;
+                          }
+                        } else {
+                          updated['precoVendaAvulso'] = null;
+                        }
+
+                        await DbHelper.update('insumos', updated, insumo['id']);
+                        CloudSyncService.dataVersion.value++;
+                        if (!ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        await _carregarDados();
+                      },
+                child: const Text('Salvar Alterações'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // ==========================================
+  // MODAL REGISTRAR AVARIA: INSUMO (QUEBRA / PERDA)
+  // ==========================================
+  Future<void> _registrarAvariaInsumo(Map<String, dynamic> insumo) async {
+    final nome = (insumo['nome'] ?? 'Insumo').toString();
+    final qtdAtual = (insumo['quantidadeAtual'] as num?)?.toInt() ?? 0;
+    final custoUnit = InsumoCatalogService.unitCost(insumo);
+
+    if (qtdAtual <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('"$nome" está sem saldo em estoque para registrar avaria.'),
+          backgroundColor: AppColors.warningDark,
+        ),
+      );
+      return;
+    }
+
+    final qtdCtrl = TextEditingController(text: '1');
+    final obsCtrl = TextEditingController();
+    String motivo = 'Quebra / Defeito';
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) {
+          final qtd = NumberParser.parseInt(qtdCtrl.text, 0);
+          final excedeSaldo = qtd > qtdAtual;
+          final invalido = qtd <= 0 || excedeSaldo;
+          final custoPerda = qtd > 0 ? double.parse((qtd * custoUnit).toStringAsFixed(2)) : 0.0;
+
+          return AlertDialog(
+            key: Key('dialog_avaria_insumo_${insumo['id']}'),
+            title: const Row(
+              children: [
+                Icon(Icons.warning_amber_rounded, color: AppColors.danger),
+                SizedBox(width: 8),
+                Expanded(child: Text('Baixa por Avaria / Quebra')),
               ],
             ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-            ElevatedButton(
-              onPressed: () async {
-                final updated = Map<String, dynamic>.from(insumo);
-                updated['nome'] = nomeCtrl.text.trim();
-                updated['categoria'] = categoria;
-                updated['quantidadeComprada'] = NumberParser.parseInt(qtdCompCtrl.text, 1);
-                updated['quantidadeAtual'] = NumberParser.parseInt(qtdAtualCtrl.text, 0);
-                updated['precoPacotePago'] =
-                    NumberParser.parseDouble(precoCtrl.text, 0.0);
-                updated['codigoBarrasEan'] = codigoBarrasCtrl.text.trim();
-
-                await DbHelper.update('insumos', updated, insumo['id']);
-                if (!ctx.mounted) return;
-                Navigator.pop(ctx);
-                await _carregarDados();
-              },
-              child: const Text('Salvar Alterações'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(nome, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Saldo atual: $qtdAtual un • Custo unitário: ${_currencyFormat.format(custoUnit)}',
+                    style: TextStyle(color: context.appTextSecondary, fontSize: 12.5),
+                  ),
+                  const SizedBox(height: 14),
+                  TextFormField(
+                    key: const Key('input_avaria_insumo_qtd'),
+                    controller: qtdCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: 'Quantidade perdida / quebrada (un)',
+                      errorText: excedeSaldo
+                          ? 'Máximo disponível: $qtdAtual un'
+                          : (qtd <= 0 ? 'Informe uma quantidade válida' : null),
+                    ),
+                    onChanged: (_) => setDlgState(() {}),
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    value: motivo,
+                    decoration: const InputDecoration(labelText: 'Motivo da Avaria'),
+                    items: const [
+                      DropdownMenuItem(value: 'Quebra / Defeito', child: Text('Quebra / Defeito')),
+                      DropdownMenuItem(value: 'Perda / Extravio', child: Text('Perda / Extravio')),
+                      DropdownMenuItem(value: 'Oxidação / Umidade', child: Text('Oxidação / Umidade')),
+                      DropdownMenuItem(value: 'Embalagem rasgada', child: Text('Embalagem rasgada')),
+                      DropdownMenuItem(value: 'Outro', child: Text('Outro')),
+                    ],
+                    onChanged: (v) => setDlgState(() => motivo = v ?? 'Quebra / Defeito'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: obsCtrl,
+                    decoration: const InputDecoration(labelText: 'Observação (Opcional)'),
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: context.appTint(AppColors.danger, lightAlpha: 0.09, darkAlpha: 0.16),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: context.appTintBorder(AppColors.danger)),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Custo da perda:',
+                          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+                        ),
+                        Text(
+                          _currencyFormat.format(custoPerda),
+                          style: tabularStyle(
+                            const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.danger,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ],
-        ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancelar'),
+              ),
+              ElevatedButton.icon(
+                key: const Key('btn_confirmar_avaria_insumo'),
+                onPressed: invalido
+                    ? null
+                    : () async {
+                        await DbHelper.registrarAvaria(
+                          tipoItem: 'INSUMO',
+                          itemId: insumo['id'].toString(),
+                          itemNome: nome,
+                          quantidadePerdida: qtd.toDouble(),
+                          unidade: 'un',
+                          custoEstimadoPerda: custoPerda,
+                          motivo: motivo,
+                          observacoes: obsCtrl.text.trim(),
+                        );
+                        CloudSyncService.dataVersion.value++;
+                        if (!ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        await _carregarDados();
+                        if (mounted) {
+                          ScaffoldMessenger.of(this.context).showSnackBar(
+                            SnackBar(
+                              content: Text('Avaria registrada: -$qtd un de "$nome" (${_currencyFormat.format(custoPerda)}).'),
+                              backgroundColor: AppColors.dangerDark,
+                            ),
+                          );
+                        }
+                      },
+                icon: const Icon(Icons.warning_amber_rounded, size: 18),
+                label: const Text('Confirmar Avaria'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.dangerDark,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -734,6 +1032,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                           valorVendaTotal: valorVenda,
                           observacoes: obsCtrl.text.trim(),
                         );
+                        CloudSyncService.dataVersion.value++;
                         if (!ctx.mounted) return;
                         Navigator.pop(ctx);
                         await _carregarDados();
@@ -923,6 +1222,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
               } else {
                 await DbHelper.insert('impressoras', data);
               }
+              CloudSyncService.dataVersion.value++;
 
               if (!ctx.mounted) return;
               Navigator.pop(ctx);
@@ -961,6 +1261,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     );
     if (confirm) {
       await DbHelper.delete('impressoras', id);
+      CloudSyncService.dataVersion.value++;
       await _carregarDados();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1462,6 +1763,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     );
     if (!confirm) return;
     await DbHelper.delete('filamentos', fil['id']);
+    CloudSyncService.dataVersion.value++;
     await _carregarDados();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1479,6 +1781,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     );
     if (!confirm) return;
     await DbHelper.delete('insumos', ins['id']);
+    CloudSyncService.dataVersion.value++;
     await _carregarDados();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1796,6 +2099,268 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
     );
   }
 
+  Future<void> _abrirFotoFilamentoPreview(Map<String, dynamic> filamento, Uint8List fotoBytes) async {
+    final titulo = '${filamento['corNome'] ?? 'Cor'} • ${filamento['material'] ?? ''}';
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        contentPadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+        title: Row(
+          children: [
+            FilamentColorDot(hex: filamento['corHex']?.toString(), size: 22),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                titulo,
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+              ),
+            ),
+          ],
+        ),
+        content: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 360, maxWidth: 360),
+            child: Image.memory(fotoBytes, fit: BoxFit.contain),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Fechar'),
+          ),
+          ElevatedButton.icon(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _editarFilamento(filamento);
+            },
+            icon: const Icon(Icons.edit_outlined, size: 16),
+            label: const Text('Editar Foto / Dados'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _abrirModalCatalogoCoresPdf() async {
+    const categorias = ['Todos', 'PLA', 'PETG', 'ABS', 'TPU', 'Outros'];
+    String matSelecionado = _filtroMaterial;
+    bool somenteDisponiveis = true;
+    bool mostrarMarca = false;
+    bool gerando = false;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (modalCtx, setModalState) {
+          final selecionados = FilamentCatalogPdfService.filterFilamentsForCatalog(
+            filamentos: _filamentos,
+            filtroMaterial: matSelecionado,
+            somenteDisponiveis: somenteDisponiveis,
+          );
+          final comFoto = selecionados
+              .where((f) => ImagePasteService.decodeBase64Safe(f['fotoBase64']) != null)
+              .length;
+
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: modalCtx.appTint(AppColors.primary),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Icon(Icons.palette_rounded, color: AppColors.primary, size: 22),
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Catálogo de Cores (.PDF)',
+                                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                              ),
+                              SizedBox(height: 2),
+                              Text(
+                                'Vitrine visual limpa para enviar aos clientes',
+                                style: TextStyle(fontSize: 12.5, color: Colors.grey),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: modalCtx.appTint(AppColors.info, lightAlpha: 0.08, darkAlpha: 0.16),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: modalCtx.appTintBorder(AppColors.info)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.verified_user_outlined, color: AppColors.info, size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Exibe apenas fotos reais (ou amostra de cor), nome da cor, material e disponibilidade — nunca mostra preços, custos ou gramas internas.',
+                              style: TextStyle(fontSize: 12, color: modalCtx.appTextPrimary),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Filtrar por Material',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: categorias.map((cat) {
+                        final count = FilamentCatalogPdfService.filterFilamentsForCatalog(
+                          filamentos: _filamentos,
+                          filtroMaterial: cat,
+                          somenteDisponiveis: somenteDisponiveis,
+                        ).length;
+                        final selected = matSelecionado == cat;
+                        return ChoiceChip(
+                          key: Key('chip_pdf_material_$cat'),
+                          label: Text('$cat ($count)'),
+                          selected: selected,
+                          onSelected: (_) => setModalState(() => matSelecionado = cat),
+                          selectedColor: AppColors.primary,
+                          labelStyle: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: selected ? Colors.white : modalCtx.appTextPrimary,
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 8),
+                    SwitchListTile(
+                      key: const Key('switch_catalogo_cores_disponiveis'),
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Somente cores disponíveis em estoque',
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'Oculta carretéis zerados (0g). Desmarque para listar como "Sob consulta".',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                      value: somenteDisponiveis,
+                      onChanged: (v) => setModalState(() => somenteDisponiveis = v),
+                    ),
+                    SwitchListTile(
+                      key: const Key('switch_catalogo_cores_marca'),
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Exibir marca do filamento',
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'Opcional: inclui a marca (ex: Bambu Lab, 3D Lab) abaixo do material.',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                      value: mostrarMarca,
+                      onChanged: (v) => setModalState(() => mostrarMarca = v),
+                    ),
+                    const SizedBox(height: 8),
+                    Container(
+                      key: const Key('resumo_catalogo_cores_pdf'),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: modalCtx.appSurfaceAlt,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: modalCtx.appBorder),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${selecionados.length} cor(es) selecionada(s) • $comFoto com foto real cadastrada',
+                            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                          ),
+                          if (selecionados.isNotEmpty && comFoto < selecionados.length)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 3),
+                              child: Text(
+                                'As demais ${selecionados.length - comFoto} cor(es) aparecerão com amostra visual da cor selecionada.',
+                                style: TextStyle(fontSize: 11.5, color: modalCtx.appTextSecondary),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    ElevatedButton.icon(
+                      key: const Key('btn_confirmar_catalogo_cores_pdf'),
+                      onPressed: (selecionados.isEmpty || gerando)
+                          ? null
+                          : () async {
+                              setModalState(() => gerando = true);
+                              try {
+                                await FilamentCatalogPdfService.shareCatalogPdf(
+                                  ctx,
+                                  filamentos: _filamentos,
+                                  filtroMaterial: matSelecionado,
+                                  somenteDisponiveis: somenteDisponiveis,
+                                  mostrarMarca: mostrarMarca,
+                                );
+                                if (ctx.mounted) Navigator.pop(ctx);
+                              } finally {
+                                if (modalCtx.mounted) {
+                                  setModalState(() => gerando = false);
+                                }
+                              }
+                            },
+                      icon: gerando
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            )
+                          : const Icon(Icons.picture_as_pdf_rounded),
+                      label: Text(
+                        gerando
+                            ? 'Gerando Catálogo .PDF...'
+                            : 'Gerar Catálogo de Cores (.PDF)',
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primary,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final shoppingReport = CommercialToolsService.buildStockShoppingList(
@@ -1809,6 +2374,12 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
       appBar: AppBar(
         title: const Text('Estoque & Equipamentos'),
         actions: [
+          IconButton(
+            key: const Key('btn_catalogo_cores_pdf'),
+            tooltip: 'Catálogo de Cores (.PDF) para clientes',
+            icon: const Icon(Icons.palette_outlined),
+            onPressed: _abrirModalCatalogoCoresPdf,
+          ),
           IconButton(
             key: const Key('btn_lista_compras_estoque'),
             tooltip: shoppingReport.isEmpty
@@ -1879,7 +2450,40 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
 
     return Column(
       children: [
-        if (_filamentos.isNotEmpty)
+        if (_filamentos.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            child: InkWell(
+              key: const Key('btn_gerar_catalogo_cores_tab'),
+              onTap: _abrirModalCatalogoCoresPdf,
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                decoration: BoxDecoration(
+                  color: context.appTint(AppColors.primary, lightAlpha: 0.08, darkAlpha: 0.16),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: context.appTintBorder(AppColors.primary)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.picture_as_pdf_rounded, size: 18, color: AppColors.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Catálogo de Cores (.PDF) para clientes (${_filamentos.where((f) => ImagePasteService.decodeBase64Safe(f['fotoBase64']) != null).length}/${_filamentos.length} com foto)',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: context.appTextPrimary,
+                        ),
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.primary),
+                  ],
+                ),
+              ),
+            ),
+          ),
           SizedBox(
             height: 52,
             child: ListView.separated(
@@ -1907,6 +2511,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
               },
             ),
           ),
+        ],
         Expanded(
           child: filtrados.isEmpty
               ? AppEmptyState(
@@ -1932,6 +2537,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                     final isBaixo = pesoAtual <= alertaMin;
                     final custoGrama = pesoInicial > 0 ? (preco / pesoInicial) : 0.10;
                     final spoolColor = FilamentColorUtils.parseHex(f['corHex']?.toString());
+                    final fotoBytes = ImagePasteService.decodeBase64Safe(f['fotoBase64']);
                     final calibracao = FilamentCalibrationData.decode(f['calibracaoJson']);
                     final resumoCal = calibracao.resumoCurto();
                     final barColor = isBaixo
@@ -1956,10 +2562,39 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                           children: [
                             Row(
                               children: [
-                                FilamentColorDot(
-                                  hex: f['corHex']?.toString(),
-                                  size: 26,
-                                ),
+                                if (fotoBytes != null && fotoBytes.isNotEmpty)
+                                  InkWell(
+                                    key: Key('thumb_filamento_${f['id']}'),
+                                    onTap: () => _abrirFotoFilamentoPreview(f, fotoBytes),
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: Stack(
+                                      clipBehavior: Clip.none,
+                                      children: [
+                                        ClipRRect(
+                                          borderRadius: BorderRadius.circular(10),
+                                          child: Image.memory(
+                                            fotoBytes,
+                                            width: 42,
+                                            height: 42,
+                                            fit: BoxFit.cover,
+                                          ),
+                                        ),
+                                        Positioned(
+                                          right: -3,
+                                          bottom: -3,
+                                          child: FilamentColorDot(
+                                            hex: f['corHex']?.toString(),
+                                            size: 14,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  )
+                                else
+                                  FilamentColorDot(
+                                    hex: f['corHex']?.toString(),
+                                    size: 26,
+                                  ),
                                 const SizedBox(width: 10),
                                 Expanded(
                                   child: Text(
@@ -2112,11 +2747,13 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
       itemCount: _insumos.length,
       itemBuilder: (context, index) {
         final ins = _insumos[index];
+        final isAcessorio = InsumoCatalogService.isCatalogAccessory(ins);
         final qtdAtual = (ins['quantidadeAtual'] as num?)?.toInt() ?? 0;
         final preco = (ins['precoPacotePago'] as num?)?.toDouble() ?? 0.0;
         final qtdComp = (ins['quantidadeComprada'] as num?)?.toInt() ?? 1;
         final baseQtd = qtdComp > 0 ? qtdComp : 1;
         final custoUnit = preco / baseQtd;
+        final precoAvulso = isAcessorio ? InsumoCatalogService.effectiveSellingPrice(ins) : null;
         final percent = (qtdAtual / baseQtd).clamp(0.0, 1.0);
         final isBaixo = qtdAtual <= 0 || percent <= 0.15;
         final valorEmEstoque = qtdAtual * custoUnit;
@@ -2140,6 +2777,15 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                         style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15.5),
                       ),
                     ),
+                    if (isAcessorio)
+                      const Padding(
+                        padding: EdgeInsets.only(right: 4),
+                        child: AppStatusBadge(
+                          label: 'No Catálogo',
+                          color: AppColors.cyan,
+                          compact: true,
+                        ),
+                      ),
                     if (isBaixo)
                       Padding(
                         padding: const EdgeInsets.only(right: 4),
@@ -2164,6 +2810,7 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                 ),
                 Text(
                   '${ins['categoria']} | Valor pago: ${_currencyFormat.format(preco)} | Custo: ${_currencyFormat.format(custoUnit)} / un'
+                  '${precoAvulso != null ? ' | Venda: ${_currencyFormat.format(precoAvulso)} / un' : ''}'
                   '${(ins['codigoBarrasEan'] ?? '').toString().isNotEmpty ? ' | Cód: ${ins['codigoBarrasEan']}' : ''}',
                   style: TextStyle(color: context.appTextSecondary, fontSize: 12.5),
                 ),
@@ -2192,28 +2839,68 @@ class _FilamentsScreenState extends State<FilamentsScreen> with SingleTickerProv
                   ],
                 ),
                 const SizedBox(height: 10),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'Custo em estoque: ${_currencyFormat.format(valorEmEstoque)}',
-                      style: TextStyle(
-                        color: context.appTextSecondary,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Custo em estoque: ${_currencyFormat.format(valorEmEstoque)}',
+                            style: TextStyle(
+                              color: context.appTextSecondary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if (isAcessorio)
+                            Text(
+                              'Venda / baixa avulsa pelo Catálogo (aba Insumos)',
+                              style: TextStyle(
+                                color: context.appPrimary,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                        ],
                       ),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: qtdAtual > 0 ? () => _darBaixaManualInsumo(ins) : null,
-                      icon: const Icon(Icons.remove_shopping_cart_outlined, size: 16),
-                      label: const Text('Dar baixa'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: context.appPrimary,
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                        visualDensity: VisualDensity.compact,
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          OutlinedButton.icon(
+                            key: Key('btn_avaria_insumo_${ins['id']}'),
+                            onPressed: qtdAtual > 0 ? () => _registrarAvariaInsumo(ins) : null,
+                            icon: const Icon(Icons.warning_amber_rounded, size: 16),
+                            label: const Text('Avaria'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppColors.danger,
+                              side: BorderSide(color: context.appTintBorder(AppColors.danger)),
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ),
+                          if (!isAcessorio)
+                            OutlinedButton.icon(
+                              key: Key('btn_baixa_insumo_${ins['id']}'),
+                              onPressed: qtdAtual > 0 ? () => _darBaixaManualInsumo(ins) : null,
+                              icon: const Icon(Icons.remove_shopping_cart_outlined, size: 16),
+                              label: const Text('Dar baixa'),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: context.appPrimary,
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                            ),
+                        ],
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ],
             ),

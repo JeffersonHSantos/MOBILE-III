@@ -6,6 +6,7 @@ import 'bundle_service.dart';
 import 'cloud_sync_service.dart';
 import 'finance_analytics_service.dart';
 import 'image_paste_service.dart';
+import 'insumo_catalog_service.dart';
 import 'public_quote_service.dart';
 
 /// Serviço central do ciclo de vida de Orçamentos → Pedidos → Produção / Prateleira → Pagamento → Cancelamento.
@@ -127,11 +128,30 @@ class OrderWorkflowService {
     return null;
   }
 
-  /// Retorna o saldo pronto em prateleira (para conjuntos, calcula ao vivo a partir das peças componentes).
+  /// Localiza o insumo (acessório) do catálogo vinculado ao orçamento (`produtoId == 'insumo_<id>'`).
+  static Map<String, dynamic>? resolveLinkedCatalogInsumo(
+    Map<String, dynamic> venda,
+    List<Map<String, dynamic>> insumos,
+  ) {
+    final insId = InsumoCatalogService.extractInsumoIdFromProductId(venda['produtoId']);
+    if (insId == null) return null;
+    for (final ins in insumos) {
+      if (ins['id']?.toString() == insId) return ins;
+    }
+    return null;
+  }
+
+  /// Verdadeiro quando o orçamento refere-se a um insumo (acessório) avulso do Catálogo.
+  static bool isLinkedInsumoQuote(Map<String, dynamic> venda) {
+    return InsumoCatalogService.extractInsumoIdFromProductId(venda['produtoId']) != null;
+  }
+
+  /// Retorna o saldo pronto em prateleira (para conjuntos, calcula ao vivo a partir das peças e insumos componentes).
   static int getAvailableStock(
     Map<String, dynamic> produto,
-    List<Map<String, dynamic>> allProdutos,
-  ) {
+    List<Map<String, dynamic>> allProdutos, {
+    List<Map<String, dynamic>>? allInsumos,
+  }) {
     if (!BundleService.isKitProduct(produto)) {
       return ((produto['estoqueProntoUnidades'] as num?)?.toInt() ?? 0).clamp(0, 999999);
     }
@@ -145,8 +165,21 @@ class OrderWorkflowService {
     int? minKits;
     for (final raw in rawItems) {
       if (raw is! Map) continue;
-      final compId = (raw['produtoId'] ?? '').toString();
-      final qtdPorKit = ((raw['quantidade'] as num?)?.toInt() ?? 1).clamp(1, 9999);
+      final m = Map<String, dynamic>.from(raw);
+      final qtdPorKit = ((m['quantidade'] as num?)?.toInt() ?? 1).clamp(1, 9999);
+      final linkedInsId = BundleService.extractKitItemInsumoId(m);
+      if (linkedInsId != null) {
+        if (allInsumos != null) {
+          final matchIns = allInsumos.where((i) => i['id']?.toString() == linkedInsId);
+          final insStock = matchIns.isNotEmpty
+              ? ((matchIns.first['quantidadeAtual'] as num?)?.toInt() ?? 0).clamp(0, 999999)
+              : 0;
+          final possible = insStock ~/ qtdPorKit;
+          minKits = minKits == null ? possible : (possible < minKits ? possible : minKits);
+        }
+        continue;
+      }
+      final compId = (m['produtoId'] ?? '').toString();
       if (compId.isEmpty) continue;
       final match = allProdutos.where((p) => p['id']?.toString() == compId);
       final compStock = match.isNotEmpty
@@ -155,7 +188,7 @@ class OrderWorkflowService {
       final possible = compStock ~/ qtdPorKit;
       minKits = minKits == null ? possible : (possible < minKits ? possible : minKits);
     }
-    return minKits ?? 0;
+    return minKits ?? ((produto['estoqueProntoUnidades'] as num?)?.toInt() ?? 0).clamp(0, 999999);
   }
 
   /// Monta a receita proporcional de filamentos e insumos de um produto (ou conjunto) do catálogo.
@@ -262,8 +295,15 @@ class OrderWorkflowService {
       if (rawItems is List) {
         for (final raw in rawItems) {
           if (raw is! Map) continue;
-          final compId = (raw['produtoId'] ?? '').toString();
-          final qtdPorKit = ((raw['quantidade'] as num?)?.toInt() ?? 1).clamp(1, 9999);
+          final m = Map<String, dynamic>.from(raw);
+          final qtdPorKit = ((m['quantidade'] as num?)?.toInt() ?? 1).clamp(1, 9999);
+          final linkedInsId = BundleService.extractKitItemInsumoId(m);
+          if (linkedInsId != null) {
+            insQtyById[linkedInsId] = (insQtyById[linkedInsId] ?? 0) + (qtdPorKit * qtd);
+            insNameById[linkedInsId] = resolveInsName(linkedInsId, m['nome']?.toString());
+            continue;
+          }
+          final compId = (m['produtoId'] ?? '').toString();
           final match = allProdutos.where((p) => p['id']?.toString() == compId);
           if (match.isNotEmpty) {
             collectSingle(match.first, qtdPorKit * qtd);
@@ -358,6 +398,65 @@ class OrderWorkflowService {
     return (vendaId: vendaId, codigoOrcamento: codigo);
   }
 
+  /// Cria um orçamento (`vendas`) a partir de um insumo/acessório avulso do Catálogo.
+  static Future<({String vendaId, String codigoOrcamento})> createQuoteFromCatalogInsumo({
+    required Map<String, dynamic> insumo,
+    required double valorTotal,
+    required int validadeDias,
+    required String observacoes,
+    int quantidade = 1,
+    Uint8List? thumbnailBytes,
+    String? clienteId,
+    String canalVendaId = 'canal_1',
+    String formaPagamentoId = 'fp_1',
+  }) async {
+    final qtd = quantidade.clamp(1, 9999);
+    final insId = (insumo['id'] ?? '').toString();
+    final insNome = (insumo['nome'] ?? 'Acessório').toString();
+    final custoUnit = InsumoCatalogService.unitCost(insumo);
+    final custoTotal = double.parse((custoUnit * qtd).toStringAsFixed(2));
+    final lucro = (valorTotal - custoTotal).clamp(0.0, double.infinity);
+
+    final composicaoJson = SaleCostComposition(
+      tempoMinutos: 0,
+      custoInsumos: custoTotal,
+      lucroLiquido: lucro,
+      estimado: false,
+    ).encode();
+
+    final stamp = DateTime.now().millisecondsSinceEpoch.toString();
+    final vendaId = 'venda_$stamp';
+    final codigo = 'ORC-${stamp.substring(stamp.length - 6)}';
+    final encodedThumb = ImagePasteService.encodeBase64IfValid(thumbnailBytes);
+
+    await DbHelper.insert('vendas', {
+      'id': vendaId,
+      'codigoOrcamento': codigo,
+      'clienteId': clienteId,
+      'canalVendaId': canalVendaId,
+      'formaPagamentoId': formaPagamentoId,
+      'dataCriacao': DateTime.now().toIso8601String(),
+      'dataValidade': DateTime.now().add(Duration(days: validadeDias.clamp(1, 365))).toIso8601String(),
+      'valorTotal': valorTotal,
+      'descontoAplicado': 0.0,
+      'valorJaPago': 0.0,
+      'statusOrcamento': 'PENDENTE',
+      'statusProducao': 'ORCAMENTO',
+      'statusPagamento': 'PENDENTE',
+      'observacoes': observacoes,
+      'filamentosJson': '[]',
+      'insumosJson': jsonEncode([
+        {'insumoId': insId, 'nome': insNome, 'quantidade': qtd},
+      ]),
+      'composicaoCustosJson': composicaoJson,
+      'produtoId': InsumoCatalogService.catalogProductIdForInsumo(insId),
+      'quantidadePecas': qtd,
+      'thumbnailBase64': ?encodedThumb,
+    });
+    CloudSyncService.dataVersion.value++;
+    return (vendaId: vendaId, codigoOrcamento: codigo);
+  }
+
   /// Envia um pedido aprovado para a Fila de Produção, recuperando receita/produto do catálogo quando necessário.
   static Future<({bool created, String message})> sendApprovedQuoteToProduction(
     Map<String, dynamic> orcamento, {
@@ -439,19 +538,47 @@ class OrderWorkflowService {
     );
   }
 
-  /// Atende um pedido aprovado usando peças prontas do estoque do Catálogo (sem enviar para fila e sem baixar pagamento automático).
+  /// Atende um pedido aprovado usando peças prontas do estoque do Catálogo (ou insumos acessórios em estoque).
   static Future<({bool ok, String message})> fulfillApprovedQuoteFromStock(
     Map<String, dynamic> orcamento,
   ) async {
     final orcamentoId = (orcamento['id'] ?? '').toString();
+    final qtd = extractQuantidadePecas(orcamento);
+
+    final linkedInsId = InsumoCatalogService.extractInsumoIdFromProductId(orcamento['produtoId']);
+    if (linkedInsId != null) {
+      final insumo = await DbHelper.getById('insumos', linkedInsId);
+      if (insumo == null) {
+        return (ok: false, message: 'Acessório vinculado não encontrado no estoque.');
+      }
+      final disponivelIns = ((insumo['quantidadeAtual'] as num?)?.toInt() ?? 0).clamp(0, 999999);
+      if (disponivelIns < qtd) {
+        return (
+          ok: false,
+          message: 'Estoque insuficiente do acessório ($disponivelIns un disponível para $qtd un necessária(s)).',
+        );
+      }
+      await DbHelper.darBaixaEstoqueInsumo(insumoId: linkedInsId, quantidade: qtd);
+      final updated = Map<String, dynamic>.from(orcamento);
+      updated['statusOrcamento'] = 'APROVADO';
+      updated['statusProducao'] = 'ATENDIDO_ESTOQUE';
+      updated['quantidadePecas'] = qtd;
+      await DbHelper.update('vendas', updated, orcamentoId);
+      CloudSyncService.dataVersion.value++;
+      return (
+        ok: true,
+        message: 'Acessório separado do estoque (-$qtd un de "${insumo['nome']}"). Confirme o pagamento quando receber!',
+      );
+    }
+
     final produtos = await DbHelper.getAll('produtos');
+    final allInsumos = await DbHelper.getAll('insumos');
     final linkedProd = resolveLinkedCatalogProduct(orcamento, produtos);
     if (linkedProd == null) {
       return (ok: false, message: 'Este orçamento não está vinculado a um produto do Catálogo.');
     }
 
-    final qtd = extractQuantidadePecas(orcamento);
-    final disponivel = getAvailableStock(linkedProd, produtos);
+    final disponivel = getAvailableStock(linkedProd, produtos, allInsumos: allInsumos);
     if (disponivel < qtd) {
       return (
         ok: false,
@@ -465,8 +592,17 @@ class OrderWorkflowService {
       if (rawItems is List) {
         for (final raw in rawItems) {
           if (raw is! Map) continue;
-          final compId = (raw['produtoId'] ?? '').toString();
-          final qtdPorKit = ((raw['quantidade'] as num?)?.toInt() ?? 1).clamp(1, 9999);
+          final m = Map<String, dynamic>.from(raw);
+          final qtdPorKit = ((m['quantidade'] as num?)?.toInt() ?? 1).clamp(1, 9999);
+          final linkedCompInsId = BundleService.extractKitItemInsumoId(m);
+          if (linkedCompInsId != null) {
+            await DbHelper.darBaixaEstoqueInsumo(
+              insumoId: linkedCompInsId,
+              quantidade: qtdPorKit * qtd,
+            );
+            continue;
+          }
+          final compId = (m['produtoId'] ?? '').toString();
           if (compId.isEmpty) continue;
           final comp = await DbHelper.getById('produtos', compId);
           if (comp == null) continue;
@@ -477,7 +613,8 @@ class OrderWorkflowService {
         }
       }
       final refreshed = await DbHelper.getAll('produtos');
-      final novoKitEstoque = getAvailableStock(linkedProd, refreshed);
+      final refreshedIns = await DbHelper.getAll('insumos');
+      final novoKitEstoque = getAvailableStock(linkedProd, refreshed, allInsumos: refreshedIns);
       final upKit = Map<String, dynamic>.from(linkedProd);
       upKit['estoqueProntoUnidades'] = novoKitEstoque;
       await DbHelper.update('produtos', upKit, linkedProd['id'].toString());
@@ -594,6 +731,19 @@ class OrderWorkflowService {
 
     // 1. Se a peça já existe física e o usuário escolheu colocar no estoque pronto do Catálogo
     if (jaFabricadoOuSeparado && enviarPecaParaEstoque) {
+      final linkedInsId = InsumoCatalogService.extractInsumoIdFromProductId(orcamento['produtoId']);
+      if (linkedInsId != null) {
+        final ins = await DbHelper.getById('insumos', linkedInsId);
+        if (ins != null) {
+          final atual = (ins['quantidadeAtual'] as num?)?.toInt() ?? 0;
+          final upIns = Map<String, dynamic>.from(ins);
+          upIns['quantidadeAtual'] = (atual + qtd).clamp(0, 999999);
+          await DbHelper.update('insumos', upIns, linkedInsId);
+          estocou = true;
+          produtoEstocadoNome = (ins['nome'] ?? 'Acessório').toString();
+          quantidadeEstocada = qtd;
+        }
+      } else {
       final produtos = await DbHelper.getAll('produtos');
       final linkedProd = resolveLinkedCatalogProduct(orcamento, produtos);
 
@@ -605,8 +755,17 @@ class OrderWorkflowService {
           if (rawItems is List) {
             for (final raw in rawItems) {
               if (raw is! Map) continue;
-              final compId = (raw['produtoId'] ?? '').toString();
-              final qtdPorKit = ((raw['quantidade'] as num?)?.toInt() ?? 1).clamp(1, 9999);
+              final m = Map<String, dynamic>.from(raw);
+              final qtdPorKit = ((m['quantidade'] as num?)?.toInt() ?? 1).clamp(1, 9999);
+              final linkedCompInsId = BundleService.extractKitItemInsumoId(m);
+              if (linkedCompInsId != null) {
+                await DbHelper.devolverEstoqueInsumo(
+                  insumoId: linkedCompInsId,
+                  quantidade: qtdPorKit * qtd,
+                );
+                continue;
+              }
+              final compId = (m['produtoId'] ?? '').toString();
               if (compId.isEmpty) continue;
               final comp = await DbHelper.getById('produtos', compId);
               if (comp == null) continue;
@@ -617,7 +776,8 @@ class OrderWorkflowService {
             }
           }
           final refreshed = await DbHelper.getAll('produtos');
-          final novoKitEstoque = getAvailableStock(linkedProd, refreshed);
+          final refreshedIns = await DbHelper.getAll('insumos');
+          final novoKitEstoque = getAvailableStock(linkedProd, refreshed, allInsumos: refreshedIns);
           final upKit = Map<String, dynamic>.from(linkedProd);
           upKit['estoqueProntoUnidades'] = novoKitEstoque;
           await DbHelper.update('produtos', upKit, linkedProd['id'].toString());
@@ -675,15 +835,50 @@ class OrderWorkflowService {
         produtoEstocadoNome = nomeProd;
         quantidadeEstocada = qtd;
       }
+      }
     } else if (jaFabricadoOuSeparado && registrarComoAvaria) {
-      // Peça não aproveitável para estoque: registra perda sem descontar filamentos novamente
+      // Peça não aproveitável para estoque: registra perda pelo custo real de produção (nunca preço de venda com lucro!)
+      double custoPerdaReal = 0.0;
+      bool temCustoMaterialOuBase = false;
+      final rawComp = orcamento['composicaoCustosJson']?.toString();
+      if (rawComp != null && rawComp.trim().isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawComp);
+          if (decoded is Map) {
+            final cBase = (decoded['custoBaseTotal'] as num?)?.toDouble() ?? 0.0;
+            final cFil = (decoded['custoFilamentos'] as num?)?.toDouble() ?? 0.0;
+            final cIns = (decoded['custoInsumos'] as num?)?.toDouble() ?? 0.0;
+            final cEn = (decoded['custoEnergia'] as num?)?.toDouble() ?? 0.0;
+            final cDep = (decoded['custoDepreciacao'] as num?)?.toDouble() ?? 0.0;
+            final cMan = (decoded['custoManutencao'] as num?)?.toDouble() ?? 0.0;
+            final cMdo = (decoded['custoMaoDeObra'] as num?)?.toDouble() ?? 0.0;
+            final soma = cFil + cIns + cEn + cDep + cMan + cMdo;
+            custoPerdaReal = cBase > 0 ? cBase : soma;
+            temCustoMaterialOuBase = cBase > 0 || cFil > 0 || cIns > 0;
+          }
+        } catch (_) {}
+      }
+      if (custoPerdaReal <= 0.009 || !temCustoMaterialOuBase) {
+        final allProds = await DbHelper.getAll('produtos');
+        final linked = resolveLinkedCatalogProduct(orcamento, allProds);
+        if (linked != null) {
+          final custoCat = BundleService.extractProductCost(linked).custoUnitario * qtd;
+          if (custoCat > custoPerdaReal) {
+            custoPerdaReal = custoCat;
+          }
+        }
+      }
+      if (custoPerdaReal <= 0.009) {
+        custoPerdaReal = valorTotal(orcamento);
+      }
+
       await DbHelper.registrarAvaria(
         tipoItem: 'PRODUCAO_CANCELADA',
         itemId: orcamentoId,
         itemNome: extractTituloItem(orcamento),
         quantidadePerdida: qtd.toDouble(),
         unidade: 'un',
-        custoEstimadoPerda: valorTotal(orcamento),
+        custoEstimadoPerda: double.parse(custoPerdaReal.toStringAsFixed(2)),
         motivo: motivoAvaria,
         observacoes: 'Cancelamento do pedido $codigo após produção.',
       );

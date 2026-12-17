@@ -89,6 +89,7 @@ class DbHelper {
       'historico_producao': [],
       'movimentacoes_caixa': [],
       'avarias': [],
+      'bug_reports': [],
     };
   }
 
@@ -214,6 +215,7 @@ class DbHelper {
     'historico_producao': [],
     'movimentacoes_caixa': [],
     'avarias': [],
+    'bug_reports': [],
   };
 
   // ==========================================
@@ -229,7 +231,7 @@ class DbHelper {
     final path = join(await getDatabasesPath(), 'app_faculdade_v3.db');
     _authDb = await openDatabase(
       path,
-      version: 11,
+      version: 13,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -255,7 +257,7 @@ class DbHelper {
 
     _db = await openDatabase(
       path,
-      version: 11,
+      version: 13,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -301,7 +303,8 @@ class DbHelper {
         fornecedorOndeComprou TEXT,
         linkCompra TEXT,
         observacoes TEXT,
-        calibracaoJson TEXT
+        calibracaoJson TEXT,
+        fotoBase64 TEXT
       )
     ''');
 
@@ -321,7 +324,8 @@ class DbHelper {
         fornecedorOndeComprou TEXT,
         linkCompra TEXT,
         observacoes TEXT,
-        calibracaoJson TEXT
+        calibracaoJson TEXT,
+        fotoBase64 TEXT
       )
     ''');
 
@@ -334,11 +338,14 @@ class DbHelper {
         quantidadeComprada INTEGER,
         quantidadeAtual INTEGER,
         precoPacotePago REAL,
+        precoVendaAvulso REAL,
+        thumbnailBase64 TEXT,
         codigoBarrasEan TEXT,
         fornecedorOndeComprou TEXT,
         linkCompra TEXT,
         observacoes TEXT,
-        calibracaoJson TEXT
+        calibracaoJson TEXT,
+        fotoBase64 TEXT
       )
     ''');
 
@@ -518,6 +525,22 @@ class DbHelper {
       )
     ''');
 
+    // 17. Relatos de Bugs / Feedback de Testes
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS bug_reports (
+        id TEXT PRIMARY KEY,
+        titulo TEXT NOT NULL,
+        modulo TEXT NOT NULL,
+        gravidade TEXT NOT NULL,
+        descricao TEXT,
+        passos TEXT,
+        status TEXT DEFAULT 'ABERTO',
+        fotoBase64 TEXT,
+        plataforma TEXT,
+        dataCriacao TEXT
+      )
+    ''');
+
     // Inserir dados padrão no SQLite
     await _seedDefaults(db);
   }
@@ -606,6 +629,41 @@ class DbHelper {
       } catch (_) {}
       try {
         await db.execute('ALTER TABLE historico_producao ADD COLUMN insumosJson TEXT');
+      } catch (_) {}
+    }
+    if (oldVersion < 12) {
+      try {
+        await db.execute('ALTER TABLE insumos ADD COLUMN precoVendaAvulso REAL');
+      } catch (_) {}
+      try {
+        await db.execute('ALTER TABLE insumos ADD COLUMN thumbnailBase64 TEXT');
+      } catch (_) {}
+    }
+    if (oldVersion < 13) {
+      try {
+        await db.execute('ALTER TABLE filamentos ADD COLUMN fotoBase64 TEXT');
+      } catch (_) {}
+      try {
+        await db.execute('ALTER TABLE impressoras ADD COLUMN calibracaoJson TEXT');
+      } catch (_) {}
+      try {
+        await db.execute('ALTER TABLE insumos ADD COLUMN calibracaoJson TEXT');
+      } catch (_) {}
+      try {
+        await db.execute('''
+          CREATE TABLE IF NOT EXISTS bug_reports (
+            id TEXT PRIMARY KEY,
+            titulo TEXT NOT NULL,
+            modulo TEXT NOT NULL,
+            gravidade TEXT NOT NULL,
+            descricao TEXT,
+            passos TEXT,
+            status TEXT DEFAULT 'ABERTO',
+            fotoBase64 TEXT,
+            plataforma TEXT,
+            dataCriacao TEXT
+          )
+        ''');
       } catch (_) {}
     }
   }
@@ -719,7 +777,8 @@ class DbHelper {
       return list.map((e) => Map<String, dynamic>.from(e)).toList();
     }
     final db = await database;
-    return await db.query(table);
+    final rows = await db.query(table);
+    return rows.map((e) => Map<String, dynamic>.from(e)).toList();
   }
 
   static Future<Map<String, dynamic>?> getById(String table, String id) async {
@@ -732,7 +791,7 @@ class DbHelper {
     }
     final db = await database;
     final results = await db.query(table, where: 'id = ?', whereArgs: [id]);
-    return results.isNotEmpty ? results.first : null;
+    return results.isNotEmpty ? Map<String, dynamic>.from(results.first) : null;
   }
 
   static Future<void> insert(String table, Map<String, dynamic> data) async {
@@ -974,14 +1033,260 @@ class DbHelper {
   // ==========================================
   // GESTÃO DE ESTOQUE E BAIXA DE FILAMENTO / INSUMO
   // ==========================================
+
+  /// Distribui o peso de purga/suporte proporcionalmente entre todos os slots vinculados
+  /// (ponderado pelo peso de cada slot; ou igualmente se todos estiverem com 0g).
+  static Map<String, double> distribuirBaixaFilamentosComPurga({
+    required List<({String filamentoId, double pesoMesa})> slotsVinculados,
+    required double pesoPurgaMesa,
+    required double fatorMultiplicador,
+  }) {
+    if (fatorMultiplicador <= 0 || slotsVinculados.isEmpty) return {};
+    final validSlots = slotsVinculados
+        .where((s) => s.filamentoId.isNotEmpty && !s.filamentoId.startsWith('manual_'))
+        .toList();
+    if (validSlots.isEmpty) return {};
+
+    final totalPesoBase = validSlots.fold<double>(
+      0.0,
+      (sum, s) => sum + (s.pesoMesa > 0 ? s.pesoMesa : 0.0),
+    );
+    final purgaEfetiva = pesoPurgaMesa > 0 ? pesoPurgaMesa : 0.0;
+
+    final Map<String, double> mapa = {};
+    for (final s in validSlots) {
+      final pesoBase = s.pesoMesa > 0 ? s.pesoMesa : 0.0;
+      double parcelaPurga = 0.0;
+      if (purgaEfetiva > 0) {
+        if (totalPesoBase > 0) {
+          parcelaPurga = purgaEfetiva * (pesoBase / totalPesoBase);
+        } else {
+          parcelaPurga = purgaEfetiva / validSlots.length;
+        }
+      }
+      final desconto = (pesoBase + parcelaPurga) * fatorMultiplicador;
+      if (desconto > 0) {
+        mapa[s.filamentoId] = (mapa[s.filamentoId] ?? 0.0) + desconto;
+      }
+    }
+    return mapa;
+  }
+
+  /// Planeja a baixa de filamentos, suportando cascata automática para outros carretéis
+  /// idênticos (mesmo material e cor) quando a demanda excede o saldo do carretel principal,
+  /// além de apontar exatamente quanto faltou se o estoque total ainda for insuficiente.
+  static ({
+    List<({
+      String filamentoId,
+      String label,
+      double descontar,
+      double saldoAntes,
+      double saldoDepois,
+      bool isCascata,
+    })> lancamentos,
+    List<({
+      String filamentoId,
+      String label,
+      double solicitado,
+      double disponivel,
+      double faltante,
+    })> insuficientes,
+    double totalDescontado,
+    double totalFaltante,
+  }) planFilamentDeduction({
+    required Map<String, double> demandaPorFilamentoId,
+    required List<Map<String, dynamic>> filamentosEstoque,
+    bool permitirCascataMesmaCor = true,
+  }) {
+    final filById = <String, Map<String, dynamic>>{
+      for (final f in filamentosEstoque)
+        if (f['id'] != null) f['id'].toString(): f,
+    };
+    final saldoRestante = <String, double>{
+      for (final f in filamentosEstoque)
+        if (f['id'] != null)
+          f['id'].toString():
+              ((f['pesoAtualGramas'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 999999.0),
+    };
+
+    String normText(dynamic v) => (v ?? '').toString().trim().toLowerCase();
+    String normHex(dynamic v) =>
+        (v ?? '').toString().replaceAll('#', '').trim().toUpperCase();
+    String labelFor(Map<String, dynamic>? f, String fallbackId) {
+      if (f == null) return 'Filamento ($fallbackId)';
+      final marca = (f['marca'] ?? '').toString().trim();
+      final cor = (f['corNome'] ?? '').toString().trim();
+      final mat = (f['material'] ?? '').toString().trim();
+      final base = [marca, cor].where((s) => s.isNotEmpty).join(' - ');
+      return mat.isNotEmpty ? '$base ($mat)' : (base.isEmpty ? 'Filamento' : base);
+    }
+
+    final lancamentos = <({
+      String filamentoId,
+      String label,
+      double descontar,
+      double saldoAntes,
+      double saldoDepois,
+      bool isCascata,
+    })>[];
+    final insuficientes = <({
+      String filamentoId,
+      String label,
+      double solicitado,
+      double disponivel,
+      double faltante,
+    })>[];
+
+    double totalDescontado = 0.0;
+    double totalFaltante = 0.0;
+
+    for (final entry in demandaPorFilamentoId.entries) {
+      final filId = entry.key;
+      final solicitado = entry.value;
+      if (solicitado <= 0 || !solicitado.isFinite) continue;
+
+      final principal = filById[filId];
+      final principalLabel = labelFor(principal, filId);
+      double restante = solicitado;
+      double disponivelUsado = 0.0;
+
+      // 1. Abate primeiro do carretel principal vinculado
+      if (principal != null) {
+        final saldoAntes = saldoRestante[filId] ?? 0.0;
+        if (saldoAntes > 0.0001) {
+          final usar = restante <= saldoAntes ? restante : saldoAntes;
+          final saldoDepois = (saldoAntes - usar).clamp(0.0, 999999.0);
+          saldoRestante[filId] = saldoDepois;
+          restante -= usar;
+          disponivelUsado += usar;
+          totalDescontado += usar;
+          lancamentos.add((
+            filamentoId: filId,
+            label: principalLabel,
+            descontar: usar,
+            saldoAntes: saldoAntes,
+            saldoDepois: saldoDepois,
+            isCascata: false,
+          ));
+        }
+      }
+
+      // 2. Se ainda faltar peso e cascata estiver ativa, busca outros carretéis iguais (mesma cor + material)
+      if (restante > 0.009 && permitirCascataMesmaCor && principal != null) {
+        final matAlvo = normText(principal['material']);
+        final corNomeAlvo = normText(principal['corNome']);
+        final corHexAlvo = normHex(principal['corHex']);
+        final marcaAlvo = normText(principal['marca']);
+
+        final candidatos = filamentosEstoque.where((f) {
+          final id = f['id']?.toString() ?? '';
+          if (id.isEmpty || id == filId) return false;
+          if ((saldoRestante[id] ?? 0.0) <= 0.009) return false;
+          final mesmaMat = normText(f['material']) == matAlvo;
+          if (!mesmaMat) return false;
+          final mesmaCorHex =
+              corHexAlvo.length >= 6 && normHex(f['corHex']) == corHexAlvo;
+          final mesmaCorNome =
+              corNomeAlvo.isNotEmpty && normText(f['corNome']) == corNomeAlvo;
+          return mesmaCorHex || mesmaCorNome;
+        }).toList();
+
+        // Prioriza mesma marca + maior saldo disponível
+        candidatos.sort((a, b) {
+          final aMarca = normText(a['marca']) == marcaAlvo ? 0 : 1;
+          final bMarca = normText(b['marca']) == marcaAlvo ? 0 : 1;
+          if (aMarca != bMarca) return aMarca.compareTo(bMarca);
+          final sa = saldoRestante[a['id'].toString()] ?? 0.0;
+          final sb = saldoRestante[b['id'].toString()] ?? 0.0;
+          return sb.compareTo(sa);
+        });
+
+        for (final cand in candidatos) {
+          if (restante <= 0.009) break;
+          final candId = cand['id'].toString();
+          final saldoAntes = saldoRestante[candId] ?? 0.0;
+          if (saldoAntes <= 0.009) continue;
+          final usar = restante <= saldoAntes ? restante : saldoAntes;
+          final saldoDepois = (saldoAntes - usar).clamp(0.0, 999999.0);
+          saldoRestante[candId] = saldoDepois;
+          restante -= usar;
+          disponivelUsado += usar;
+          totalDescontado += usar;
+          lancamentos.add((
+            filamentoId: candId,
+            label: labelFor(cand, candId),
+            descontar: usar,
+            saldoAntes: saldoAntes,
+            saldoDepois: saldoDepois,
+            isCascata: true,
+          ));
+        }
+      }
+
+      // 3. Se ainda faltar após verificar o(s) carretel(éis), registra déficit explícito
+      if (restante > 0.009) {
+        totalFaltante += restante;
+        insuficientes.add((
+          filamentoId: filId,
+          label: principalLabel,
+          solicitado: solicitado,
+          disponivel: disponivelUsado,
+          faltante: restante,
+        ));
+      }
+    }
+
+    return (
+      lancamentos: lancamentos,
+      insuficientes: insuficientes,
+      totalDescontado: totalDescontado,
+      totalFaltante: totalFaltante,
+    );
+  }
+
+  /// Executa a baixa de filamentos usando o plano de cascata opcional e retorna o resumo real abatido/faltante.
+  static Future<({
+    double totalDescontado,
+    double totalFaltante,
+    int carreteisCascataUsados,
+  })> darBaixaEstoqueFilamentosComCascata({
+    required Map<String, double> demandaPorFilamentoId,
+    bool permitirCascataMesmaCor = true,
+  }) async {
+    if (demandaPorFilamentoId.isEmpty) {
+      return (totalDescontado: 0.0, totalFaltante: 0.0, carreteisCascataUsados: 0);
+    }
+    final allFils = await getAll('filamentos');
+    final plan = planFilamentDeduction(
+      demandaPorFilamentoId: demandaPorFilamentoId,
+      filamentosEstoque: allFils,
+      permitirCascataMesmaCor: permitirCascataMesmaCor,
+    );
+
+    int cascataCount = 0;
+    for (final item in plan.lancamentos) {
+      await darBaixaEstoqueFilamento(
+        filamentoId: item.filamentoId,
+        pesoGramas: item.descontar,
+      );
+      if (item.isCascata) cascataCount++;
+    }
+    return (
+      totalDescontado: plan.totalDescontado,
+      totalFaltante: plan.totalFaltante,
+      carreteisCascataUsados: cascataCount,
+    );
+  }
+
   static Future<void> darBaixaEstoqueFilamento({
     required String filamentoId,
     required double pesoGramas,
   }) async {
+    if (pesoGramas <= 0 || !pesoGramas.isFinite) return;
     final fil = await getById('filamentos', filamentoId);
     if (fil == null) return;
 
-    final atual = (fil['pesoAtualGramas'] as num).toDouble();
+    final atual = (fil['pesoAtualGramas'] as num?)?.toDouble() ?? 0.0;
     final novoPeso = (atual - pesoGramas).clamp(0.0, 999999.0);
 
     final updated = Map<String, dynamic>.from(fil);
@@ -993,6 +1298,7 @@ class DbHelper {
     required String insumoId,
     required int quantidade,
   }) async {
+    if (quantidade <= 0) return;
     final ins = await getById('insumos', insumoId);
     if (ins == null) return;
 
@@ -1011,6 +1317,8 @@ class DbHelper {
     bool registrarVendaNoCaixa = false,
     double valorVendaTotal = 0.0,
     String? observacoes,
+    String? clienteNome,
+    String statusPagamento = 'PAGO',
   }) async {
     await darBaixaEstoqueInsumo(
       insumoId: insumoId,
@@ -1020,15 +1328,18 @@ class DbHelper {
     if (registrarVendaNoCaixa && valorVendaTotal > 0) {
       final obsExtra =
           (observacoes != null && observacoes.trim().isNotEmpty) ? ' (${observacoes.trim()})' : '';
+      final cliLimpo = (clienteNome ?? '').trim();
+      final cliSufixo = cliLimpo.isNotEmpty ? ' • Cliente: $cliLimpo' : '';
+      final statusNorm = statusPagamento.trim().toUpperCase() == 'PENDENTE' ? 'PENDENTE' : 'PAGO';
       await insert('movimentacoes_caixa', {
         'id': _uuid.v4(),
         'tipo': 'ENTRADA',
         'categoria': 'VENDA_INSUMO',
         'referenciaId': insumoId,
-        'descricao': 'Venda avulsa de insumo: ${quantidade}x $insumoNome$obsExtra',
+        'descricao': 'Venda avulsa de insumo: ${quantidade}x $insumoNome$obsExtra$cliSufixo',
         'valor': valorVendaTotal,
         'dataMovimentacao': DateTime.now().toIso8601String(),
-        'status': 'PAGO',
+        'status': statusNorm,
       });
     }
   }
@@ -1056,6 +1367,90 @@ class DbHelper {
     updated['quantidadeComprada'] = novaQtdComprada;
     updated['precoPacotePago'] = (precoAtual + incrementoPreco).clamp(0.0, 9999999.0);
     await update('insumos', updated, insumoId);
+  }
+
+  /// Devolve unidades ao saldo atual de um insumo sem alterar `quantidadeComprada` nem `precoPacotePago`
+  /// (usado em desmontagem de conjuntos, cancelamentos ou estornos de exclusão).
+  static Future<void> devolverEstoqueInsumo({
+    required String insumoId,
+    required int quantidade,
+  }) async {
+    if (quantidade <= 0) return;
+    final ins = await getById('insumos', insumoId);
+    if (ins == null) return;
+
+    final atual = (ins['quantidadeAtual'] as num?)?.toInt() ?? 0;
+    final updated = Map<String, dynamic>.from(ins);
+    updated['quantidadeAtual'] = (atual + quantidade).clamp(0, 999999);
+    await update('insumos', updated, insumoId);
+  }
+
+  /// Devolve gramas ao saldo atual de um filamento (estorno de exclusão/cancelamento), sem simular compra nova.
+  static Future<void> devolverEstoqueFilamento({
+    required String filamentoId,
+    required double pesoGramas,
+  }) async {
+    if (pesoGramas <= 0) return;
+    final fil = await getById('filamentos', filamentoId);
+    if (fil == null) return;
+
+    final atual = (fil['pesoAtualGramas'] as num?)?.toDouble() ?? 0.0;
+    final inicial = (fil['pesoInicialGramas'] as num?)?.toDouble() ?? 1000.0;
+    final novoPesoAtual = double.parse((atual + pesoGramas).clamp(0.0, 999999.0).toStringAsFixed(2));
+
+    final updated = Map<String, dynamic>.from(fil);
+    updated['pesoAtualGramas'] = novoPesoAtual;
+    if (novoPesoAtual > inicial) {
+      updated['pesoInicialGramas'] = novoPesoAtual;
+    }
+    await update('filamentos', updated, filamentoId);
+  }
+
+  /// Exclui um produto do catálogo e remove vínculos órfãos em `produto_filamentos` e `produto_insumos`.
+  static Future<void> deleteProdutoComReceita(String produtoId) async {
+    if (kIsWeb) {
+      final prodFils = await getAll('produto_filamentos');
+      for (final pf in prodFils) {
+        if (pf['produtoId']?.toString() == produtoId && pf['id'] != null) {
+          await delete('produto_filamentos', pf['id'].toString());
+        }
+      }
+      final prodIns = await getAll('produto_insumos');
+      for (final pi in prodIns) {
+        if (pi['produtoId']?.toString() == produtoId && pi['id'] != null) {
+          await delete('produto_insumos', pi['id'].toString());
+        }
+      }
+      await delete('produtos', produtoId);
+      return;
+    }
+
+    final db = await database;
+    final filRows = await db.query(
+      'produto_filamentos',
+      columns: ['id'],
+      where: 'produtoId = ?',
+      whereArgs: [produtoId],
+    );
+    final insRows = await db.query(
+      'produto_insumos',
+      columns: ['id'],
+      where: 'produtoId = ?',
+      whereArgs: [produtoId],
+    );
+    await db.delete('produto_filamentos', where: 'produtoId = ?', whereArgs: [produtoId]);
+    await db.delete('produto_insumos', where: 'produtoId = ?', whereArgs: [produtoId]);
+    await db.delete('produtos', where: 'id = ?', whereArgs: [produtoId]);
+
+    if (!suppressSyncHooks && onRowDeleted != null) {
+      for (final r in filRows) {
+        if (r['id'] != null) onRowDeleted!('produto_filamentos', r['id'].toString());
+      }
+      for (final r in insRows) {
+        if (r['id'] != null) onRowDeleted!('produto_insumos', r['id'].toString());
+      }
+      onRowDeleted!('produtos', produtoId);
+    }
   }
 
   static Future<void> darEntradaEstoqueFilamento({
@@ -1286,6 +1681,7 @@ class DbHelper {
     'historico_producao',
     'movimentacoes_caixa',
     'avarias',
+    'bug_reports',
   ];
 
   static Future<String> exportarBancoJson() async {
@@ -1418,6 +1814,7 @@ class DbHelper {
       'historico_producao',
       'movimentacoes_caixa',
       'avarias',
+      'bug_reports',
     ];
 
     final defaultConfig = {
@@ -1428,6 +1825,7 @@ class DbHelper {
       'margemLucroPadraoPercentual': 100.0,
       'taxaImpostoPercentual': 6.0,
       'lucroMinimoProjeto': 0.0,
+      'validadeOrcamentoDias': 15,
     };
 
     final defaultCanais = [

@@ -440,7 +440,7 @@ class ManualScreen extends StatelessWidget {
                         badge: '1',
                         color: const Color(0xFF22D3EE),
                         title: 'NUVEM FIREBASE & CONTA VERIFICADA',
-                        body: 'Cadastre-se com confirmação por e-mail (ou login Google/Apple/GitHub) para sincronizar estoque, catálogo, orçamentos e financeiro automaticamente no Cloud Firestore.',
+                        body: 'Cadastre-se com confirmação por e-mail (ou login Google) para sincronizar estoque, catálogo, orçamentos e financeiro automaticamente no Cloud Firestore.',
                         titleColor: titleColor,
                         mutedText: mutedText,
                       ),

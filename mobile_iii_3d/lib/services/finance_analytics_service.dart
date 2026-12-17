@@ -360,6 +360,7 @@ class FinanceAnalyticsService {
     final manutLista = <Map<String, dynamic>>[];
     final energiaLista = <Map<String, dynamic>>[];
     for (final m in movimentacoes) {
+      if ((m['status'] ?? 'PAGO').toString().toUpperCase() == 'PENDENTE') continue;
       if (!_matchesDateSince(m['dataMovimentacao'], since)) continue;
       final tipo = (m['tipo'] ?? '').toString().toUpperCase();
       final cat = (m['categoria'] ?? '').toString().toUpperCase();
@@ -572,6 +573,20 @@ class FinanceAnalyticsService {
       }
     }
 
+    // Vendas avulsas de insumos registradas direto no Caixa (ex.: Catálogo -> Insumos)
+    for (final m in movimentacoes) {
+      if ((m['status'] ?? 'PAGO').toString().toUpperCase() == 'PENDENTE') continue;
+      final tipo = (m['tipo'] ?? '').toString().toUpperCase();
+      final cat = (m['categoria'] ?? '').toString().toUpperCase();
+      if (tipo != 'ENTRADA' || cat != 'VENDA_INSUMO') continue;
+      final refId = (m['referenciaId'] ?? '').toString().trim();
+      final val = ((m['valor'] as num?)?.toDouble() ?? 0.0).clamp(0.0, double.infinity);
+      if (refId.isNotEmpty && val > 0) {
+        insRetorno[refId] = (insRetorno[refId] ?? 0.0) + val;
+        insVendas[refId] = (insVendas[refId] ?? 0) + 1;
+      }
+    }
+
     // Perdas de avarias por item (filamento ou insumo)
     final perdasPorItem = <String, double>{};
     for (final a in avarias) {
@@ -610,6 +625,7 @@ class FinanceAnalyticsService {
     double entradas = 0.0;
     double saidasOperacionais = 0.0;
     for (final m in movimentacoes) {
+      if ((m['status'] ?? 'PAGO').toString().toUpperCase() == 'PENDENTE') continue;
       final tipo = (m['tipo'] ?? '').toString().toUpperCase();
       final val = ((m['valor'] as num?)?.toDouble() ?? 0.0).clamp(0.0, double.infinity);
       if (tipo == 'ENTRADA') {

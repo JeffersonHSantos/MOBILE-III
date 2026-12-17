@@ -2,7 +2,6 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
-import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 
 import '../database/db_helper.dart';
 
@@ -112,10 +111,6 @@ class AuthService {
 
   static String _providerNameFromId(String? providerId) {
     switch (providerId) {
-      case 'github.com':
-        return 'github';
-      case 'apple.com':
-        return 'apple';
       case 'google.com':
         return 'google';
       case 'password':
@@ -500,126 +495,6 @@ class AuthService {
     } catch (error) {
       lastError = error.toString();
       debugPrint('Erro no Google Sign-In: $lastError');
-      return null;
-    }
-  }
-
-  static Future<Map<String, dynamic>?> signInWithApple() async {
-    lastError = null;
-    try {
-      if (!isFirebaseReady) {
-        lastError = 'Firebase não está inicializado.';
-        return null;
-      }
-
-      final provider = AppleAuthProvider()
-        ..addScope('email')
-        ..addScope('name');
-
-      if (kIsWeb) {
-        try {
-          final userCredential = await _auth.signInWithPopup(provider);
-          final user = userCredential.user;
-          if (user != null) {
-            return await _toUserMap(user, 'apple');
-          }
-        } on FirebaseAuthException catch (e) {
-          debugPrint('Apple Popup [${e.code}]: ${e.message}');
-          if (e.code == 'popup-blocked' ||
-              e.code == 'auth/popup-blocked' ||
-              e.code == 'cancelled-popup-request' ||
-              e.code == 'auth/cancelled-popup-request') {
-            await _auth.signInWithRedirect(provider);
-            return {'status': 'redirecting'};
-          }
-          _handleFirebaseAuthException(e, 'Apple');
-          return null;
-        } catch (e) {
-          debugPrint('Apple Popup erro ($e). Iniciando redirect...');
-          await _auth.signInWithRedirect(provider);
-          return {'status': 'redirecting'};
-        }
-        return null;
-      }
-
-      if (defaultTargetPlatform == TargetPlatform.iOS ||
-          defaultTargetPlatform == TargetPlatform.macOS) {
-        final credential = await SignInWithApple.getAppleIDCredential(
-          scopes: [
-            AppleIDAuthorizationScopes.email,
-            AppleIDAuthorizationScopes.fullName,
-          ],
-        );
-
-        final oauthCredential = OAuthProvider('apple.com').credential(
-          idToken: credential.identityToken,
-          accessToken: credential.authorizationCode,
-        );
-
-        final userCredential = await _auth.signInWithCredential(oauthCredential);
-        return await _toUserMap(userCredential.user, 'apple');
-      }
-
-      final userCredential = await _auth.signInWithProvider(provider);
-      return await _toUserMap(userCredential.user, 'apple');
-    } on FirebaseAuthException catch (error) {
-      _handleFirebaseAuthException(error, 'Apple');
-      debugPrint('FirebaseAuthException no Apple Sign-In: $lastError');
-      return null;
-    } catch (error) {
-      lastError = error.toString();
-      debugPrint('Erro no Apple Sign-In: $lastError');
-      return null;
-    }
-  }
-
-  static Future<Map<String, dynamic>?> signInWithGitHub() async {
-    lastError = null;
-    try {
-      if (!isFirebaseReady) {
-        lastError = 'Firebase não está inicializado.';
-        return null;
-      }
-
-      final provider = GithubAuthProvider()
-        ..addScope('read:user')
-        ..addScope('user:email');
-
-      if (kIsWeb) {
-        try {
-          final userCredential = await _auth.signInWithPopup(provider);
-          final user = userCredential.user;
-          if (user != null) {
-            return await _toUserMap(user, 'github');
-          }
-        } on FirebaseAuthException catch (e) {
-          debugPrint('GitHub Popup [${e.code}]: ${e.message}');
-          if (e.code == 'popup-blocked' ||
-              e.code == 'auth/popup-blocked' ||
-              e.code == 'cancelled-popup-request' ||
-              e.code == 'auth/cancelled-popup-request') {
-            await _auth.signInWithRedirect(provider);
-            return {'status': 'redirecting'};
-          }
-          _handleFirebaseAuthException(e, 'GitHub');
-          return null;
-        } catch (e) {
-          debugPrint('GitHub Popup erro ($e). Iniciando redirect...');
-          await _auth.signInWithRedirect(provider);
-          return {'status': 'redirecting'};
-        }
-        return null;
-      }
-
-      final userCredential = await _auth.signInWithProvider(provider);
-      return await _toUserMap(userCredential.user, 'github');
-    } on FirebaseAuthException catch (error) {
-      _handleFirebaseAuthException(error, 'GitHub');
-      debugPrint('FirebaseAuthException no GitHub Sign-In: $lastError');
-      return null;
-    } catch (error) {
-      lastError = error.toString();
-      debugPrint('Erro no GitHub Sign-In: $lastError');
       return null;
     }
   }
